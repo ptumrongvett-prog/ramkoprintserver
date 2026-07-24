@@ -6,12 +6,15 @@
 | Goal | Better alternative to **BarTender (Seagull Scientific)** — label design, barcodes, batch print, automation, traceability |
 | Local path | `~/Documents/GitHub/Ramko-Track` |
 | GitHub | `https://github.com/JohnCavazos1/Ramko-Track` |
+| **Operator / admin how-to + tutorial** | **[USER-GUIDE.md](./USER-GUIDE.md)** — install, Build / Data & Print / Govern, master relay, Parts DB, training lessons + video script |
 | UI standard | `RAMKO-UI-DEFAULTS.md` (kit copied into `src/styles/` + logo) |
 | Full research plan | `PLAN.md` |
 | Change log | `CHANGELOG.md` |
 | Date of this note | **2026-07-24** |
 | Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors |
 | Accountability | Local audit + optional **HTTP audit sync** + **master relay** (mandatory shared serials when URL set). Password lock **on by default**; seeded users admin/peter/pear. SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
+
+> **Training / how-to:** use **[USER-GUIDE.md](./USER-GUIDE.md)**. This STATUS file stays the source of truth for what’s done, what’s missing, live tunnel URLs, and team credentials.
 
 ---
 
@@ -47,6 +50,25 @@ Users live in `localStorage` under `ramko-track-users-v2`. The key was bumped fr
 
 Verify two stations: two browser profiles (or two curls) calling `POST /serial/allocate` — numbers must be unique and contiguous. `npm run test:relay` proves 50 parallel allocations never duplicate.
 
+### Master parts database (protected)
+
+Live editable catalog (Part # / Description / Customer) for Tesla, Honda, Subaru, BioRad, etc.
+
+| | |
+|---|---|
+| **UI** | **Govern → Parts DB** (admin / designer only; sign-in required) |
+| **Seed (committed)** | `server/seed/parts-master.csv` |
+| **Live file (gitignored)** | `server/data/parts-master.json` on the relay host |
+| **API** | `/parts*` on the relay — not in the static frontend bundle |
+
+**Security model (all three layers):**
+
+1. **App login** — Parts DB is hidden/blocked unless signed in with `parts` permission (admin + designer).
+2. **Relay token** — set `token` in `server/relay.config.json` or `RAMKO_RELAY_TOKEN` / `--token` so `/parts*` returns **401** without `Authorization: Bearer …`. Enable this before any Cloudflare (or other) tunnel.
+3. **Private relay host** — parts live only on the master machine. They are **not** searchable from the public internet; access needs the Master URL + token + app login. Do not publish an unauthenticated tunnel to `:17777`.
+
+Parts are a normal shared data source (no Controlled checkout / serial rules). Offline master → UI shows blocked/stale; no silent local edit-as-truth.
+
 ### Cloud / shareable web link
 
 The UI can be hosted publicly (design, templates, login). LAN printers still need a **reachable relay** — a public UI alone cannot talk to `:9100` printers on the shop floor.
@@ -62,7 +84,7 @@ The UI can be hosted publicly (design, templates, login). LAN printers still nee
 
 Stale — do not share: `arcade-style-publications-address…`, `storm-decrease-lean-patent…`, `https://clck.ru/3UwEu2` (old tunnels / captcha wall).
 
-Popular shorteners (**is.gd / tinyurl / v.gd**) blacklist `*.trycloudflare.com`, and **clck.ru** captcha-walls external users — share the **full** trycloudflare URL, or deploy a permanent host (below).
+Popular shorteners (**is.gd / tinyurl / v.gd**) blacklist `*.trycloudflare.com`, and **clck.ru** captcha-walls external users — share the **full** trycloudflare URL, or deploy a permanent host (below). Chrome may also show a **“deceptive site”** interstitial on quick tunnels — expected; prefer a company domain for production. Keep the Mac awake (sleep kills the tunnel). Operator how-to: **[USER-GUIDE.md](./USER-GUIDE.md)**.
 
 **Live share (preferred — HMR on every save):**
 
@@ -129,6 +151,7 @@ See **`PLAN.md`** for editions/pricing, architecture thesis, and phased roadmap.
 ~/Documents/GitHub/Ramko-Track/
 ├── PLAN.md                 # Deep research + original roadmap
 ├── STATUS.md               # THIS FILE — progress + handoff
+├── USER-GUIDE.md           # Operator/admin how-to + training tutorial
 ├── CHANGELOG.md            # Session-level what shipped
 ├── README.md               # How to run + feature summary
 ├── RAMKO-UI-DEFAULTS.md    # UI standard (copied from ramko-ui kit)
@@ -162,8 +185,9 @@ See **`PLAN.md`** for editions/pricing, architecture thesis, and phased roadmap.
 │       ├── theme.ts, units.ts, resolve.ts, serial.ts, serialCounters.ts, automation.ts
 │       └── relay.ts        # Central server client (LAN print + shared serials)
 ├── server/                 # Optional zero-dep relay: :9100 print + central JSON state
-│   ├── relay.mjs, store.mjs, tcp.mjs, relay.config.example.json, README.md
-│   └── data/ramko-state.json   # Created at runtime, gitignored
+│   ├── relay.mjs, store.mjs, parts-store.mjs, tcp.mjs, relay.config.example.json, README.md
+│   ├── seed/parts-master.csv   # Committed master parts seed
+│   └── data/                   # Runtime (gitignored): ramko-state.json, parts-master.json
 └── src-tauri/              # Desktop: TCP print, watch folder, REST print API, Rust ZPL
 ```
 

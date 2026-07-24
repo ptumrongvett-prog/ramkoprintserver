@@ -2,17 +2,20 @@
 
 **A modern, fair-licensed, traceability-first alternative to BarTender** — label & barcode design for **Windows desktop + Web**.
 
+**New to the app?** Start with **[USER-GUIDE.md](./USER-GUIDE.md)** — what Ramko Track is, operator/admin how-to, and a step-by-step tutorial for training or recording a video.
+
 | Doc | Purpose |
 |---|---|
-| **[STATUS.md](./STATUS.md)** | Full handoff — what’s done, backlog, gotchas |
+| **[USER-GUIDE.md](./USER-GUIDE.md)** | Operator & admin how-to + training / video tutorial |
+| **[STATUS.md](./STATUS.md)** | Full handoff — what’s done, backlog, credentials, gotchas |
 | **[CHANGELOG.md](./CHANGELOG.md)** | What shipped by date |
 | **[PLAN.md](./PLAN.md)** | Research & long-term roadmap |
 | **[RAMKO-UI-DEFAULTS.md](./RAMKO-UI-DEFAULTS.md)** | Dark / Light / Brand UI standard |
 | **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)** | Migrate BarTender `.btw`, BTXML, ZPL |
 | **[BARTENDER-GAP.md](./BARTENDER-GAP.md)** | What’s missing vs BarTender (honest gap list) |
 | **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF + browser print bridge |
-| **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF printing |
-| **[server/README.md](./server/README.md)** | Optional LAN relay — browser printing + shared serial counters || **Govern tab** (in app) | Roles, library versions, audit, ERP HTTP, automation rules, print queue |
+| **[server/README.md](./server/README.md)** | Optional LAN relay — browser printing + shared serial counters |
+| **Govern tab** (in app) | Roles, library versions, audit, ERP HTTP, automation rules, print queue |
 
 **Repo:** [github.com/JohnCavazos1/Ramko-Track](https://github.com/JohnCavazos1/Ramko-Track)
 

@@ -18,6 +18,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { CentralStore, HttpError } from './store.mjs'
+import { PartsStore, parsePartsTable } from './parts-store.mjs'
 import { sendRawTcp } from './tcp.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -27,9 +28,14 @@ const MAX_BODY = 8 * 1024 * 1024
 const argv = parseArgs(process.argv.slice(2))
 const config = await loadConfig(argv)
 const store = new CentralStore(config.stateFile)
+const partsStore = new PartsStore(config.partsFile)
 
 await store.open({ force: argv.force }).catch((err) => {
   console.error(`\n  ✗ ${err.message}\n`)
+  process.exit(1)
+})
+await partsStore.open().catch((err) => {
+  console.error(`\n  ✗ parts: ${err.message}\n`)
   process.exit(1)
 })
 
@@ -46,14 +52,20 @@ const server = http.createServer((req, res) => {
 
 server.listen(config.port, config.host, () => {
   const s = store.summary()
+  const p = partsStore.summary()
   console.log(`\nRamko Track relay ${VERSION}`)
   for (const url of listenUrls(config)) console.log(`  ${url}`)
   console.log(`  state    ${s.file}`)
   console.log(
     `  loaded   ${s.counters} counter(s), ${s.templates} template(s), ${s.audit} audit entr(ies)`,
   )
+  console.log(`  parts    ${p.file} (${p.count} row(s))`)
   console.log(`  printers ${config.printers.length} configured (${config.configFile})`)
-  if (!config.token) console.log('  auth     off — LAN only, do not expose to the internet')
+  if (!config.token) {
+    console.log('  auth     off — LAN only; set token before any internet tunnel')
+  } else {
+    console.log('  auth     on — Bearer / X-Ramko-Token required (except /health)')
+  }
   console.log('\nPoint the app at the URL above: Data & Print → Central server.\n')
 })
 
@@ -71,7 +83,10 @@ async function handle(req, res) {
   res.setHeader('Access-Control-Allow-Origin', config.allowOrigin)
   res.setHeader('Vary', 'Origin')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Ramko-Token')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+  res.setHeader(
+    'Access-Control-Allow-Methods',
+    'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  )
   res.setHeader('Access-Control-Max-Age', '86400')
 
   if (req.method === 'OPTIONS') {
@@ -93,6 +108,7 @@ async function handle(req, res) {
         authRequired: Boolean(config.token),
         printers: config.printers.length,
         state: store.summary(),
+        parts: partsStore.summary(),
         time: new Date().toISOString(),
       })
 
@@ -201,7 +217,83 @@ async function handle(req, res) {
       return send(res, 200, { ok: true, ...result })
     }
 
+    case 'GET /parts': {
+      const result = await partsStore.list()
+      return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'PUT /parts': {
+      const body = await readJson(req)
+      const rows = Array.isArray(body.parts) ? body.parts : body.rows
+      if (!Array.isArray(rows)) {
+        throw new HttpError(400, 'parts[] (or rows[]) is required for full replace')
+      }
+      const result = await partsStore.replaceAll(rows, { by: body.by })
+      return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'POST /parts': {
+      const body = await readJson(req)
+      const row =
+        body.part && typeof body.part === 'object' ? body.part : body
+      const result = await partsStore.create(row, { by: body.by })
+      return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'POST /parts/import': {
+      const body = await readJson(req)
+      let rows = Array.isArray(body.parts)
+        ? body.parts
+        : Array.isArray(body.rows)
+          ? body.rows
+          : null
+      if (!rows && typeof body.csv === 'string') rows = parsePartsTable(body.csv)
+      if (!rows && typeof body.text === 'string') rows = parsePartsTable(body.text)
+      if (!Array.isArray(rows)) {
+        throw new HttpError(400, 'csv/text string or parts[]/rows[] is required')
+      }
+      const result = await partsStore.importRows(rows, {
+        replace: body.replace === true,
+        by: body.by,
+      })
+      return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'GET /parts/export': {
+      const result = await partsStore.exportCsv()
+      const text = result.csv
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Length': Buffer.byteLength(text),
+        'Cache-Control': 'no-store',
+        'Content-Disposition': 'attachment; filename="parts-master.csv"',
+      })
+      res.end(text)
+      return
+    }
+
     default: {
+      // /parts/:id
+      const partMatch = url.pathname
+        .replace(/\/+$/, '')
+        .match(/^\/parts\/([^/]+)$/)
+      if (partMatch) {
+        const id = decodeURIComponent(partMatch[1])
+        if (req.method === 'PATCH' || req.method === 'PUT') {
+          const body = await readJson(req)
+          const patch =
+            body.part && typeof body.part === 'object' ? body.part : body
+          const result = await partsStore.update(id, patch, {
+            by: body.by,
+          })
+          return send(res, 200, { ok: true, ...result })
+        }
+        if (req.method === 'DELETE') {
+          const result = await partsStore.remove(id)
+          return send(res, 200, { ok: true, ...result })
+        }
+      }
+
       // /templates/:id[/checkout|checkin|heartbeat]
       const tplMatch = url.pathname
         .replace(/\/+$/, '')
@@ -437,10 +529,18 @@ async function loadConfig(args) {
     HERE,
     args.state ?? process.env.RAMKO_RELAY_STATE ?? parsed.stateFile ?? './data/ramko-state.json',
   )
+  const partsFile = path.resolve(
+    HERE,
+    args.parts ??
+      process.env.RAMKO_RELAY_PARTS ??
+      parsed.partsFile ??
+      path.join(path.dirname(stateFile), 'parts-master.json'),
+  )
 
   return {
     configFile,
     stateFile,
+    partsFile,
     port: Number(args.port ?? process.env.RAMKO_RELAY_PORT ?? parsed.port ?? 17777),
     host: String(args.host ?? process.env.RAMKO_RELAY_HOST ?? parsed.host ?? '0.0.0.0'),
     allowOrigin: String(parsed.allowOrigin ?? '*'),

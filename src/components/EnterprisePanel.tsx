@@ -100,6 +100,7 @@ import {
 import { loadPrintLog, type PrintLogEntry } from '../lib/printLog'
 import { sendRawTcp, isTauri } from '../lib/print'
 import { ComplianceTrackPanel } from './ComplianceTrackPanel'
+import { PartsMasterPanel } from './PartsMasterPanel'
 
 type Props = {
   doc: LabelDocument
@@ -118,6 +119,7 @@ type GovernView =
   | 'activity'
   | 'saved'
   | 'data'
+  | 'parts'
   | 'compliance'
   | 'advanced'
 
@@ -136,6 +138,11 @@ const VIEWS: { id: GovernView; label: string; blurb: string }[] = [
     id: 'data',
     label: 'Get data',
     blurb: 'Pull rows from a web link into Data & Print',
+  },
+  {
+    id: 'parts',
+    label: 'Parts DB',
+    blurb: 'Master parts catalog — live editable file on the private relay',
   },
   {
     id: 'compliance',
@@ -1239,6 +1246,13 @@ export function EnterprisePanel({
               Fetch (legacy)
             </button>
           </details>
+        </section>
+      )}
+
+      {view === 'parts' && (
+        <section className="govern-card govern-card-flush">
+          <h3>Master parts database</h3>
+          <PartsMasterPanel session={session} onStatus={onStatus} />
         </section>
       )}
 

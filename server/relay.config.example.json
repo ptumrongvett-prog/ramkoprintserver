@@ -2,6 +2,7 @@
   "port": 17777,
   "host": "0.0.0.0",
   "stateFile": "./data/ramko-state.json",
+  "partsFile": "./data/parts-master.json",
   "allowOrigin": "*",
   "token": "",
   "printTimeoutMs": 8000,

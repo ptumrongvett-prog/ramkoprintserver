@@ -1,0 +1,302 @@
+# Ramko Track — User Guide & Tutorial
+
+**Who this is for:** shop-floor operators, designers, and admins.  
+**Handoff / backlog truth:** see **[STATUS.md](./STATUS.md)** (what’s done, missing, credentials).  
+**Dev / print deep dives:** [README.md](./README.md) · [THERMAL-PRINT.md](./THERMAL-PRINT.md) · [server/README.md](./server/README.md)
+
+---
+
+## 1. What Ramko Track is
+
+Ramko Track is a **BarTender-style label design and print** app for Windows desktop and the web:
+
+- **Design** labels on a mm-precise canvas (text, boxes, lines, images, barcodes, date/time)
+- **Print** to Zebra-class (ZPL) and Godex/TSC (TSPL) thermals, or save **PDF** for any OS printer
+- **Local-first** — templates and counters work in the browser with no server
+- **Optional central master** — one always-on relay (`npm run relay`) for shared templates, never-duplicate sequential barcodes, audit, network print from any browser, and the master parts catalog
+
+It is **not** BarTender. There is no Seagull license, no printer-locked activation, and no claim of full Automation/Enterprise parity. Gaps are listed in **[BARTENDER-GAP.md](./BARTENDER-GAP.md)**.
+
+---
+
+## 2. Install & run
+
+```bash
+cd ~/Documents/GitHub/Ramko-Track
+npm install
+npm run dev          # web UI → http://localhost:1420
+```
+
+| Command | Use when |
+|---|---|
+| `npm run dev` | Day-to-day design + templates in the browser |
+| `npm run tauri:dev` | Desktop app — OS/Zebra drivers, watch folder, REST print API, direct TCP |
+| `npm run relay` | Master station — shared serials, templates, audit, browser → `:9100` print, Parts DB |
+| `npm run web:tunnel` | Temporary public UI link (Cloudflare → Vite; dies when Mac sleeps) |
+| `npm run build` | Production web build |
+| `npm run smoke` / `npm run test:relay` | Headless checks (relay proves parallel serials never duplicate) |
+
+**Web day-to-day:** `npm run dev` alone is enough.  
+**Multi-station / never-repeat barcodes / browser network print:** also run `npm run relay` on one host and paste its URL under **Data & Print → Master server URL**.
+
+---
+
+## 3. Sign-in & passwords
+
+Login lock is **on by default**. Team credentials live in **STATUS.md** (not repeated in the public README).
+
+| User | Role | Default password | First sign-in |
+|---|---|---|---|
+| `admin` | full (design, print, govern, users, parts) | `1134` | signs straight in — standing credential |
+| `peter` | designer + print + parts | `7391` | **must set a new password** |
+| `pear` | designer + print + parts | `8642` | **must set a new password** |
+
+- Passwords may be **words or numbers** (4–64 characters; letters, numbers, common symbols; spaces OK inside, not at the ends).
+- **Admin resets anyone’s password** under **Govern → Advanced → Login → Set a password** (current password not required; audited).
+- Anyone signed in can use **Change my password** (asks for current password).
+- **Locked out?** Sign-in screen → **Forgot password — restore default accounts** (or admin: **Govern → Advanced → Reset users to defaults**). Locally added accounts are wiped; templates and print history stay.
+
+Users are stored in browser `localStorage` (`ramko-track-users-v2`).
+
+---
+
+## 4. Workspace map (what operators & admins use)
+
+### Build tab — design
+
+| Feature | What to know |
+|---|---|
+| Canvas | Drag to move; corner handles to scale/rotate; **Delete** key removes selection |
+| Select | Click one · **Shift+click** add · drag empty area = **marquee** · **⌘A / Ctrl+A** select all |
+| Red group outline | Selected items (single or multi) show a clear **red** selection frame |
+| Edit text / barcode | **Double-click** opens the on-canvas editor (Escape closes). Sparse text uses a **tight hit box** so empty width doesn’t steal clicks |
+| Size (mm) | Inspector **Size (mm)** updates when you scale; values round cleanly after transform |
+| Barcodes | Square codes (QR / DataMatrix) keep aspect ratio; linear codes (Code128, etc.) stretch width freely |
+| Templates | Stock starters + **My template folders** (imported packs grouped **by label size**) |
+| BarTender zip | **Import zip into a folder** / **Save all as Ramko templates** — path/folder names like `4x6/` set size when the file has no size (**size-first packs**) |
+| Layers / toolbar | Z-order, undo/redo, zoom, snap/grid, add barcode/text/box/image |
+
+### Data & Print tab — jobs
+
+| Feature | What to know |
+|---|---|
+| How to print | **Network** (IP `:9100`) · **Installed OS / Zebra driver** (desktop/Tauri only) · **Zebra Browser Print** · **Save PDF** |
+| ZT510 | Catalog default / soft-selected when the OS or relay name matches ZT510 |
+| Master server URL | Link every station to the relay; admin can **Lock master URL** |
+| Serialization | Off = **static** barcode text / `{{fields}}`. On = **sequential**, durable, never re-issues after print |
+| Relay print | Tick **Print through the relay** so browsers print without Tauri |
+| Batch | CSV / Excel rows, operator lot/qty, ZPL/TSPL/PDF batch, GS1 helper, watch folder (desktop) |
+
+### Govern tab — library & admin
+
+| Area | What to know |
+|---|---|
+| Saved labels | Upload as **Shared / open** or **Controlled / sequential** (admin only for Controlled) |
+| Shared / open | Anyone can open; no exclusive lock; local serials OK offline |
+| Controlled / sequential | Always from server · **exclusive checkout** while editing · sequential numbers never repeat · offline sequential print **blocked** |
+| Master sources refresh | Lists refresh ~every 25s; **Pull shared labels** brings other stations’ Shared templates |
+| Audit | Local + optional relay audit sync |
+| Users / passwords | Advanced → Login (admin set password / reset defaults) |
+| Parts DB | Live Part # / Description / Customer catalog on the relay (admin + designer). Needs Master URL |
+
+---
+
+## 5. Master relay & tracker file
+
+On the master host:
+
+```bash
+npm run relay
+```
+
+| | |
+|---|---|
+| State file | `server/data/ramko-state.json` (gitignored) |
+| Lock file | `server/data/ramko-state.json.lock` — one relay owns one state file |
+| Parts live file | `server/data/parts-master.json` (gitignored), seeded from `server/seed/parts-master.csv` |
+| Default port | `17777` |
+
+**Back up `ramko-state.json`** (and `parts-master.json`) like any other critical file. Writes are atomic (temp → fsync → rename), so a copy while the relay runs is usually safe.
+
+**Always-on host:** the Mac (or PC) running the relay must stay up for Controlled serials and Parts DB. Sleep / crash / tunnel death = stations cannot allocate Controlled numbers.
+
+In the app: **Data & Print → Master server URL** → paste → **Test connection** → admin ticks **Lock master URL**.
+
+---
+
+## 6. Hosted tunnels (temporary share)
+
+Live tunnel URLs (when published) are listed in **STATUS.md** — they change when the tunnel restarts.
+
+| Reality | What to do |
+|---|---|
+| Chrome may show a **“deceptive site”** warning on `*.trycloudflare.com` | Expected for quick tunnels; use **Details → visit** only if you trust the host, or prefer a company domain |
+| Shorteners often block trycloudflare | Share the **full** URL |
+| Mac sleep kills the tunnel | Keep the host awake (`caffeinate` or Energy settings); prefer a always-on machine |
+| Production | Prefer a **company domain** / named Cloudflare tunnel / Vercel — not a disposable quick tunnel |
+| Public UI ≠ shop printers | The UI can be public; `:9100` printers still need a **reachable relay** on the LAN (or a second tunnel to the relay) |
+
+```bash
+npm run web:tunnel
+# optional second terminal:
+cloudflared tunnel --url http://localhost:17777
+```
+
+---
+
+## 7. Parts master database
+
+**Status (2026-07-24):** shipped in-repo — relay `/parts*` + **Govern → Parts DB**.
+
+- Spreadsheet-like editor: search, add/edit/delete, CSV import/export/paste
+- Refreshes about every 30s and on window focus
+- Offline / unreachable master → UI shows blocked/stale; **no silent local “truth”**
+- Catalog is **not** baked into the static web bundle
+- Before any public tunnel to the relay: set a **relay token** (`server/relay.config.json` / `--token`) so `/parts*` requires auth
+
+Roles with access: **admin** and **designer** (not operator/viewer).
+
+---
+
+## 8. What NOT to do
+
+1. **Don’t `git stash drop` (or discard) work you haven’t pushed** — label/serial work is hard to reconstruct; commit or push WIP branches.
+2. **Don’t run two relays on the same `ramko-state.json`** — breaks serial safety. Stop the other process, or only use `npm run relay -- --force` if the previous relay crashed and left a stale lock.
+3. **Don’t rely on local serial fallback for Controlled templates** — when a Controlled label is linked to the master, offline master **blocks** sequential print on purpose. Clearing the master URL to “just print locally” can create **duplicate barcodes**.
+4. **Don’t expose an unauthenticated relay tunnel** — especially `/parts*` (customer catalog).
+5. **Don’t demo live print on unvalidated hardware** as “proven” — ZPL/TSPL are generated; real Zebra/Godex validation is still a backlog item (see STATUS).
+
+---
+
+## 9. Tutorial — numbered lessons (training / video)
+
+Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure operator print training.
+
+### Lesson 1 — Sign in *(2 min)*
+
+1. Open the app (`npm run dev` → http://localhost:1420, or the shared URL / desktop app).
+2. Sign in as `admin` / `1134`, or as `peter` / `pear` and complete the forced password change.
+3. Point out the top tabs: **Build**, **Data & Print**, **Govern**.
+
+### Lesson 2 — Open or create a label *(5 min)*
+
+1. **Build → Stock templates** → pick **Product 4×2** (or blank).
+2. Or open **My template folders** → pick an imported size group.
+3. Show label size / stock in the inspector.
+
+### Lesson 3 — Edit text & barcodes *(5 min)*
+
+1. Single-click to select; **double-click** text or barcode to edit values.
+2. Add a barcode from the toolbar → **Select Bar Code** → pick Code128 vs QR.
+3. Show square QR keeping ratio vs linear barcode stretching.
+4. Insert a `{{field}}` from Data fields if useful.
+
+### Lesson 4 — Multi-select / scale *(3 min)*
+
+1. Drag empty canvas for **marquee**; note **red** outlines on the group.
+2. Move the group; scale with handles; confirm Inspector **Size (mm)** updates.
+3. Delete one item with the Delete key; undo.
+
+### Lesson 5 — Import BarTender zip / folders *(5 min)*
+
+1. **Build → Import zip into a folder** (or Govern → Saved labels → Import BarTender zip).
+2. Show folder created from zip name; expand → **browse by size**.
+3. Open one template; mention size-from-path when packs use `4x6/` style folders.
+
+### Lesson 6 — Connect Master server *(3 min)*
+
+1. On the host: `npm run relay` — copy the LAN URL.
+2. **Data & Print → Master server URL** → paste → **Test connection**.
+3. Admin: **Lock master URL**.
+4. Show green “connected” vs blocked when relay is stopped.
+
+### Lesson 7 — Static vs sequential barcodes *(5 min)*
+
+1. **Serialization** off → barcode text is **static** (typed value / merge fields).
+2. Turn on **Auto-increment** → show “Next number to print”; print once (or PDF) and show the counter advanced.
+3. For a **Controlled** template: emphasize numbers come from the master and **never repeat**; offline = blocked.
+
+### Lesson 8 — Print network / OS / PDF *(5 min)*
+
+1. **How to print → Network** — set printer IP (shop example often `10.6.0.22`), port 9100, Print (relay or browser bridge).
+2. **Installed OS / Zebra driver** — only in `npm run tauri:dev`; Refresh OS printers; soft-select ZT510.
+3. **Save PDF** — open the PDF; explain any OS printer can print it.
+4. Call out readiness chip (ok vs blocked).
+
+### Lesson 9 — Save Shared vs Controlled template *(5 min)*
+
+1. **Govern → Saved labels** → upload current label.
+2. Choose **Shared / open** — anyone opens; no lock.
+3. As admin, upload (or explain) **Controlled / sequential** — exclusive edit, server serials.
+4. Open Controlled from another profile → show read-only / checkout behavior.
+
+### Lesson 10 — Admin: users & passwords *(3 min)*
+
+1. **Govern → Advanced → Login** → Set a password for `peter`.
+2. Sign out / sign in with the new password.
+3. Show **Forgot password — restore defaults** (warn: wipes custom local users).
+
+---
+
+## 10. Script notes for recording a tutorial video
+
+**Setup before record**
+
+- Clean browser profile or clear only if you want default seeds (`admin` / `1134`).
+- Relay running on the host; one sample Zebra IP or PDF-only path if no printer.
+- One BarTender `.zip` pack ready for Lesson 5.
+- Screen at 100% zoom; app on **Light** or **Brand** theme for readability; cursor highlighter optional.
+
+**Camera / framing**
+
+- Full app window; crop browser chrome if noisy.
+- Zoom the canvas briefly when showing marquee / red selection / Size (mm).
+- Cutaway (or picture-in-picture) to the terminal when starting `npm run relay` / `npm run tauri:dev`.
+
+**What to say (short lines)**
+
+- “Local-first — you can design without a server; the master is for shared serials and the library.”
+- “Red outline means selected — marquee or Shift-click to grab a group.”
+- “Double-click to edit; Size in millimeters follows the handles.”
+- “Shared means open; Controlled means exclusive edit and numbers that never repeat.”
+- “If the master is down, Controlled sequential print stops on purpose — duplicates are worse than a wait.”
+- “OS driver print needs the desktop app; Network or PDF works in the browser.”
+- “Don’t run two relays on the same state file.”
+
+**What to show as callouts (on-screen text)**
+
+- Build / Data & Print / Govern tabs  
+- Master server URL + Test connection  
+- Serialization: static vs auto-increment  
+- Shared vs Controlled badges  
+- `server/data/ramko-state.json` path (Finder/terminal)  
+- Chrome warning on trycloudflare (if demoing a tunnel)
+
+**Pacing**
+
+- One lesson = one chapter marker in the video.  
+- Pause after each Print so viewers see the readiness chip.  
+- End with “STATUS.md for credentials and live tunnel URLs; this guide for how-to.”
+
+---
+
+## 11. Quick reference — roles
+
+| Role | Design | Print | Govern | Parts DB | Manage users |
+|---|---|---|---|---|---|
+| admin | ✓ | ✓ | ✓ | ✓ | ✓ |
+| designer | ✓ | ✓ | ✓ | ✓ | — |
+| operator | — | ✓ | — | — | — |
+| viewer | — | — | view | — | — |
+
+---
+
+## 12. Where to go next
+
+| Need | Doc |
+|---|---|
+| What’s done / missing / live tunnel URLs / credentials | **[STATUS.md](./STATUS.md)** |
+| Thermal printers, ZT510, OS driver, relay print | **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** |
+| BarTender `.btw` / zip import details | **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)** |
+| Relay endpoints & serial safety | **[server/README.md](./server/README.md)** |
+| Honest BarTender gap list | **[BARTENDER-GAP.md](./BARTENDER-GAP.md)** |

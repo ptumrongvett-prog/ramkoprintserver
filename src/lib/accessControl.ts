@@ -101,6 +101,8 @@ export const ROLE_PERMS: Record<
     print: boolean
     automation: boolean
     govern: boolean
+    /** Master parts database (Govern) — not public; relay + sign-in. */
+    parts: boolean
     manageUsers: boolean
   }
 > = {
@@ -109,6 +111,7 @@ export const ROLE_PERMS: Record<
     print: true,
     automation: true,
     govern: true,
+    parts: true,
     manageUsers: true,
   },
   designer: {
@@ -116,6 +119,7 @@ export const ROLE_PERMS: Record<
     print: true,
     automation: true,
     govern: true,
+    parts: true,
     manageUsers: false,
   },
   operator: {
@@ -123,6 +127,7 @@ export const ROLE_PERMS: Record<
     print: true,
     automation: true,
     govern: false,
+    parts: false,
     manageUsers: false,
   },
   viewer: {
@@ -130,6 +135,7 @@ export const ROLE_PERMS: Record<
     print: false,
     automation: false,
     govern: true,
+    parts: false,
     manageUsers: false,
   },
 }

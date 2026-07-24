@@ -2,6 +2,14 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — Master parts database (protected)
+
+### Added
+- **Master parts catalog** on the relay — live `server/data/parts-master.json` seeded from committed `server/seed/parts-master.csv` (~870 unique Part# / Description / Customer rows).
+- Relay endpoints: `GET/PUT/POST /parts`, `PATCH/DELETE /parts/:id`, `POST /parts/import`, `GET /parts/export` (`Cache-Control: no-store`; token-gated when configured).
+- **Govern → Parts DB** — spreadsheet-like editor with search, add/edit/delete, CSV import/export/paste, 30s + focus refresh; offline/stale blocks edits.
+- Role permission `parts` for admin/designer; catalog never embedded in the static frontend bundle.
+
 ## 2026-07-24 — Print bridge, .btw inflate, canvas drag/delete
 
 ### Added

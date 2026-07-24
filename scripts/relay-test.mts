@@ -75,13 +75,40 @@ async function waitForHealth(base: string, timeoutMs = 15000) {
   throw new Error(`Relay never became healthy at ${base}`)
 }
 
-async function post(base: string, route: string, body: unknown) {
+async function post(base: string, route: string, body: unknown, headers: Record<string, string> = {}) {
   const res = await fetch(`${base}${route}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
   return { status: res.status, json: (await res.json()) as any }
+}
+
+async function req(
+  base: string,
+  method: string,
+  route: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+) {
+  const res = await fetch(`${base}${route}`, {
+    method,
+    headers:
+      body !== undefined
+        ? { 'Content-Type': 'application/json', ...headers }
+        : { ...headers },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  const ct = res.headers.get('content-type') ?? ''
+  if (ct.includes('text/csv')) {
+    const text = await res.text()
+    return { status: res.status, json: { csv: text } as any, headers: res.headers }
+  }
+  return {
+    status: res.status,
+    json: (await res.json().catch(() => ({}))) as any,
+    headers: res.headers,
+  }
 }
 
 const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ramko-relay-test-'))
@@ -477,6 +504,94 @@ try {
     sessionId: 'sess-reclaim',
     by: 'Fay',
   })
+
+  console.log('\nRelay: master parts database (seed + CRUD)')
+  const partsHealth = await fetch(`${base}/health`).then((r) => r.json() as any)
+  ok(
+    'health reports parts count from seed',
+    Number(partsHealth.parts?.count) >= 800,
+    String(partsHealth.parts?.count),
+  )
+  const partsList = await req(base, 'GET', '/parts')
+  ok('GET /parts 200', partsList.status === 200 && partsList.json.ok === true)
+  ok(
+    'GET /parts Cache-Control no-store',
+    /no-store/i.test(partsList.headers.get('cache-control') ?? ''),
+  )
+  ok(
+    'seeded hundreds of unique parts',
+    (partsList.json.parts?.length ?? 0) >= 800,
+    String(partsList.json.parts?.length),
+  )
+  const created = await post(base, '/parts', {
+    part: 'TEST-PART-001',
+    description: 'Relay test part',
+    customer: 'RAMKO',
+  })
+  ok('POST /parts creates row', created.status === 200 && created.json.part?.id)
+  const partId = created.json.part.id as string
+  const patched = await req(base, 'PATCH', `/parts/${encodeURIComponent(partId)}`, {
+    description: 'Relay test part (edited)',
+  })
+  ok(
+    'PATCH /parts/:id',
+    patched.status === 200 &&
+      patched.json.part?.description === 'Relay test part (edited)',
+  )
+  const exported = await req(base, 'GET', '/parts/export')
+  ok(
+    'GET /parts/export CSV',
+    exported.status === 200 &&
+      typeof exported.json.csv === 'string' &&
+      exported.json.csv.includes('TEST-PART-001'),
+  )
+  const imported = await post(base, '/parts/import', {
+    text: 'part,description,customer\nTEST-PART-002,Import row,RAMKO\nTEST-PART-001,Relay test part (edited),RAMKO\n',
+  })
+  ok(
+    'import merges + skips duplicate triple',
+    imported.status === 200 &&
+      imported.json.added === 1 &&
+      imported.json.skipped >= 1,
+    JSON.stringify(imported.json),
+  )
+  const deleted = await req(base, 'DELETE', `/parts/${encodeURIComponent(partId)}`)
+  ok('DELETE /parts/:id', deleted.status === 200 && deleted.json.deleted === true)
+
+  console.log('\nRelay: parts require token when configured')
+  const tokenPort = await freePort()
+  const tokenBase = `http://127.0.0.1:${tokenPort}`
+  const tokenDir = path.join(dataDir, 'token-relay')
+  await fs.mkdir(tokenDir, { recursive: true })
+  const tokenState = path.join(tokenDir, 'ramko-state.json')
+  const tokenRelay = spawn(
+    process.execPath,
+    [
+      path.join(ROOT, 'server', 'relay.mjs'),
+      '--port',
+      String(tokenPort),
+      '--host',
+      '127.0.0.1',
+      '--state',
+      tokenState,
+      '--token',
+      'parts-secret',
+    ],
+    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  process.on('exit', () => tokenRelay.kill('SIGTERM'))
+  await waitForHealth(tokenBase)
+  const denied = await req(tokenBase, 'GET', '/parts')
+  ok('GET /parts without token → 401', denied.status === 401)
+  const allowed = await req(tokenBase, 'GET', '/parts', undefined, {
+    Authorization: 'Bearer parts-secret',
+  })
+  ok(
+    'GET /parts with Bearer token → 200',
+    allowed.status === 200 && (allowed.json.parts?.length ?? 0) >= 800,
+  )
+  tokenRelay.kill('SIGTERM')
+  await new Promise((r) => tokenRelay.once('exit', r))
 
   console.log('\nRelay: bad input is rejected cleanly')
   const noPayload = await post(base, '/print', { host: '127.0.0.1', port: 9100 })

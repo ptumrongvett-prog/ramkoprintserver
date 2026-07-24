@@ -8,6 +8,8 @@ cannot do on its own:
 - **Share** — keeps serial counters, saved labels, and the audit trail in one
   central JSON file, so two operators printing at the same time never get the
   same barcode.
+- **Parts** — a protected master parts catalog (`parts-master.json`) seeded from
+  `server/seed/parts-master.csv`, editable from **Govern → Parts DB**.
 
 Zero dependencies, no Docker. For multi-station shops this process **is** the
 master source of truth — every browser must link to it (Data & Print → Master
@@ -33,26 +35,32 @@ In the app: **Data & Print → Master server URL**, paste the URL, **Test
 connection**, then (admin) **Lock master URL**. Shared serials turn on
 automatically and cannot be toggled off while the URL is set.
 
-Flags: `--port` `--host` `--config` `--state` `--token` `--force`.
+Flags: `--port` `--host` `--config` `--state` `--parts` `--token` `--force`.
 Env: `RAMKO_RELAY_PORT`, `RAMKO_RELAY_HOST`, `RAMKO_RELAY_STATE`,
-`RAMKO_RELAY_TOKEN`, `RAMKO_RELAY_CONFIG`.
+`RAMKO_RELAY_PARTS`, `RAMKO_RELAY_TOKEN`, `RAMKO_RELAY_CONFIG`.
 
-Set `token` in the config (or `--token`) to require
-`Authorization: Bearer <token>` on every route except `/health`.
+Set `token` in the config (or `--token` / `RAMKO_RELAY_TOKEN`) to require
+`Authorization: Bearer <token>` (or `X-Ramko-Token`) on every route except
+`/health`. **Turn the token on before exposing the relay through any tunnel** —
+especially `/parts*`, which holds the customer parts catalog. `--parts` (or
+`partsFile`) overrides the live parts path (default: beside the state file →
+`parts-master.json`).
 
 ## Endpoints
 
 | Route | Body / query | Does |
 |-------|--------------|------|
-| `GET /health` | — | Liveness, version, state summary. Never requires the token. |
+| `GET /health` | — | Liveness, version, state + parts summary. Never requires the token. |
 | `GET /printers` | — | Printers from `relay.config.json`. |
 | `POST /print` | `{ payload, host, port }` or `{ payload, printer }` | Opens TCP, writes, returns `{ bytes, ms, target }`. |
 | `POST /serial/allocate` | `{ counterId, count, step, start, by }` | Reserves a contiguous block, persists, returns `{ values, next }`. |
 | `POST /serial/set` | `{ counterId, next, by }` | Seeds/rewinds a counter (recorded in the audit trail). |
 | `GET /serial` | — | All counters. |
 | `GET /templates` · `POST /templates` · `DELETE /templates?id=` | `{ id, name, doc }` | Shared label library. |
+| `GET /parts` · `POST /parts` · `PUT /parts` · `PATCH /parts/:id` · `DELETE /parts/:id` | JSON rows | Master parts CRUD (`Cache-Control: no-store`). |
+| `POST /parts/import` · `GET /parts/export` | `{ csv/text/rows, replace? }` / CSV | Merge or replace import; CSV download. |
 | `GET /audit?limit=` · `POST /audit` | `{ entries: [...] }` | Shared audit trail, deduplicated by entry id. |
-| `GET /state` | — | Whole file, for backup or debugging. |
+| `GET /state` | — | Whole serial/template file, for backup or debugging. |
 
 Errors come back as `{ ok: false, error }` with a real status code. `/print`
 always answers — connect, write, and idle each have a timeout, so a powered-off

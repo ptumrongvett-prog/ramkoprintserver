@@ -79,6 +79,11 @@ export type RelayHealth = {
     audit: number
     updatedAt: string
   }
+  parts?: {
+    file: string
+    count: number
+    updatedAt: string
+  }
 }
 
 export type RelayPrinter = {
