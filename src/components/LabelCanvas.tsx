@@ -117,6 +117,7 @@ function InlineEditor({
   stageH,
   onChange,
   onChangeType,
+  onDelete,
 }: {
   element: ValueElement
   previewData: DataRow
@@ -125,6 +126,7 @@ function InlineEditor({
   stageH: number
   onChange: (patch: Partial<LabelElement>) => void
   onChangeType?: () => void
+  onDelete?: () => void
 }) {
   const inputRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
 
@@ -157,6 +159,7 @@ function InlineEditor({
   return (
     <div
       className="inline-editor"
+      data-ramko-canvas-edit="1"
       style={{ left, top, width }}
       onMouseDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
@@ -165,21 +168,35 @@ function InlineEditor({
         <span className="inline-editor-label">
           {isBarcode ? 'Barcode / QR data' : 'Text'}
         </span>
-        {isBarcode && onChangeType && (
-          <button
-            type="button"
-            className="inline-editor-btn"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onChangeType}
-          >
-            Type…
-          </button>
-        )}
+        <div className="inline-editor-actions">
+          {isBarcode && onChangeType && (
+            <button
+              type="button"
+              className="inline-editor-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onChangeType}
+            >
+              Type…
+            </button>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              className="inline-editor-btn inline-editor-btn-danger"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onDelete}
+              title="Delete this object (Delete key)"
+            >
+              Delete
+            </button>
+          )}
+        </div>
       </div>
       {element.type === 'text' ? (
         <textarea
           ref={inputRef}
           className="inline-editor-input"
+          data-ramko-canvas-edit="1"
           rows={2}
           value={element.value}
           placeholder="Type or paste text"
@@ -189,6 +206,7 @@ function InlineEditor({
         <input
           ref={inputRef}
           className="inline-editor-input"
+          data-ramko-canvas-edit="1"
           value={element.value}
           placeholder="Type or paste data"
           onChange={(e) => onChange({ value: e.target.value })}
@@ -234,6 +252,8 @@ type Props = {
     yMm: number
     elementId: string | null
   }) => void
+  /** Delete the current canvas selection (inline editor Delete button). */
+  onDeleteSelected?: () => void
 }
 
 function useHtmlImage(src: string) {
@@ -268,6 +288,7 @@ function ImageNode({
   onChange,
   onContextMenu,
   onDragStartExtra,
+  onDragEndPos,
 }: {
   element: ImageElement
   selected: boolean
@@ -278,6 +299,7 @@ function ImageNode({
   onChange: (patch: Partial<ImageElement>) => void
   onContextMenu?: (e: Konva.KonvaEventObject<PointerEvent>) => void
   onDragStartExtra?: () => void
+  onDragEndPos?: (e: Konva.KonvaEventObject<DragEvent>) => void
 }) {
   const image = useHtmlImage(element.src)
   return (
@@ -309,7 +331,11 @@ function ImageNode({
         onDragStartExtra?.()
       }}
       onContextMenu={onContextMenu}
-      onDragEnd={(e) =>
+      onDragEnd={(e) => {
+        if (onDragEndPos) {
+          onDragEndPos(e)
+          return
+        }
         onChange(
           snapPatch(
             {
@@ -319,7 +345,7 @@ function ImageNode({
             snapMm,
           ),
         )
-      }
+      }}
       onTransformEnd={(e) => {
         const node = e.target
         const scaleX = node.scaleX()
@@ -460,6 +486,7 @@ export function LabelCanvas({
   onUpdateElements,
   onActivate,
   onCanvasMenu,
+  onDeleteSelected,
 }: Props) {
   const trRef = useRef<Konva.Transformer>(null)
   const stageRef = useRef<Konva.Stage>(null)
@@ -468,6 +495,8 @@ export function LabelCanvas({
     null,
   )
   const [dragging, setDragging] = useState(false)
+  /** Inline value editor only after double-click — single click stays free for drag. */
+  const [valueEditId, setValueEditId] = useState<string | null>(null)
   const [fitZoom, setFitZoom] = useState(1)
   const selectedId = selectedIds[selectedIds.length - 1] ?? null
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
@@ -475,6 +504,21 @@ export function LabelCanvas({
   const height = mmToPx(doc.size.h)
   const baseStageW = width + STAGE_PAD * 2
   const baseStageH = height + STAGE_PAD * 2
+
+  // Drop the overlay when the selection leaves that object.
+  useEffect(() => {
+    if (valueEditId && !selectedIds.includes(valueEditId)) {
+      setValueEditId(null)
+    }
+  }, [selectedIds, valueEditId])
+
+  useEffect(() => {
+    function onEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape') setValueEditId(null)
+    }
+    window.addEventListener('keydown', onEsc)
+    return () => window.removeEventListener('keydown', onEsc)
+  }, [])
 
   useEffect(() => {
     const el = wrapRef.current
@@ -522,8 +566,10 @@ export function LabelCanvas({
   const inlineTarget =
     editable &&
     !dragging &&
+    valueEditId &&
     selectedIds.length === 1 &&
     selectedEl &&
+    selectedEl.id === valueEditId &&
     (selectedEl.type === 'text' || selectedEl.type === 'barcode')
       ? (selectedEl as ValueElement)
       : null
@@ -663,7 +709,10 @@ export function LabelCanvas({
             scaleY={z}
             className="label-stage"
             onMouseDown={(e) => {
-              if (e.target === e.target.getStage()) onSelect(null)
+              if (e.target === e.target.getStage()) {
+                onSelect(null)
+                setValueEditId(null)
+              }
             }}
             onDragStart={() => setDragging(true)}
             onDragEnd={() => setDragging(false)}
@@ -710,40 +759,60 @@ export function LabelCanvas({
                           bold: el.bold,
                         })
                       : el.fontSize
+                  const isSel = selectedSet.has(el.id)
+                  // Group + invisible hit box: Konva Text only hits painted
+                  // glyphs, so sparse / small imported text was nearly undraggable.
                   return (
-                    <Text
+                    <Group
                       key={el.id}
                       id={el.id}
                       x={mmToPx(el.x)}
                       y={mmToPx(el.y)}
-                      width={mmToPx(el.w)}
-                      height={mmToPx(el.h)}
-                      text={display}
-                      fontSize={mmToPx(fitSize)}
-                      fontFamily={el.fontFamily}
-                      fontStyle={textFontStyle(el.bold, el.italic)}
-                      textDecoration={el.underline ? 'underline' : ''}
-                      fill={el.color || '#0B1F1A'}
-                      align={el.align || 'left'}
+                      rotation={el.rotation || 0}
                       opacity={opacity}
                       draggable={drag}
                       onMouseDown={(e) => selectShape(el.id, e)}
-                      onClick={() => {
-                        if (el.type === 'text') onEditFocus?.(el.id)
-                      }}
-                      onTap={() => {
-                        selectShape(el.id)
-                        if (el.type === 'text') onEditFocus?.(el.id)
-                      }}
+                      onTap={() => selectShape(el.id)}
                       onDragStart={() => {
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
-                      onDblClick={() => onActivate?.(el.id)}
+                      onDblClick={() => {
+                        if (el.type === 'text') {
+                          setValueEditId(el.id)
+                          onEditFocus?.(el.id)
+                        } else {
+                          onActivate?.(el.id)
+                        }
+                      }}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
                       onTransformEnd={(e) => applyTransform(el.id, e)}
-                    />
+                    >
+                      <Rect
+                        width={mmToPx(el.w)}
+                        height={Math.max(mmToPx(el.h), mmToPx(fitSize) * 1.2)}
+                        fill="rgba(0,0,0,0.001)"
+                        stroke={
+                          isSel
+                            ? tokenColor('--color-accent', '#D0D0D0')
+                            : undefined
+                        }
+                        strokeWidth={isSel ? 1.5 : 0}
+                      />
+                      <Text
+                        width={mmToPx(el.w)}
+                        height={mmToPx(el.h)}
+                        text={display}
+                        fontSize={mmToPx(fitSize)}
+                        fontFamily={el.fontFamily}
+                        fontStyle={textFontStyle(el.bold, el.italic)}
+                        textDecoration={el.underline ? 'underline' : ''}
+                        fill={el.color || '#0B1F1A'}
+                        align={el.align || 'left'}
+                        listening={false}
+                      />
+                    </Group>
                   )
                 }
 
@@ -837,7 +906,10 @@ export function LabelCanvas({
                       onSelect={(additive) =>
                         onSelect(el.id, { additive })
                       }
-                      onEditFocus={() => onEditFocus?.(el.id)}
+                      onEditFocus={() => {
+                        setValueEditId(el.id)
+                        onEditFocus?.(el.id)
+                      }}
                       onActivate={() => onActivate?.(el.id)}
                       onContextMenu={(e) =>
                         handleContextMenu(
@@ -852,6 +924,7 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragEndPos={(e) => applyPos(el.id, e)}
                     />
                   )
                 }
@@ -874,6 +947,7 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragEndPos={(e) => applyPos(el.id, e)}
                     />
                   )
                 }
@@ -1064,6 +1138,10 @@ export function LabelCanvas({
                   ? () => onActivate?.(inlineTarget.id)
                   : undefined
               }
+              onDelete={() => {
+                setValueEditId(null)
+                onDeleteSelected?.()
+              }}
             />
           )}
         </div>
@@ -1073,7 +1151,7 @@ export function LabelCanvas({
         {zoomPct}%
         {snapMm > 0 ? ` · snap ${snapMm} mm` : ''}
         {showRulers ? ' · rulers' : ''} ·{' '}
-        {editable ? 'drag to move · click to edit' : 'select'} · right-click to
+        {editable ? 'drag to move · double-click to edit' : 'select'} · right-click to
         add
       </div>
     </div>

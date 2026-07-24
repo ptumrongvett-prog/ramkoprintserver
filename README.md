@@ -10,7 +10,7 @@
 | **[RAMKO-UI-DEFAULTS.md](./RAMKO-UI-DEFAULTS.md)** | Dark / Light / Brand UI standard |
 | **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)** | Migrate BarTender `.btw`, BTXML, ZPL |
 | **[BARTENDER-GAP.md](./BARTENDER-GAP.md)** | What’s missing vs BarTender (honest gap list) |
-| **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF printing |
+| **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF + browser print bridge |
 | **Govern tab** (in app) | Roles, library versions, audit, ERP HTTP, automation rules, print queue |
 
 **Repo:** [github.com/JohnCavazos1/Ramko-Track](https://github.com/JohnCavazos1/Ramko-Track)
@@ -48,9 +48,10 @@ npm run build
 - **Templates** — product 4×2, shipping 4×6, GS1 DataMatrix, Avery 5160, blank
 - **Layers** panel — select, z-order, double-click to edit
 - **Toolbar** — + barcode/text/box/image, undo/redo, zoom, snap/grid, duplicate/paste/delete
-- **Right-click** context menu — add at cursor, paste, duplicate
-- **Click to edit** text/barcodes — inspector + **inline editor on canvas**; live bwip preview
-- **Drag** to move; **corner handles** to resize (full-label border no longer blocks barcodes)
+- **Right-click** context menu — add at cursor, paste, duplicate, delete
+- **Single-click** selects; **drag** to move (text has a full-box hit target so sparse text is grabable)
+- **Double-click** text/barcode — opens the on-canvas value editor (Escape or empty canvas closes it)
+- **Delete** — toolbar, Inspector, context menu, **Delete** key (works while the canvas editor is focused); sample-data fields have a per-row **×**
 - Undo/redo, align, rotate 90°, rulers, zoom 50–400%
 - **Select Bar Code** modal — categorized symbologies + live preview
 - Text bold/italic/underline + font family
@@ -66,19 +67,20 @@ npm run build
 - **TSPL** batch download (Godex/TSC v1)
 - **Barcode pre-flight** · **GS1 AI builder**
 - **Zebra Browser Print** (web, if agent installed)
+- **Network print from the browser** — `npm run dev` mounts a local Node bridge at `/__ramko/print` so **Print labels** can reach `:9100` without Tauri (see **[THERMAL-PRINT.md](./THERMAL-PRINT.md)**)
 - **TCP :9100**, watch folder (**processed/** or **keep-in-place**), REST print API (Tauri)
 - Save/load **`.ramko.json`**
-- **Import BarTender** — `.btw` (best-effort), **BTXML `.xml`**, **`.zpl`**, Ramko JSON (see **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)**)
+- **Import BarTender** — `.btw` (zlib inflate + fields), **BTXML `.xml`**, **`.zpl`**, Ramko JSON (see **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)**)
 
 ---
 
 ## Quick test
 
 1. Open the app → **Build** tab → pick **Product 4×2**
-2. Click the linear barcode → type in the inline editor or inspector
-3. Drag the barcode; resize with corner handles (inspector should show **Barcode**, not Box)
-4. **Data & Print** → load sample CSV → preview rows → **Download ZPL batch** or **Export PDF batch**
-5. Desktop: printer IP → **Send ZPL over TCP**
+2. **Drag** text and barcodes freely; **double-click** to edit values
+3. Resize with corner handles (inspector should show **Barcode**, not Box)
+4. **Data & Print** → set printer IP `10.6.0.22` → **Print labels** (browser bridge) or load CSV → **Download ZPL batch**
+5. Desktop: printer IP → **Send ZPL over TCP** / OS driver
 
 ---
 

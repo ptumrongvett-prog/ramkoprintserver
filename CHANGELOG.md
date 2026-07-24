@@ -2,6 +2,27 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — Print bridge, .btw inflate, canvas drag/delete
+
+### Added
+- **Browser network print** — Vite middleware `POST /__ramko/print` + `npm run print-bridge`; main Print button works without Tauri.
+- **`scripts/test-print.ps1`** — no-install ZPL test to a network Zebra; verifies via label counter.
+- **`.btw` zlib inflate** — recovers ~20 real objects/label from BarTender 2022 stock templates (see **BARTENDER-IMPORT.md**).
+- Sample-data fields: per-row **×** remove.
+- Inline editor **Delete** button; Escape closes the overlay.
+
+### Fixed
+- Windows OS-driver raw send used `\\localhost\share` (fails on unshared printers) → Win32 spooler RAW path (needs MSVC build to verify).
+- Network print readiness blocked the browser even after the bridge existed.
+- `.btw` import turned every string into a barcode (global symbology hint + substring `ean`).
+- Selecting text/barcode opened a floating editor that **blocked dragging** other objects; editor is now **double-click only**.
+- Text hit targets were glyph-only — full-box invisible hit rect so all text is draggable.
+- Delete key ignored while the canvas editor was focused.
+
+### Changed
+- Default network printer IP placeholder → `10.6.0.22`.
+- Docs: README, THERMAL-PRINT, BARTENDER-IMPORT, BARTENDER-GAP updated for bridge + inflate + drag UX.
+
 ## 2026-07-23 — Designer UI, automation extras, canvas fixes
 
 ### Added

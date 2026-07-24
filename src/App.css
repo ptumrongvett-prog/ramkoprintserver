@@ -325,6 +325,25 @@
   color: var(--color-text-secondary);
 }
 
+.sample-field-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-2);
+  align-items: end;
+  margin-bottom: var(--space-3);
+}
+
+.sample-field-row .sample-field-main {
+  margin-bottom: 0;
+}
+
+.sample-field-remove {
+  min-width: 2rem;
+  padding-inline: 0.4rem;
+  line-height: 1;
+  font-size: 1.1rem;
+}
+
 .panel .row2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1015,6 +1034,16 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+.inline-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.inline-editor-btn-danger {
+  color: var(--color-danger, #b42318);
 }
 
 .inline-editor-label {

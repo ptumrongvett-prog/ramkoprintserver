@@ -466,12 +466,26 @@ export default function App() {
     function onKey(e: KeyboardEvent) {
       const mod = e.metaKey || e.ctrlKey
       const target = e.target as HTMLElement | null
+      const canvasEdit = Boolean(
+        target?.closest?.('[data-ramko-canvas-edit="1"]'),
+      )
       const typing =
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable)
+      // Canvas inline editor: Delete removes the object; Backspace only does
+      // when the field is empty so normal typing still works.
+      if (canvasEdit && (e.key === 'Delete' || e.key === 'Backspace')) {
+        const field = target as HTMLInputElement | HTMLTextAreaElement
+        const empty = !('value' in field) || field.value.length === 0
+        if (e.key === 'Delete' || empty) {
+          e.preventDefault()
+          if (selectedIds.length) deleteSelected()
+          return
+        }
+      }
       if (typing) return
       if (mod && e.key === 'z' && !e.shiftKey) {
         e.preventDefault()
@@ -838,6 +852,7 @@ export default function App() {
             onUpdateElements={updateElements}
             onActivate={activateElement}
             onCanvasMenu={(info) => setCanvasMenu(info)}
+            onDeleteSelected={() => deleteSelected()}
           />
         </section>
 
@@ -857,6 +872,19 @@ export default function App() {
               setPreviewData((prev) => ({ ...prev, [key]: value }))
               return next
             })
+          }}
+          onSampleDataRemove={(key) => {
+            setDoc((d) => {
+              const sampleData = { ...d.sampleData }
+              delete sampleData[key]
+              return { ...d, sampleData }
+            })
+            setPreviewData((prev) => {
+              const next = { ...prev }
+              delete next[key]
+              return next
+            })
+            setStatus(`Removed sample field "${key}"`)
           }}
           onDeleteSelected={deleteSelected}
           onOpenBarcodePicker={openBarcodePickerEdit}

@@ -35,6 +35,7 @@ type Props = {
   onReplaceDoc: (next: LabelDocument) => void
   onElementChange: (id: string, patch: Partial<LabelElement>) => void
   onSampleDataChange: (key: string, value: string) => void
+  onSampleDataRemove?: (key: string) => void
   onDeleteSelected: () => void
   onOpenBarcodePicker: () => void
 }
@@ -47,6 +48,7 @@ export function Inspector({
   onReplaceDoc,
   onElementChange,
   onSampleDataChange,
+  onSampleDataRemove,
   onDeleteSelected,
   onOpenBarcodePicker,
 }: Props) {
@@ -820,14 +822,27 @@ export function Inspector({
         <h2>Sample data</h2>
         <p className="hint">Preview values for {'{{fields}}'}.</p>
         {Object.entries(doc.sampleData).map(([key, value]) => (
-          <label className="field-stack" key={key}>
-            {key}
-            <input
-              className="input"
-              value={value}
-              onChange={(e) => onSampleDataChange(key, e.target.value)}
-            />
-          </label>
+          <div className="sample-field-row" key={key}>
+            <label className="field-stack sample-field-main">
+              {key}
+              <input
+                className="input"
+                value={value}
+                onChange={(e) => onSampleDataChange(key, e.target.value)}
+              />
+            </label>
+            {onSampleDataRemove && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm sample-field-remove"
+                title={`Remove ${key}`}
+                aria-label={`Remove sample field ${key}`}
+                onClick={() => onSampleDataRemove(key)}
+              >
+                ×
+              </button>
+            )}
+          </div>
         ))}
         <div className="row2">
           <label className="field-stack">

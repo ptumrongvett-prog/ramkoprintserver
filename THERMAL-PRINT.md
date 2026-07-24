@@ -39,9 +39,10 @@ Required for **network TCP**, watch folder, and REST print API. Sends ZPL, TSPL,
 
 ### Browser (`npm run dev`)
 
+- **Network :9100** — Vite mounts `POST /__ramko/print`, a loopback-only Node bridge that forwards ZPL/TSPL to a private LAN printer. The main **Print labels** button uses it when you are not in the desktop app. Standalone: `npm run print-bridge`.
 - **USB serial** — Chrome/Edge **Web Serial**; pick the printer when prompted; try baud **9600** or **115200**.
 - **Zebra Browser Print** — install [Zebra Browser Print](https://www.zebra.com/us/en/support-downloads/software/printer-software/browser-print.html); keep agent running.
-- **Fallback** — downloads `.zpl`/`.tspl` you can send with vendor tools.
+- **Fallback** — downloads `.zpl`/`.tspl` you can send with vendor tools, or `scripts/test-print.ps1`.
 
 ### PDF (any connected printer)
 

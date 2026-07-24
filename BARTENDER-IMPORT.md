@@ -9,7 +9,7 @@ BarTender saves designs as **proprietary `.btw` binaries**. Ramko Track cannot r
 | **`.ramko.json`** | Save from Ramko Track | Full |
 | **BTXML `.xml`** | BarTender Automation / GetFormatProperties or print response | Good (size + fields + print objects) |
 | **`.zpl`** | BarTender → print to file / export printer code | Good layout for Zebra-style labels |
-| **`.btw`** | Direct upload | **Best-effort** (fields + guessed size; layout auto-stacked) |
+| **`.btw`** | Direct upload | **Best-effort** (decompresses document streams; fields + captions; layout auto-stacked) |
 
 After import, use **Label size**, **Swap W↔H**, and the canvas to adjust. Re-save as **`.ramko.json`** for full Ramko features going forward.
 
@@ -54,18 +54,36 @@ Ramko reads `^PW` / `^LL` (size), `^FO` positions, `^FD` data, and common barcod
 
 ---
 
-## Direct `.btw` upload (quick & dirty)
+## Direct `.btw` upload
 
 1. **Import** → choose your `.btw`.
-2. Ramko scans the file (Seagull string container + ASCII) for:
-   - Label dimensions (when embedded)
-   - Named strings / field-like text
-   - Barcode symbology hints
-3. Objects are **auto-layout** on the label and clamped to fit.
+2. Ramko decompresses the embedded document and recovers field names, captions, and sample values.
+3. Objects are **auto-layout** (stacked top-to-bottom) and clamped to fit.
 
-**Limits:** Fonts, exact positions, images, RFID, layers, and Intelligent Templates are not fully decoded. For production migration, pair `.btw` with **BTXML XML** or **ZPL** above.
+### How `.btw` is actually structured
 
-Open-source tools like [Barmaid](https://github.com/EliasOenal/barmaid) manipulate `.btw` on the command line; Ramko uses similar string-extraction ideas in the browser.
+A modern `.btw` is **not** an OLE compound file. It is:
+
+1. A plaintext header (`Bar Tender Format File`, printer name, archive version, …)
+2. One or more **zlib-compressed members** that hold the real document
+
+Ramko inflates those members (via `DecompressionStream`) and reads BarTender’s length-prefixed UTF-16 strings. Across the **188** stock BarTender 2022 templates this recovers ~20 real objects per label on average.
+
+Scaffolding (dialog paths, default object names like `Text 1` / `Box 1`, ports, printer list entries) is filtered using a list measured from that same corpus. Only identifier-shaped strings become `{{field}}` placeholders; captions and sample values stay as literal text.
+
+### Limits
+
+| Recovered | Not recovered |
+|-----------|---------------|
+| Field / data-source names | Exact X/Y positions |
+| Captions and sample values | Fonts, sizes, bold/italic |
+| Barcode symbology *hints* when named | Images, pictures, logos |
+| Designed-for printer (from header) | RFID, layers, Intelligent Templates |
+| Rough stacked layout | Pixel-perfect clone of the thumbnail |
+
+**For production migration**, pair `.btw` with **BTXML XML** or **ZPL** above when you need real coordinates.
+
+Open-source tools like [Barmaid](https://github.com/EliasOenal/barmaid) manipulate `.btw` on the command line; Ramko’s browser path uses the same idea of reading Seagull’s string container after inflate.
 
 ---
 
@@ -74,10 +92,10 @@ Open-source tools like [Barmaid](https://github.com/EliasOenal/barmaid) manipula
 - **Text** → Ramko text objects (`{{field}}` when names look like data sources)
 - **Barcodes** → bwip symbologies (Code 128, QR, Data Matrix, EAN/UPC, PDF417, …)
 - **Boxes/lines** → rect/line (ZPL `^GB` or manual fix-up)
-- **Page size** → mm + nearest stock preset
+- **Page size** → mm + nearest stock preset (defaults to 4×2″ if not found in the file)
 - **Sample data** → keys from `{{named}}` placeholders
 
-Not imported yet: database connections, print-time forms, serialization rules, RFID, exact BarTender fonts, substrings/date formats, multi-template documents.
+Not imported yet: database connections, print-time forms, serialization rules, RFID, exact BarTender fonts, substrings/date formats, multi-template documents, geometry from binary records.
 
 ---
 
@@ -86,7 +104,9 @@ Not imported yet: database connections, print-time forms, serialization rules, R
 | Problem | Action |
 |---------|--------|
 | Empty label after `.btw` | Re-export **BTXML XML** or **ZPL** from BarTender |
-| Wrong size | Set **Label size** in the right panel; use **Swap W↔H** if orientation differs |
+| Stack of barcodes / garbage text | Update the app — older builds scraped the container without decompressing, and substring-matched “ean” inside words like “Clean” |
+| Right content, wrong layout | Expected for `.btw`; export **BTXML** or **ZPL** for positions, or rearrange on the canvas |
+| Wrong size / DPI | Set **Label size** and **DPI** in the right panel (header may name the designed-for printer) |
 | Wrong barcode type | Select object → **Change barcode type…** |
 | Missing fields | Run **GetFormatProperties** and import the response XML |
 

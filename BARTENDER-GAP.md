@@ -44,7 +44,7 @@ Related: [BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md) · [THERMAL-PRINT.md](./TH
 | Native ODBC / SQL Server driver | In-process DB | **HTTP JSON/SQL + local CSV table** (middleware for real SQL) |
 | Full OIDC SSO | Enterprise IdP | **PIN login + SSO authorize kickoff** (token exchange needs host) |
 | Official UN GHS art | Licensed artwork | **Improved diamond SVGs** (not licensed UN art) |
-| Pixel-perfect `.btw` | Native | **Improved OLE string extract** — still best-effort |
+| Pixel-perfect `.btw` | Native | **Zlib inflate + string extract** — fields/captions recovered; layout still stacked (see BARTENDER-IMPORT.md) |
 
 ---
 
@@ -77,7 +77,7 @@ Related: [BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md) · [THERMAL-PRINT.md](./TH
 | **Multi-select** + align to selection | Yes | **Done** — Shift+click, ⌘A, move together, align L/C/R/T/M/B, multi delete/copy |
 | **Intelligent Templates** (rules, conditional objects) | Yes | Fixed layout + variables |
 | `.ramko` **zip** package (JSON + assets) | `.btw` package | Plain `.ramko.json` |
-| Pixel-perfect **`.btw`** import | Native format | Best-effort; use BTXML/ZPL |
+| Pixel-perfect **`.btw`** import | Native format | Decompresses streams for fields; no geometry — use BTXML/ZPL |
 | Import of DB links, forms, RFID, exact fonts | In `.btw` | Not imported |
 
 ---

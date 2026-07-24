@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type Konva from 'konva'
 import { Image as KonvaImage } from 'react-konva'
 import type { BarcodeElement } from '../types/label'
 import {
@@ -22,6 +23,8 @@ type Props = {
   onActivate?: () => void
   onChange: (patch: Partial<BarcodeElement>) => void
   onDragStartExtra?: () => void
+  /** Prefer this over onChange for moves so multi-drag / snap stay consistent. */
+  onDragEndPos?: (e: Konva.KonvaEventObject<DragEvent>) => void
   onContextMenu?: (e: {
     evt: { clientX: number; clientY: number; preventDefault: () => void }
   }) => void
@@ -35,9 +38,10 @@ export function BarcodeImage({
   draggable = true,
   onSelect,
   onEditFocus,
-  onActivate,
+  onActivate: _onActivate,
   onChange,
   onDragStartExtra,
+  onDragEndPos,
   onContextMenu,
 }: Props) {
   const [image, setImage] = useState<HTMLImageElement | null>(null)
@@ -93,12 +97,11 @@ export function BarcodeImage({
         e.cancelBubble = true
         onSelect(e.evt.shiftKey)
       }}
-      onClick={() => onEditFocus?.()}
-      onTap={() => {
+      onDblClick={() => onEditFocus?.()}
+      onDblTap={() => {
         onSelect(false)
         onEditFocus?.()
       }}
-      onDblClick={() => onActivate?.()}
       onDragStart={() => {
         onDragStartExtra?.()
       }}
@@ -109,6 +112,10 @@ export function BarcodeImage({
         onContextMenu?.({ evt: e.evt })
       }}
       onDragEnd={(e) => {
+        if (onDragEndPos) {
+          onDragEndPos(e)
+          return
+        }
         onChange({
           x: e.target.x() / SCREEN_PX_PER_MM,
           y: e.target.y() / SCREEN_PX_PER_MM,
