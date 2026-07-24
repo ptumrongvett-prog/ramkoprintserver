@@ -193,6 +193,41 @@ console.log('\nSmoke: selection box + resize geometry')
     'corner drag doubles the stored box',
     Math.abs((grown.w ?? 0) - box.glyphW * 2) < 1e-6,
   )
+
+  // Konva scale is a float; Size (mm) must land on the same 0.1mm grid the
+  // Inspector uses, not raw IEEE noise like 3.953081460372363.
+  const messyScale = 0.9882703650930908
+  const messy = geometryAfterScale(wideText, wideText.value, {
+    x: 10,
+    y: 8,
+    scaleX: messyScale,
+    scaleY: messyScale,
+    rotation: 0,
+  }) as Partial<TextElement>
+  ok(
+    'scaled fontSize rounds to 1 decimal mm',
+    messy.fontSize === 4,
+    `got ${messy.fontSize}`,
+  )
+
+  // Side-edge (free axis): widen must not change the font — only corners /
+  // vertical scale bake a new fontSize.
+  const widened = geometryAfterScale(wideText, wideText.value, {
+    x: 10,
+    y: 8,
+    scaleX: 1.5,
+    scaleY: 1,
+    rotation: 0,
+  }) as Partial<TextElement>
+  ok(
+    'horizontal side drag keeps fontSize',
+    widened.fontSize === 4,
+    `got ${widened.fontSize}`,
+  )
+  ok(
+    'horizontal side drag widens the stored box',
+    Math.abs((widened.w ?? 0) - box.glyphW * 1.5) < 1e-6,
+  )
   ok(
     'resized text drops the dead width instead of scaling it',
     (grown.w ?? 0) < wideText.w * 2,
