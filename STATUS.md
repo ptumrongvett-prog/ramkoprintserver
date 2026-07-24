@@ -9,9 +9,77 @@
 | UI standard | `RAMKO-UI-DEFAULTS.md` (kit copied into `src/styles/` + logo) |
 | Full research plan | `PLAN.md` |
 | Change log | `CHANGELOG.md` |
-| Date of this note | **2026-07-23** |
+| Date of this note | **2026-07-24** |
 | Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors |
-| Accountability | Local audit + optional **HTTP audit sync**. PIN login available (lock off by default). SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
+| Accountability | Local audit + optional **HTTP audit sync** + **master relay** (mandatory shared serials when URL set). PIN lock **on by default**; seeded users admin/peter/pear. SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
+
+---
+
+## Team credentials (private — not in public README)
+
+Default PINs for a fresh station (SHA-256 hashed in browser storage). **First sign-in forces a PIN change.**
+
+| User | Role | Default PIN |
+|---|---|---|
+| `admin` | full (design, print, govern, manage users) | `4826` |
+| `peter` | designer + print | `7391` |
+| `pear` | designer + print | `8642` |
+
+PIN lock defaults **ON**. Session required before print/design when lock is on. Admin can reset PINs under **Govern → Advanced**.
+
+### Master relay (John) — required for multi-station
+
+1. On one host: `npm run relay` (state file: `server/data/ramko-state.json`).
+2. Share the LAN URL (e.g. `http://192.168.1.20:17777`) with every station.
+3. In the app: **Data & Print → Master server URL** (or Govern → Advanced) → paste URL → **Test connection**.
+4. Admin: tick **Lock master URL** so operators cannot point elsewhere.
+5. Once linked: shared serials are **forced ON**. Offline master **blocks** any print that needs a serial — never falls back to localStorage.
+
+Verify two stations: two browser profiles (or two curls) calling `POST /serial/allocate` — numbers must be unique and contiguous. `npm run test:relay` proves 50 parallel allocations never duplicate.
+
+### Cloud / shareable web link
+
+The UI can be hosted publicly (design, templates, login). LAN printers still need a **reachable relay** — a public UI alone cannot talk to `:9100` printers on the shop floor.
+
+**Current live share (2026-07-24 — quick tunnel; dies when this Mac sleeps / tunnel restarts):**
+
+| | |
+|---|---|
+| **App (share this)** | `https://arcade-style-publications-address.trycloudflare.com` |
+| Master / relay | `https://storm-decrease-lean-patent.trycloudflare.com` |
+| Local Vite | `http://127.0.0.1:1420` |
+
+`https://clck.ru/3UwEu2` is **dead** (old tunnel + Yandex SmartCaptcha wall). Do not share it.
+
+Popular shorteners (**is.gd / tinyurl / v.gd**) blacklist `*.trycloudflare.com`, and **clck.ru** captcha-walls external users — share the **full** trycloudflare URL, or deploy a permanent host (below).
+
+**Live share (preferred — HMR on every save):**
+
+```bash
+npm run web:tunnel
+# → Cloudflare quick tunnel → Vite :1420 (src/ edits hot-update the public URL)
+# Prints full trycloudflare URL (shorteners usually reject these hosts)
+# Optional: VITE_MASTER_URL=https://…relay… npm run web:tunnel
+```
+
+Optional second tunnel for the running relay (`npm run relay` on `:17777`):
+
+```bash
+cloudflared tunnel --url http://localhost:17777
+```
+
+Teammates paste that relay HTTPS URL into **Master server URL**. Print only works if this host can still reach the printers on the LAN.
+
+**Static share (rebuild required):** `npm run build && npx serve dist -l 4173` then `cloudflared tunnel --url http://localhost:4173`.
+
+**Permanent host (Vercel):** `vercel.json` is ready (SPA fallback). One-time:
+
+```bash
+npx vercel login
+npx vercel --yes --prod
+```
+
+Repo stays private — deploy from local `dist` / CLI, no need to make the GitHub repo public. Named Cloudflare tunnels also keep a stable hostname.
 
 ---
 
@@ -80,7 +148,11 @@ See **`PLAN.md`** for editions/pricing, architecture thesis, and phased roadmap.
 │       ├── csv.ts, excel.ts, exportLabel.ts, print.ts, printLog.ts
 │       ├── datetime.ts, gs1.ts, preflight.ts, templates.ts
 │       ├── defaults.ts, applyStock.ts, zebraStocks.ts, history.ts, align.ts
-│       └── theme.ts, units.ts, resolve.ts, serial.ts, automation.ts
+│       ├── theme.ts, units.ts, resolve.ts, serial.ts, serialCounters.ts, automation.ts
+│       └── relay.ts        # Central server client (LAN print + shared serials)
+├── server/                 # Optional zero-dep relay: :9100 print + central JSON state
+│   ├── relay.mjs, store.mjs, tcp.mjs, relay.config.example.json, README.md
+│   └── data/ramko-state.json   # Created at runtime, gitignored
 └── src-tauri/              # Desktop: TCP print, watch folder, REST print API, Rust ZPL
 ```
 
@@ -100,10 +172,24 @@ Desktop (TCP print / watch folder / REST API):
 npm run tauri:dev
 ```
 
+Master relay (browser :9100 print + one serial counter for every station):
+
+```bash
+npm run relay        # then Data & Print → Master server URL → paste + lock (admin)
+```
+
+Web day-to-day (design + templates, no Tauri): `npm run dev` alone is enough.
+Templates live in browser `localStorage`. For shared templates / browser network print /
+central serials, also run `npm run relay`. Import a BarTender pack with
+**Save all as Ramko templates** (Import zip picker) or **Govern → Saved labels →
+Import BarTender zip → Ramko templates**.
+
 Production build check:
 
 ```bash
 npm run build
+npm run smoke        # headless unit smoke
+npm run test:relay   # boots a relay, proves 50 parallel allocations never duplicate
 ```
 
 ### Dev gotchas
@@ -112,7 +198,10 @@ npm run build
 |---|---|
 | White screen after theme work | `rm -rf node_modules/.vite && npm run dev` |
 | UI changes not visible | Port **1420** may be an old process — kill it and restart dev server |
-| TCP / watch / API missing | Use **`npm run tauri:dev`**, not browser-only |
+| TCP / watch / API missing | Use **`npm run tauri:dev`**, or run **`npm run relay`** for browser network print |
+| Relay won't start: "already owns" | Another relay holds the state file — stop it, or `npm run relay -- --force` if it crashed |
+| Print blocked on serial numbers | Master is linked and unreachable — by design; never use local counters when master is set |
+| Login asks to change PIN | Seeded default PIN — set a new 4–8 digit PIN (not the team default) |
 
 ---
 
@@ -134,7 +223,7 @@ npm run build
 - [x] Barcodes via **bwip-js** + categorized **Select Bar Code** picker
 - [x] Expanded symbologies + corrected ZPL mapping (TS + Rust)
 - [x] `{{field}}` variables + sample data + **Data fields** insert panel
-- [x] **Serialization** (`{{serial}}` auto-increment)
+- [x] **Serialization** (`{{serial}}` auto-increment) + **durable counter** (`ramko-track-serial-counters-v1`, never re-issues after print)
 - [x] **Date/time** element (format tokens + optional source field)
 - [x] Export **PNG** + exact-size **PDF** (single + batch)
 - [x] **CSV** + **Excel** batch load + row preview
@@ -152,7 +241,8 @@ npm run build
 
 ### 5.3 Designer UX (BarTender-style session)
 - [x] **Build** vs **Data & Print** tabs — canvas-first
-- [x] **Template gallery** (product, shipping, GS1, Avery, blank)
+- [x] **Template gallery** (product, shipping, GS1, Avery, blank) + **My Ramko templates** (library / imported BarTender packs)
+- [x] **Import zip → Save all as Ramko templates** (idempotent path ids, localStorage + relay `/templates`)
 - [x] **Layers panel** — select, z-order, edit from list
 - [x] **Canvas toolbar** — add barcode/text/box/image, duplicate/paste/delete
 - [x] **Context menu** — create at cursor, clipboard actions
@@ -216,8 +306,8 @@ npm run build
 | TCP/watch/API in browser only | Need Tauri |
 | No real printer verified | ZPL/TSPL generated, not hardware-validated — do not demo live print until TCP/OS driver works on your Zebra |
 | Zebra `.exe` drivers | EULA-gated on zebra.com — app links to official pages only; run `./scripts/check-zebra-links.sh` |
-| Login disabled | `ACCESS_LOGIN_ENABLED = false` — audit user shows local session (admin), not named operators |
-| Accountability scope | Print/reprint now write Govern audit; data is **localStorage only** (clears with browser profile) |
+| Login / lock | Lock defaults ON; seeded `admin` / `peter` / `pear` (PINs in § Team credentials above) |
+| Accountability scope | Print/reprint write Govern audit; serials when master-linked live in `ramko-state.json` on the relay |
 | Some symbologies → ZPL fallback | Unsupported natives may emit ^BC Code128 of resolved text |
 | Italic/underline in ZPL | Preview/PNG/PDF only |
 | Date/time in Rust ZPL | UTC when no source field |

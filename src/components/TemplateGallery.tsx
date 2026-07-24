@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { LabelDocument } from '../types/label'
 import {
   formatCustomSizeLabel,
@@ -10,17 +10,25 @@ import {
   type CustomSizePreset,
 } from '../lib/customSizePresets'
 import { LABEL_TEMPLATES, buildBlankCustomSize, type LabelTemplate } from '../lib/templates'
+import { loadLibrary, type LibraryEntry } from '../lib/templateLibrary'
 import { mmToInch } from '../lib/zebraStocks'
 
 type Props = {
   activeName?: string
   onPick: (tpl: LabelTemplate) => void
   onCreateCustom: (doc: LabelDocument) => void
+  /** Open a saved library template (including imported BarTender packs). */
+  onPickLibrary?: (doc: LabelDocument, entry: LibraryEntry) => void
 }
 
 type Unit = 'in' | 'mm'
 
-export function TemplateGallery({ activeName, onPick, onCreateCustom }: Props) {
+export function TemplateGallery({
+  activeName,
+  onPick,
+  onCreateCustom,
+  onPickLibrary,
+}: Props) {
   const [unit, setUnit] = useState<Unit>('in')
   const [w, setW] = useState(4)
   const [h, setH] = useState(2)
@@ -29,7 +37,18 @@ export function TemplateGallery({ activeName, onPick, onCreateCustom }: Props) {
   const [presets, setPresets] = useState<CustomSizePreset[]>(() =>
     loadCustomSizePresets(),
   )
+  const [library, setLibrary] = useState<LibraryEntry[]>(() => loadLibrary())
   const [error, setError] = useState('')
+
+  function refreshLibrary() {
+    setLibrary(loadLibrary())
+  }
+
+  useEffect(() => {
+    const onChange = () => setLibrary(loadLibrary())
+    window.addEventListener('ramko-library-changed', onChange)
+    return () => window.removeEventListener('ramko-library-changed', onChange)
+  }, [])
 
   function sizeMm(): { w: number; h: number } | null {
     const wn = Number(w)
@@ -93,6 +112,9 @@ export function TemplateGallery({ activeName, onPick, onCreateCustom }: Props) {
 
   const preview = sizeMm()
 
+  const imported = library.filter((e) => e.id.startsWith('import_'))
+  const otherSaved = library.filter((e) => !e.id.startsWith('import_'))
+
   return (
     <section className="templates">
       <h2>Templates</h2>
@@ -113,6 +135,85 @@ export function TemplateGallery({ activeName, onPick, onCreateCustom }: Props) {
           )
         })}
       </div>
+
+      {(imported.length > 0 || otherSaved.length > 0) && onPickLibrary && (
+        <div className="library-templates-panel">
+          <div className="library-templates-head">
+            <h2>My Ramko templates</h2>
+            <button
+              type="button"
+              className="btn btn-subtle btn-sm"
+              onClick={refreshLibrary}
+              title="Reload from this browser’s saved library"
+            >
+              Refresh
+            </button>
+          </div>
+          <p className="hint">
+            Saved labels and imported BarTender packs (stored in this browser;
+            synced to the central relay when connected).
+          </p>
+          {imported.length > 0 && (
+            <>
+              <h3 className="library-templates-sub">Imported packs</h3>
+              <div className="template-grid">
+                {imported.map((entry) => {
+                  const latest = entry.versions[0]
+                  const doc = latest?.doc
+                  const active = activeName === entry.name
+                  const sizeBlurb = doc
+                    ? `${mmToInch(doc.size.w)}×${mmToInch(doc.size.h)}″ · v${latest?.version ?? 1}`
+                    : `v${latest?.version ?? 1}`
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      className={`template-card${active ? ' is-active' : ''}`}
+                      disabled={!doc}
+                      onClick={() => {
+                        if (!doc) return
+                        onPickLibrary(structuredClone(doc), entry)
+                      }}
+                    >
+                      <span className="template-card-name">{entry.name}</span>
+                      <span className="template-card-blurb">{sizeBlurb}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </>
+          )}
+          {otherSaved.length > 0 && (
+            <>
+              <h3 className="library-templates-sub">Saved labels</h3>
+              <div className="template-grid">
+                {otherSaved.map((entry) => {
+                  const latest = entry.versions[0]
+                  const doc = latest?.doc
+                  const active = activeName === entry.name
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      className={`template-card${active ? ' is-active' : ''}`}
+                      disabled={!doc}
+                      onClick={() => {
+                        if (!doc) return
+                        onPickLibrary(structuredClone(doc), entry)
+                      }}
+                    >
+                      <span className="template-card-name">{entry.name}</span>
+                      <span className="template-card-blurb">
+                        Library v{latest?.version ?? 1}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="custom-size-panel">
         <h2>Custom size</h2>

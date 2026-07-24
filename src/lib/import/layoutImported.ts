@@ -91,6 +91,49 @@ export function layoutImportedObjects(
     }
 
     if (o.kind === 'image') {
+      const isPreview = /bartender preview/i.test(o.name ?? '')
+      if (isPreview) {
+        const pad = Math.min(m, 2)
+        const imgW = Math.max(4, size.w - pad * 2)
+        const shortSide = Math.min(size.w, size.h)
+        // Small stock: preview is the useful artifact — fill the label.
+        if (shortSide <= 30) {
+          els.push(
+            clampElementToLabel(
+              {
+                id: newId('image'),
+                type: 'image',
+                x: pad,
+                y: pad,
+                w: imgW,
+                h: Math.max(4, size.h - pad * 2),
+                src: o.value.startsWith('data:') ? o.value : '',
+                name: o.name ?? 'image',
+              },
+              size,
+            ),
+          )
+          return els
+        }
+        const imgH = Math.min(size.h - y - m, Math.max(16, size.h * 0.42))
+        els.push(
+          clampElementToLabel(
+            {
+              id: newId('image'),
+              type: 'image',
+              x: m,
+              y,
+              w: innerW,
+              h: imgH,
+              src: o.value.startsWith('data:') ? o.value : '',
+              name: o.name ?? 'image',
+            },
+            size,
+          ),
+        )
+        y += imgH + 3
+        continue
+      }
       const side = Math.min(24, innerW * 0.4, size.h - y - m)
       if (side < 6) continue
       els.push(

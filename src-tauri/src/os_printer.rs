@@ -2,29 +2,161 @@
 
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::Command;
+
+fn normalize_queue_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Prefer an exact / case-insensitive / punctuation-insensitive match from the OS list.
+fn resolve_printer_name(requested: &str, available: &[String]) -> Result<String, String> {
+    let want = requested.trim();
+    if want.is_empty() {
+        return Err("Printer name is empty".into());
+    }
+    if available.is_empty() {
+        return Ok(want.to_string());
+    }
+    if let Some(exact) = available.iter().find(|n| n.as_str() == want) {
+        return Ok(exact.clone());
+    }
+    if let Some(ci) = available
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(want))
+    {
+        return Ok(ci.clone());
+    }
+    let want_tok = normalize_queue_token(want);
+    if !want_tok.is_empty() {
+        if let Some(fuzzy) = available
+            .iter()
+            .find(|n| normalize_queue_token(n) == want_tok)
+        {
+            return Ok(fuzzy.clone());
+        }
+        // Substring: "ZT510" → "ZDesigner_ZT510" / "Zebra_ZT510"
+        if let Some(fuzzy) = available
+            .iter()
+            .find(|n| normalize_queue_token(n).contains(&want_tok))
+        {
+            return Ok(fuzzy.clone());
+        }
+    }
+    let sample = available
+        .iter()
+        .take(8)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "Printer “{want}” not found in OS queue list. Available: {sample}{}",
+        if available.len() > 8 { ", …" } else { "" }
+    ))
+}
+
+fn push_unique(names: &mut Vec<String>, name: &str) {
+    let n = name.trim();
+    if n.is_empty() {
+        return;
+    }
+    if !names.iter().any(|x| x == n) {
+        names.push(n.to_string());
+    }
+}
+
+fn parse_lpstat_a(text: &str, names: &mut Vec<String>) {
+    for line in text.lines() {
+        // "PrinterName accepting requests since ..."
+        if let Some(name) = line.split_whitespace().next() {
+            push_unique(names, name);
+        }
+    }
+}
+
+fn parse_lpstat_p(text: &str, names: &mut Vec<String>) {
+    for line in text.lines() {
+        // "printer Name is idle.  enabled since ..."
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("printer ") {
+            if let Some(name) = rest.split_whitespace().next() {
+                push_unique(names, name);
+            }
+        }
+    }
+}
+
+fn parse_lpstat_e(text: &str, names: &mut Vec<String>) {
+    for line in text.lines() {
+        push_unique(names, line);
+    }
+}
+
+fn cups_stderr_is_empty_destinations(stderr: &str) -> bool {
+    let s = stderr.to_ascii_lowercase();
+    s.contains("no destinations") || s.contains("no default destination")
+}
 
 /// Printers known to the OS spooler (Windows / macOS / CUPS).
 pub fn list_os_printers() -> Result<Vec<String>, String> {
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("lpstat")
-            .args(["-a"])
-            .output()
-            .map_err(|e| format!("lpstat failed: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
         let mut names = Vec::new();
-        for line in text.lines() {
-            // "PrinterName accepting requests since ..."
-            if let Some(name) = line.split_whitespace().next() {
-                if !name.is_empty() {
-                    names.push(name.to_string());
+        let mut hard_err: Option<String> = None;
+
+        // Modern macOS: AirPrint / IPP destinations often only appear here.
+        match Command::new("lpstat").args(["-e"]).output() {
+            Ok(out) => {
+                if out.status.success() {
+                    parse_lpstat_e(&String::from_utf8_lossy(&out.stdout), &mut names);
+                } else {
+                    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+                    if !cups_stderr_is_empty_destinations(&err) && !err.trim().is_empty() {
+                        hard_err = Some(err);
+                    }
                 }
             }
+            Err(e) => hard_err = Some(format!("lpstat -e failed: {e}")),
         }
+
+        // Traditional CUPS queues that are accepting jobs.
+        match Command::new("lpstat").args(["-a"]).output() {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if out.status.success() || cups_stderr_is_empty_destinations(&stderr) {
+                    parse_lpstat_a(&stdout, &mut names);
+                } else if names.is_empty() && !stderr.trim().is_empty() {
+                    hard_err = Some(stderr.into_owned());
+                }
+            }
+            Err(e) if names.is_empty() => {
+                hard_err = Some(format!("lpstat -a failed: {e}"));
+            }
+            Err(_) => {}
+        }
+
+        // Paused / not-accepting queues still show up here.
+        if let Ok(out) = Command::new("lpstat").args(["-p"]).output() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if out.status.success() || cups_stderr_is_empty_destinations(&stderr) {
+                parse_lpstat_p(&stdout, &mut names);
+            }
+        }
+
+        if names.is_empty() {
+            if let Some(err) = hard_err {
+                return Err(format!(
+                    "{err} — add the Zebra/ZT510 queue in System Settings → Printers & Scanners, then Refresh"
+                ));
+            }
+            return Ok(names);
+        }
+
         names.sort();
         names.dedup();
         return Ok(names);
@@ -71,17 +203,25 @@ pub fn list_os_printers() -> Result<Vec<String>, String> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let mut names = Vec::new();
+        if let Ok(out) = Command::new("lpstat").args(["-e"]).output() {
+            if out.status.success() {
+                parse_lpstat_e(&String::from_utf8_lossy(&out.stdout), &mut names);
+            }
+        }
         let out = Command::new("lpstat")
             .args(["-a"])
             .output()
             .map_err(|e| format!("lpstat failed: {e}"))?;
         let text = String::from_utf8_lossy(&out.stdout);
-        let mut names = Vec::new();
-        for line in text.lines() {
-            if let Some(name) = line.split_whitespace().next() {
-                names.push(name.to_string());
-            }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() || cups_stderr_is_empty_destinations(&stderr) {
+            parse_lpstat_a(&text, &mut names);
+        } else if names.is_empty() {
+            return Err(stderr.into_owned());
         }
+        names.sort();
+        names.dedup();
         return Ok(names);
     }
 
@@ -100,6 +240,9 @@ pub fn send_raw_named_printer(printer_name: &str, data: &str) -> Result<(), Stri
         return Err("Print data is empty".into());
     }
 
+    let available = list_os_printers().unwrap_or_default();
+    let resolved = resolve_printer_name(printer_name, &available)?;
+
     let dir = std::env::temp_dir();
     let path = dir.join(format!(
         "ramko-raw-{}.prn",
@@ -115,22 +258,56 @@ pub fn send_raw_named_printer(printer_name: &str, data: &str) -> Result<(), Stri
         f.flush().ok();
     }
 
-    let result = send_file(printer_name, &path);
+    let result = send_file(&resolved, &path);
     let _ = fs::remove_file(&path);
     result
 }
 
-fn send_file(printer_name: &str, path: &std::path::Path) -> Result<(), String> {
+fn send_file(printer_name: &str, path: &Path) -> Result<(), String> {
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| "Temp print path is not valid UTF-8".to_string())?;
+
     #[cfg(target_os = "macos")]
     {
         let out = Command::new("lp")
-            .args([
-                "-d",
-                printer_name,
-                "-o",
-                "raw",
-                path.to_str().unwrap_or(""),
-            ])
+            .args(["-d", printer_name, "-o", "raw", path_str])
+            .output()
+            .map_err(|e| format!("lp failed: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Err(format!(
+                "macOS lp failed for “{printer_name}” (raw ZPL/TSPL). \
+                 Add the queue in System Settings → Printers, prefer a Zebra/Generic raw queue, then Refresh. \
+                 {stderr} {stdout}"
+            ));
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Raw copy to local share name works with Zebra / Generic Text drivers.
+        let dest = format!("\\\\localhost\\{}", printer_name);
+        let out = Command::new("cmd")
+            .args(["/C", "copy", "/B", path_str, &dest])
+            .output()
+            .map_err(|e| format!("copy to printer failed: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            return Err(format!(
+                "Windows named-printer send failed ({dest}). Install Zebra Setup Utilities / ZDesigner driver, share the printer, or use TCP :9100. {err} {stdout}"
+            ));
+        }
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let out = Command::new("lp")
+            .args(["-d", printer_name, "-o", "raw", path_str])
             .output()
             .map_err(|e| format!("lp failed: {e}"))?;
         if !out.status.success() {
@@ -142,52 +319,36 @@ fn send_file(printer_name: &str, path: &std::path::Path) -> Result<(), String> {
         return Ok(());
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        // Raw copy to local share name works with Zebra / Generic Text drivers.
-        let dest = format!("\\\\localhost\\{}", printer_name);
-        let out = Command::new("cmd")
-            .args([
-                "/C",
-                "copy",
-                "/B",
-                path.to_str().unwrap_or(""),
-                &dest,
-            ])
-            .output()
-            .map_err(|e| format!("copy to printer failed: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            // PowerShell fallback via Win32 raw API is heavy; surface clear error.
-            return Err(format!(
-                "Windows named-printer send failed ({dest}). Install Zebra Setup Utilities / ZDesigner driver, share the printer, or use TCP :9100. {err} {stdout}"
-            ));
-        }
-        return Ok(());
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let out = Command::new("lp")
-            .args([
-                "-d",
-                printer_name,
-                "-o",
-                "raw",
-                path.to_str().unwrap_or(""),
-            ])
-            .output()
-            .map_err(|e| format!("lp failed: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        return Ok(());
-    }
-
     #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
     {
-        let _ = (printer_name, path);
+        let _ = (printer_name, path_str);
         Err("Named printer not supported on this platform".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_prefers_exact_then_fuzzy() {
+        let list = vec![
+            "ZDesigner_ZT510".into(),
+            "HP_OfficeJet".into(),
+            "Zebra ZT411".into(),
+        ];
+        assert_eq!(
+            resolve_printer_name("ZDesigner_ZT510", &list).unwrap(),
+            "ZDesigner_ZT510"
+        );
+        assert_eq!(
+            resolve_printer_name("zdesigner zt510", &list).unwrap(),
+            "ZDesigner_ZT510"
+        );
+        assert_eq!(
+            resolve_printer_name("ZT510", &list).unwrap(),
+            "ZDesigner_ZT510"
+        );
+        assert!(resolve_printer_name("Missing", &list).is_err());
     }
 }

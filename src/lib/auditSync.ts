@@ -5,6 +5,7 @@
 
 import type { AuditEntry } from './audit'
 import { loadAuditLog } from './audit'
+import { pushRelayAudit } from './relay'
 
 const URL_KEY = 'ramko-audit-sync-url'
 const TOKEN_KEY = 'ramko-audit-sync-token'
@@ -107,8 +108,9 @@ export function beginSsoLogin(cfg: SsoConfig = loadSsoConfig()) {
   window.open(url.toString(), '_blank', 'noopener,noreferrer')
 }
 
-export function pushAuditEntryOptional(_entry: AuditEntry) {
-  // Fire-and-forget if URL set — do not block UI
+export function pushAuditEntryOptional(entry: AuditEntry) {
+  // Fire-and-forget on both paths — do not block UI
+  pushRelayAudit([entry])
   const url = getAuditSyncUrl().trim()
   if (!url) return
   void syncAuditToServer().catch(() => {

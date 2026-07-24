@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 const host = process.env.TAURI_DEV_HOST
+/** Cloudflare quick tunnel → Vite :1420 (see `npm run web:tunnel`). */
+const tunnel = process.env.VITE_TUNNEL === '1' || process.env.VITE_TUNNEL === 'true'
 
 export default defineConfig({
   plugins: [react()],
@@ -9,14 +11,23 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
-    host: host || false,
-    hmr: host
+    // Bind loopback for local + cloudflared; Tauri may set TAURI_DEV_HOST.
+    host: host || '127.0.0.1',
+    // Allow *.trycloudflare.com (and any tunnel Host) — avoids Vite 403 on share links.
+    allowedHosts: true,
+    hmr: tunnel
       ? {
-          protocol: 'ws',
-          host,
-          port: 1421,
+          // Public HTTPS tunnel: browser uses wss on 443, cloudflared proxies to Vite.
+          protocol: 'wss',
+          clientPort: 443,
         }
-      : undefined,
+      : host
+        ? {
+            protocol: 'ws',
+            host,
+            port: 1421,
+          }
+        : undefined,
     watch: {
       ignored: ['**/src-tauri/**'],
     },

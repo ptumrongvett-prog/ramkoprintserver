@@ -1,6 +1,12 @@
 /**
  * Local multi-user access control (PIN + roles).
  * Not SSO — on-device foundation until cloud/OIDC lands.
+ *
+ * Seeded team accounts (default PINs — change on first sign-in):
+ *   admin / 4826  — full permissions
+ *   peter / 7391  — designer + print
+ *   pear  / 8642  — designer + print
+ * Documented for the team in STATUS.md (not the public README).
  */
 
 export type Role = 'admin' | 'designer' | 'operator' | 'viewer'
@@ -11,6 +17,8 @@ export type AccessUser = {
   /** 4–8 digit PIN (stored as SHA-256 hex). */
   pinHash: string
   role: Role
+  /** True until the user sets their own PIN (seeded defaults). */
+  mustChangePin?: boolean
 }
 
 export type AccessSession = {
@@ -18,14 +26,27 @@ export type AccessSession = {
   name: string
   role: Role
   since: string
+  mustChangePin?: boolean
 }
 
 const USERS_KEY = 'ramko-track-users-v1'
 const SESSION_KEY = 'ramko-track-session-v1'
 const LOCK_KEY = 'ramko-track-lock-enabled'
 
-/** PIN / multi-user login available. Lock is still off until user enables it. */
+/** PIN / multi-user login available. Multi-station installs default lock ON. */
 export const ACCESS_LOGIN_ENABLED = true
+
+/** Seeded defaults — also listed once in STATUS.md for the team. */
+export const SEED_USERS: ReadonlyArray<{
+  id: string
+  name: string
+  pin: string
+  role: Role
+}> = [
+  { id: 'u_admin', name: 'admin', pin: '4826', role: 'admin' },
+  { id: 'u_peter', name: 'peter', pin: '7391', role: 'designer' },
+  { id: 'u_pear', name: 'pear', pin: '8642', role: 'designer' },
+]
 
 export const ROLE_PERMS: Record<
   Role,
@@ -75,7 +96,10 @@ async function sha256Hex(text: string): Promise<string> {
 
 export function isLockEnabled(): boolean {
   if (!ACCESS_LOGIN_ENABLED) return false
-  return localStorage.getItem(LOCK_KEY) === '1'
+  const raw = localStorage.getItem(LOCK_KEY)
+  // New installs: lock ON so named operators are required before print.
+  if (raw === null) return true
+  return raw === '1'
 }
 
 export function setLockEnabled(on: boolean) {
@@ -84,6 +108,14 @@ export function setLockEnabled(on: boolean) {
     return
   }
   localStorage.setItem(LOCK_KEY, on ? '1' : '0')
+}
+
+/** Persist the multi-user default (lock ON) if never chosen. */
+export function ensureLockDefault(): void {
+  if (!ACCESS_LOGIN_ENABLED) return
+  if (localStorage.getItem(LOCK_KEY) === null) {
+    localStorage.setItem(LOCK_KEY, '1')
+  }
 }
 
 export function loadUsers(): AccessUser[] {
@@ -101,20 +133,69 @@ export function saveUsers(users: AccessUser[]) {
   localStorage.setItem(USERS_KEY, JSON.stringify(users))
 }
 
-export async function ensureDefaultAdmin(): Promise<AccessUser[]> {
+function normalizeName(name: string): string {
+  return name.trim().toLowerCase()
+}
+
+/**
+ * Ensure admin / peter / pear exist. Migrates legacy "Admin" → admin.
+ * Idempotent — never overwrites a user who already changed their PIN.
+ */
+export async function ensureSeedUsers(): Promise<AccessUser[]> {
+  ensureLockDefault()
   let users = loadUsers()
-  if (users.length) return users
-  const pinHash = await sha256Hex('0000')
-  users = [
-    {
-      id: 'u_admin',
-      name: 'Admin',
-      pinHash,
-      role: 'admin',
-    },
-  ]
-  saveUsers(users)
+  let dirty = false
+
+  users = users.map((u) => {
+    if (u.name !== 'Admin') return u
+    dirty = true
+    return { ...u, name: 'admin', mustChangePin: u.mustChangePin ?? true }
+  })
+
+  // Replace the old weak Admin/0000 seed with admin/4826 (still must-change).
+  const weakHash = await sha256Hex('0000')
+  const adminSeed = SEED_USERS.find((s) => s.name === 'admin')!
+  const nextUsers: AccessUser[] = []
+  for (const u of users) {
+    if (normalizeName(u.name) === 'admin' && u.pinHash === weakHash) {
+      dirty = true
+      nextUsers.push({
+        ...u,
+        name: 'admin',
+        pinHash: await sha256Hex(adminSeed.pin),
+        role: 'admin',
+        mustChangePin: true,
+      })
+    } else {
+      nextUsers.push(u)
+    }
+  }
+  users = nextUsers
+
+  const byName = new Set(users.map((u) => normalizeName(u.name)))
+  for (const seed of SEED_USERS) {
+    if (byName.has(normalizeName(seed.name))) continue
+    users = [
+      ...users,
+      {
+        id: seed.id,
+        name: seed.name,
+        pinHash: await sha256Hex(seed.pin),
+        role: seed.role,
+        mustChangePin: true,
+      },
+    ]
+    byName.add(normalizeName(seed.name))
+    dirty = true
+  }
+
+  if (dirty) saveUsers(users)
   return users
+}
+
+/** @deprecated Use ensureSeedUsers — kept for call-site compatibility. */
+export async function ensureDefaultAdmin(): Promise<AccessUser[]> {
+  return ensureSeedUsers()
 }
 
 export function getSession(): AccessSession | null {
@@ -136,11 +217,11 @@ export async function loginWithPin(
   name: string,
   pin: string,
 ): Promise<AccessSession | null> {
-  await ensureDefaultAdmin()
+  await ensureSeedUsers()
   const users = loadUsers()
   const hash = await sha256Hex(pin)
   const user = users.find(
-    (u) => u.name.toLowerCase() === name.trim().toLowerCase() && u.pinHash === hash,
+    (u) => normalizeName(u.name) === normalizeName(name) && u.pinHash === hash,
   )
   if (!user) return null
   const session: AccessSession = {
@@ -148,6 +229,7 @@ export async function loginWithPin(
     name: user.name,
     role: user.role,
     since: new Date().toISOString(),
+    mustChangePin: Boolean(user.mustChangePin),
   }
   setSession(session)
   return session
@@ -163,14 +245,63 @@ export async function addUser(
   role: Role,
 ): Promise<AccessUser> {
   const users = loadUsers()
+  if (users.some((u) => normalizeName(u.name) === normalizeName(name))) {
+    throw new Error(`User “${name.trim()}” already exists`)
+  }
+  if (!/^\d{4,8}$/.test(pin)) {
+    throw new Error('PIN must be 4–8 digits')
+  }
   const user: AccessUser = {
     id: `u_${Date.now().toString(36)}`,
     name: name.trim(),
     pinHash: await sha256Hex(pin),
     role,
+    mustChangePin: false,
   }
   saveUsers([...users, user])
   return user
+}
+
+/**
+ * Change PIN for a user. Clears mustChangePin. Caller must verify current PIN
+ * unless an admin is resetting another account.
+ */
+export async function changeUserPin(
+  userId: string,
+  newPin: string,
+  opts?: { currentPin?: string; adminOverride?: boolean },
+): Promise<AccessUser> {
+  if (!/^\d{4,8}$/.test(newPin)) {
+    throw new Error('PIN must be 4–8 digits')
+  }
+  const users = loadUsers()
+  const idx = users.findIndex((u) => u.id === userId)
+  if (idx < 0) throw new Error('User not found')
+  const user = users[idx]!
+  if (!opts?.adminOverride) {
+    if (!opts?.currentPin) throw new Error('Current PIN required')
+    const cur = await sha256Hex(opts.currentPin)
+    if (cur !== user.pinHash) throw new Error('Current PIN is wrong')
+  }
+  // Reject staying on a known seed default.
+  for (const seed of SEED_USERS) {
+    if (normalizeName(seed.name) === normalizeName(user.name) && newPin === seed.pin) {
+      throw new Error('Choose a PIN different from the team default')
+    }
+  }
+  const next: AccessUser = {
+    ...user,
+    pinHash: await sha256Hex(newPin),
+    mustChangePin: false,
+  }
+  const list = [...users]
+  list[idx] = next
+  saveUsers(list)
+  const session = getSession()
+  if (session?.userId === userId) {
+    setSession({ ...session, mustChangePin: false })
+  }
+  return next
 }
 
 export function can(session: AccessSession | null, perm: keyof (typeof ROLE_PERMS)['admin']): boolean {

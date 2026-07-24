@@ -1,3 +1,5 @@
+import { isTauri } from './print'
+
 export type PrinterLanguage = 'zpl' | 'tspl'
 
 export type PrinterConnection =
@@ -21,17 +23,46 @@ export function setPrinterLanguage(lang: PrinterLanguage) {
   localStorage.setItem(LANG_KEY, lang)
 }
 
+/** True when the user (or a prior session) already saved a connection mode. */
+export function hasStoredPrinterConnection(): boolean {
+  return localStorage.getItem(CONN_KEY) != null
+}
+
+/**
+ * Initial default when nothing is saved yet:
+ * - Desktop (Tauri): Installed OS / Zebra driver
+ * - Browser: Network (via central/relay when available)
+ */
+export function defaultPrinterConnection(): PrinterConnection {
+  return isTauri() ? 'os-driver' : 'network'
+}
+
 export function getPrinterConnection(): PrinterConnection {
   const v = localStorage.getItem(CONN_KEY)
   if (
     v === 'network' ||
     v === 'os-driver' ||
     v === 'usb-serial' ||
-    v === 'browser-print'
+    v === 'browser-print' ||
+    v === 'auto'
   ) {
     return v
   }
-  return 'auto'
+  // Unset — platform default. Do not write here; callers persist on first use.
+  return defaultPrinterConnection()
+}
+
+/**
+ * Read connection, persisting the platform default the first time so new users
+ * land on OS-driver (Tauri) or Network (browser) without overwriting a choice.
+ */
+export function resolvePrinterConnection(): PrinterConnection {
+  if (!hasStoredPrinterConnection()) {
+    const d = defaultPrinterConnection()
+    setPrinterConnection(d)
+    return d
+  }
+  return getPrinterConnection()
 }
 
 export function setPrinterConnection(mode: PrinterConnection) {
