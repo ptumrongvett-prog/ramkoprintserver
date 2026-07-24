@@ -305,10 +305,13 @@ export function Inspector({
                 className="input"
                 type="number"
                 step="0.1"
-                value={(selected as TextElement).fontSize}
+                value={round1((selected as TextElement).fontSize)}
                 onChange={(e) =>
                   onElementChange(selected.id, {
-                    fontSize: Number(e.target.value) || 1,
+                    fontSize: Math.max(
+                      0.8,
+                      round1(Number(e.target.value) || 1),
+                    ),
                   })
                 }
               />

@@ -28,6 +28,14 @@ export const MIN_BOX_MM = 2
 export const MIN_MEDIA_MM = 4
 
 /**
+ * Font sizes in the Inspector use step 0.1mm — bake the same precision into
+ * the document so a transform never leaves IEEE float noise in Size (mm).
+ */
+export function roundFontMm(n: number): number {
+  return Math.round(n * 10) / 10
+}
+
+/**
  * Where the glyphs land inside a text element's stored box, plus the frame
  * that selection chrome and the Transformer should use.
  *
@@ -167,8 +175,15 @@ export function geometryAfterScale(
     // Auto-fit derives the font from the box, so resizing the box is enough.
     // Everything else needs the font scaled too or the glyphs snap straight
     // back to their old size the moment the live scale is reset.
+    //
+    // Corner drags keep ratio (scaleX ≈ scaleY) so scaleY is the font factor.
+    // Side-edge drags are free: horizontal widen leaves scaleY ≈ 1 (font
+    // unchanged, box reflows); vertical edge changes scaleY (and the font).
     if (!el.autoFit) {
-      patch.fontSize = Math.max(MIN_FONT_MM, el.fontSize * t.scaleY)
+      patch.fontSize = Math.max(
+        MIN_FONT_MM,
+        roundFontMm(el.fontSize * t.scaleY),
+      )
     }
     return patch as Partial<LabelElement>
   }
