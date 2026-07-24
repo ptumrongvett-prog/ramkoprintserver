@@ -55,11 +55,12 @@ The UI can be hosted publicly (design, templates, login). LAN printers still nee
 
 | | |
 |---|---|
-| **App (share this)** | `https://arcade-style-publications-address.trycloudflare.com` |
-| Master / relay | `https://storm-decrease-lean-patent.trycloudflare.com` |
+| **App (share this)** | `https://guarantee-dis-dialog-stylish.trycloudflare.com` |
+| Master / relay | `https://longer-playlist-wash-priced.trycloudflare.com` |
 | Local Vite | `http://127.0.0.1:1420` |
+| Local relay | `http://127.0.0.1:17777` |
 
-`https://clck.ru/3UwEu2` is **dead** (old tunnel + Yandex SmartCaptcha wall). Do not share it.
+Stale — do not share: `arcade-style-publications-address…`, `storm-decrease-lean-patent…`, `https://clck.ru/3UwEu2` (old tunnels / captcha wall).
 
 Popular shorteners (**is.gd / tinyurl / v.gd**) blacklist `*.trycloudflare.com`, and **clck.ru** captcha-walls external users — share the **full** trycloudflare URL, or deploy a permanent host (below).
 
