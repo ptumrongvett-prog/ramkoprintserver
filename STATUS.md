@@ -67,6 +67,12 @@ Live editable catalog (Part # / Description / Customer) for Tesla, Honda, Subaru
 2. **Relay token** — set `token` in `server/relay.config.json` or `RAMKO_RELAY_TOKEN` / `--token` so `/parts*` returns **401** without `Authorization: Bearer …`. Enable this before any Cloudflare (or other) tunnel.
 3. **Private relay host** — parts live only on the master machine. They are **not** searchable from the public internet; access needs the Master URL + token + app login. Do not publish an unauthenticated tunnel to `:17777`.
 
+**Live relay token (this Mac, 2026-07-24):** paste into **Data & Print → Master server → token** on every station:
+
+`5e1tSe90W7YByBfpg7Ac4rCb56IAUGlI`
+
+(`server/relay.config.json` is gitignored; rotate by editing that file and restarting `npm run relay`.)
+
 Parts are a normal shared data source (no Controlled checkout / serial rules). Offline master → UI shows blocked/stale; no silent local edit-as-truth.
 
 ### Cloud / shareable web link
