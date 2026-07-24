@@ -144,27 +144,30 @@ fn zpl_barcode(el: &Value, data: &HashMap<String, String>, x: i32, y: i32, w: i3
         }
         "azteccode" => {
             let mag = ((w / 50).clamp(1, 10)).max(1);
-            format!("^FO{x},{y}^B0N,{mag},L,0^FD{text}^FS")
+            format!("^FO{x},{y}^B0N,{mag},N,0^FD{text}^FS")
         }
-        "maxicode" => format!("^FO{x},{y}^BDN^FD{text}^FS"),
+        "maxicode" => format!("^FO{x},{y}^BD4^FD{text}^FS"),
         "ean13" => format!("^FO{x},{y}^BEN,{height},{show},N^FD{text}^FS"),
         "ean8" => format!("^FO{x},{y}^B8N,{height},{show},N^FD{text}^FS"),
         "upca" => format!("^FO{x},{y}^BUN,{height},{show},N^FD{text}^FS"),
         "upce" => format!("^FO{x},{y}^B9N,{height},{show},N^FD{text}^FS"),
         "code39" | "code32" => {
-            format!("^FO{x},{y}^B3N,N,{height},{show},N,N^FD{text}^FS")
+            format!("^FO{x},{y}^B3N,N,{height},{show},N^FD{text}^FS")
         }
+        "code93" => format!("^FO{x},{y}^BAN,{height},{show},N,N^FD{text}^FS"),
+        // ^B2 = Interleaved 2 of 5 (ITF-14 is interleaved; ^BI is Industrial)
         "itf14" | "interleaved2of5" => {
-            format!("^FO{x},{y}^BIN,{height},{show},N^FD{text}^FS")
+            format!("^FO{x},{y}^B2N,{height},{show},N,N^FD{text}^FS")
         }
         "codabar" => format!("^FO{x},{y}^BKN,N,{height},{show},N,A,A^FD{text}^FS"),
-        "msi" => format!("^FO{x},{y}^BJN,{height},{show},N,N^FD{text}^FS"),
-        "postnet" | "planet" | "royalmail" | "auspost" | "kix" | "japanpost" | "onecode" => {
-            format!("^FO{x},{y}^BZN,{height},N^FD{text}^FS")
-        }
+        "msi" => format!("^FO{x},{y}^BMN,B,{height},{show},N,N^FD{text}^FS"),
+        "postnet" => format!("^FO{x},{y}^BZN,{height},{show},N,0^FD{text}^FS"),
+        "planet" => format!("^FO{x},{y}^BZN,{height},{show},N,1^FD{text}^FS"),
+        "onecode" => format!("^FO{x},{y}^BZN,{height},{show},N,3^FD{text}^FS"),
         "gs1-128" | "hibccode128" => {
             format!("^FO{x},{y}^BCN,{height},{show},N,N^FD>;{text}^FS")
         }
+        // royalmail/auspost/kix/japanpost/databar*/pharmacode → Code 128 fallback
         _ => format!("^FO{x},{y}^BCN,{height},{show},N,N^FD{text}^FS"),
     }
 }

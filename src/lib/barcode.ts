@@ -1,6 +1,15 @@
 import bwipjs from 'bwip-js'
 import type { BarcodeSymbology } from '../types/label'
 
+/** Designer symbology ids that differ from the bwip-js encoder (bcid) name. */
+const BWIP_ID_OVERRIDES: Partial<Record<BarcodeSymbology, string>> = {
+  codabar: 'rationalizedCodabar',
+}
+
+export function toBwipId(symbology: BarcodeSymbology): string {
+  return BWIP_ID_OVERRIDES[symbology] ?? symbology
+}
+
 export async function renderBarcodeDataUrl(opts: {
   symbology: BarcodeSymbology
   text: string
@@ -16,7 +25,7 @@ export async function renderBarcodeDataUrl(opts: {
   const canvas = document.createElement('canvas')
   try {
     bwipjs.toCanvas(canvas, {
-      bcid: opts.symbology,
+      bcid: toBwipId(opts.symbology),
       text,
       scale: 3,
       height: Math.max(4, opts.heightPx / 8),

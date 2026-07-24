@@ -87,10 +87,10 @@ function zplBarcode(
     }
     case 'azteccode': {
       const mag = Math.max(1, Math.min(10, Math.round(w / 50)))
-      return `^FO${x},${y}^B0N,${mag},L,0^FD${t}^FS`
+      return `^FO${x},${y}^B0N,${mag},N,0^FD${t}^FS`
     }
     case 'maxicode':
-      return `^FO${x},${y}^BDN^FD${t}^FS`
+      return `^FO${x},${y}^BD4^FD${t}^FS`
     case 'ean13':
       return `^FO${x},${y}^BEN,${height},${showText},N^FD${t}^FS`
     case 'ean8':
@@ -101,33 +101,39 @@ function zplBarcode(
       return `^FO${x},${y}^B9N,${height},${showText},N^FD${t}^FS`
     case 'code39':
     case 'code32':
-      return `^FO${x},${y}^B3N,N,${height},${showText},N,N^FD${t}^FS`
+      return `^FO${x},${y}^B3N,N,${height},${showText},N^FD${t}^FS`
+    case 'code93':
+      return `^FO${x},${y}^BAN,${height},${showText},N,N^FD${t}^FS`
     case 'itf14':
     case 'interleaved2of5':
-      return `^FO${x},${y}^BIN,${height},${showText},N^FD${t}^FS`
+      // ^B2 = Interleaved 2 of 5 (ITF-14 is interleaved; ^BI is Industrial)
+      return `^FO${x},${y}^B2N,${height},${showText},N,N^FD${t}^FS`
     case 'codabar':
       return `^FO${x},${y}^BKN,N,${height},${showText},N,A,A^FD${t}^FS`
     case 'msi':
-      return `^FO${x},${y}^BJN,${height},${showText},N,N^FD${t}^FS`
+      return `^FO${x},${y}^BMN,B,${height},${showText},N,N^FD${t}^FS`
     case 'postnet':
+      return `^FO${x},${y}^BZN,${height},${showText},N,0^FD${t}^FS`
     case 'planet':
-    case 'royalmail':
-    case 'auspost':
-    case 'kix':
-    case 'japanpost':
+      return `^FO${x},${y}^BZN,${height},${showText},N,1^FD${t}^FS`
     case 'onecode':
-      return `^FO${x},${y}^BZN,${height},N^FD${t}^FS`
+      return `^FO${x},${y}^BZN,${height},${showText},N,3^FD${t}^FS`
     case 'gs1-128':
     case 'hibccode128':
       return `^FO${x},${y}^BCN,${height},${showText},N,N^FD>;${t}^FS`
     case 'code128':
-    case 'code93':
+    case 'royalmail':
+    case 'auspost':
+    case 'kix':
+    case 'japanpost':
     case 'databaromni':
     case 'databarstacked':
     case 'databartruncated':
-    case 'databartimited':
+    case 'databarexpanded':
+    case 'databarlimited':
     case 'pharmacode':
     default:
+      // No native ZPL equivalent → Code 128 of the resolved text.
       return `^FO${x},${y}^BCN,${height},${showText},N,N^FD${t}^FS`
   }
 }
