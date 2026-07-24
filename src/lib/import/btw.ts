@@ -112,12 +112,14 @@ function stringsToObjects(strings: string[]): ImportedObject[] {
     if (/^Text \d+$|^Barcode \d+$|^Picture \d+$/.test(s)) continue
     if (s.length > 120) continue
 
-    if (isLikelyBarcodeObject('', symbologyHints.join(' '), s)) {
+    // Judge each string on its own text. Feeding in symbologies found
+    // elsewhere in the file turned every string into a barcode.
+    if (isLikelyBarcodeObject('', '', s)) {
       objects.push({
         kind: 'barcode',
         name: s,
         value: toRamkoFieldRef(s, s),
-        symbology: mapBarTenderSymbology(symbologyHints.join(' ') || s),
+        symbology: mapBarTenderSymbology(s),
       })
       continue
     }

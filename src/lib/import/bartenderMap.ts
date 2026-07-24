@@ -32,20 +32,19 @@ export function mapBarTenderSymbology(raw: string | undefined): BarcodeSymbology
   return 'code128'
 }
 
+/**
+ * Word-bounded so ordinary label copy is not mistaken for a symbology —
+ * substring matching turned "Clean", "Ocean" and "Mean" into EAN barcodes.
+ */
+const BARCODE_HINT =
+  /(?:^|\W)(?:bar\s?-?code|symbology|qr(?:\s?-?code)?|data\s?-?matrix|pdf\s?-?417|upc(?:\s?-?[ae])?|ean(?:\s?-?(?:8|13))?|gs1|ucc|code\s?-?(?:128|39|93)|itf(?:\s?-?14)?|interleaved\s?2\s?of\s?5|codabar|aztec|maxicode|postnet|planet)(?:$|\W)/i
+
 export function isLikelyBarcodeObject(
   type: string,
   subType?: string,
   name?: string,
 ): boolean {
-  const t = `${type} ${subType ?? ''} ${name ?? ''}`.toLowerCase()
-  return (
-    t.includes('barcode') ||
-    t.includes('qr') ||
-    t.includes('matrix') ||
-    t.includes('pdf417') ||
-    t.includes('upc') ||
-    t.includes('ean')
-  )
+  return BARCODE_HINT.test(`${type} ${subType ?? ''} ${name ?? ''}`)
 }
 
 /** Turn BarTender named field / share name into {{field}} when appropriate. */
