@@ -99,7 +99,7 @@ export function BatchPrintPanel({
   const [csvRows, setCsvRows] = useState<DataRow[]>([])
   const [previewIndex, setPreviewIndex] = useState(0)
   const [host, setHost] = useState(
-    () => localStorage.getItem('ramko-printer-host') || '192.168.1.50',
+    () => localStorage.getItem('ramko-printer-host') || '10.6.0.22',
   )
   const [port, setPort] = useState(
     () => Number(localStorage.getItem('ramko-printer-port')) || 9100,
@@ -813,7 +813,7 @@ export function BatchPrintPanel({
               <input
                 className="input input-lg"
                 value={host}
-                placeholder="192.168.1.50"
+                placeholder="10.6.0.22"
                 onChange={(e) => setHost(e.target.value)}
               />
             </label>

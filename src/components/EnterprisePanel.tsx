@@ -261,7 +261,7 @@ export function EnterprisePanel({
       labelName: doc.name,
       payload: '',
       lang: 'zpl',
-      host: '192.168.1.50',
+      host: '10.6.0.22',
       port: 9100,
       maxAttempts: 5,
     })

@@ -46,7 +46,7 @@ function defaultRules(): AutomationRule[] {
       enabled: false,
       trigger: 'watch_drop',
       action: 'print_tcp',
-      printerHost: '192.168.1.50',
+      printerHost: '10.6.0.22',
       printerPort: 9100,
       note: 'Enable after testing with your printer IP',
     },
@@ -76,7 +76,7 @@ export function newRule(): AutomationRule {
     enabled: true,
     trigger: 'manual',
     action: 'download_zpl',
-    printerHost: '192.168.1.50',
+    printerHost: '10.6.0.22',
     printerPort: 9100,
   }
 }
