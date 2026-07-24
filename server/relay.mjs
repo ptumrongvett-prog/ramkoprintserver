@@ -156,18 +156,13 @@ async function handle(req, res) {
       return send(res, 200, { ok: true, ...result })
     }
 
-    case 'GET /templates':
+    case 'GET /templates': {
+      const templates = await store.listTemplates()
       return send(res, 200, {
         ok: true,
-        templates: Object.values(store.state.templates).map((t) => ({
-          id: t.id,
-          name: t.name,
-          revision: t.revision,
-          savedAt: t.savedAt,
-          savedBy: t.savedBy,
-          doc: t.doc,
-        })),
+        templates: templates.map(publicTemplate),
       })
+    }
 
     case 'POST /templates': {
       const body = await readJson(req)
@@ -175,9 +170,19 @@ async function handle(req, res) {
         id: body.id,
         name: body.name,
         doc: body.doc,
+        folderId: body.folderId,
+        folderName: body.folderName,
+        masterSource: body.masterSource,
         by: body.by,
       })
-      return send(res, 200, { ok: true, template: { id: saved.id, revision: saved.revision } })
+      return send(res, 200, {
+        ok: true,
+        template: {
+          id: saved.id,
+          revision: saved.revision,
+          controlled: Boolean(saved.masterSource?.enabled),
+        },
+      })
     }
 
     case 'DELETE /templates': {
@@ -196,8 +201,116 @@ async function handle(req, res) {
       return send(res, 200, { ok: true, ...result })
     }
 
-    default:
+    default: {
+      // /templates/:id[/checkout|checkin|heartbeat]
+      const tplMatch = url.pathname
+        .replace(/\/+$/, '')
+        .match(/^\/templates\/([^/]+)(?:\/(checkout|checkin|heartbeat))?$/)
+      if (tplMatch) {
+        const id = decodeURIComponent(tplMatch[1])
+        const action = tplMatch[2] || ''
+
+        if (req.method === 'GET' && !action) {
+          const t = await store.getTemplate(id)
+          return send(res, 200, { ok: true, template: publicTemplate(t) })
+        }
+
+        if (req.method === 'POST' && action === 'checkout') {
+          const body = await readJson(req)
+          try {
+            const t = await store.checkoutTemplate({
+              id,
+              by: body.by,
+              sessionId: body.sessionId ?? body.checkoutSessionId,
+              force: body.force === true,
+            })
+            return send(res, 200, { ok: true, template: publicTemplate(t) })
+          } catch (err) {
+            if (err instanceof HttpError && err.status === 409) {
+              return send(res, 409, {
+                ok: false,
+                error: err.message,
+                conflict: true,
+                checkedOutBy: err.checkedOutBy ?? null,
+                checkedOutAt: err.checkedOutAt ?? null,
+                checkoutSessionId: err.checkoutSessionId ?? null,
+              })
+            }
+            throw err
+          }
+        }
+
+        if (req.method === 'POST' && action === 'checkin') {
+          const body = await readJson(req)
+          try {
+            const t = await store.checkinTemplate({
+              id,
+              by: body.by,
+              sessionId: body.sessionId ?? body.checkoutSessionId,
+              doc: body.doc,
+              name: body.name,
+              force: body.force === true,
+            })
+            return send(res, 200, { ok: true, template: publicTemplate(t) })
+          } catch (err) {
+            if (err instanceof HttpError && err.status === 409) {
+              return send(res, 409, {
+                ok: false,
+                error: err.message,
+                conflict: true,
+                checkedOutBy: err.checkedOutBy ?? null,
+                checkedOutAt: err.checkedOutAt ?? null,
+              })
+            }
+            throw err
+          }
+        }
+
+        if (req.method === 'POST' && action === 'heartbeat') {
+          const body = await readJson(req)
+          try {
+            const beat = await store.heartbeatTemplate({
+              id,
+              sessionId: body.sessionId ?? body.checkoutSessionId,
+              by: body.by,
+            })
+            return send(res, 200, { ok: true, ...beat })
+          } catch (err) {
+            if (err instanceof HttpError && err.status === 409) {
+              return send(res, 409, {
+                ok: false,
+                error: err.message,
+                conflict: true,
+                checkedOutBy: err.checkedOutBy ?? null,
+                checkedOutAt: err.checkedOutAt ?? null,
+              })
+            }
+            throw err
+          }
+        }
+      }
       throw new HttpError(404, `No route for ${route}`)
+    }
+  }
+}
+
+/** Shape returned to clients — always live; never encourage caching. */
+function publicTemplate(t) {
+  return {
+    id: t.id,
+    name: t.name,
+    folderId: t.folderId || undefined,
+    folderName: t.folderName || undefined,
+    revision: t.revision,
+    savedAt: t.savedAt,
+    savedBy: t.savedBy,
+    masterSource: t.masterSource || undefined,
+    controlled: Boolean(t.masterSource?.enabled),
+    checkedOutBy: t.checkedOutBy || undefined,
+    checkedOutAt: t.checkedOutAt || undefined,
+    checkoutSessionId: t.checkoutSessionId || undefined,
+    checkoutHeartbeatAt: t.checkoutHeartbeatAt || undefined,
+    doc: t.doc,
   }
 }
 

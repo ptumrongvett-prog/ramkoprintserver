@@ -489,6 +489,124 @@
   color: var(--color-text-muted);
 }
 
+/* —— Template library folders —— */
+.template-library {
+  margin: 0 0 var(--space-5);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.template-library-head,
+.template-folder-head,
+.folder-create-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.template-library-head,
+.template-folder-head {
+  justify-content: space-between;
+}
+
+.template-library-head h2 {
+  margin: 0;
+}
+
+.library-eyebrow {
+  margin: 0 0 2px;
+  color: var(--color-text-muted);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.folder-create-row {
+  margin: var(--space-3) 0;
+}
+
+.folder-create-row .input {
+  min-width: 0;
+  flex: 1;
+}
+
+.folder-import-note,
+.folder-empty {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-caption);
+}
+
+.folder-list {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.template-folder {
+  overflow: hidden;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle, var(--color-surface));
+}
+
+.template-folder-head {
+  min-height: 3rem;
+  padding: 0 var(--space-2);
+}
+
+.template-folder-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.folder-icon {
+  color: var(--color-accent);
+  font-size: 1.1rem;
+}
+
+.folder-title {
+  overflow: hidden;
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-date {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}
+
+.folder-chevron {
+  color: var(--color-text-muted);
+  font-size: 1.2rem;
+}
+
+.folder-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.template-folder-body {
+  padding: 0 var(--space-3) var(--space-3);
+  border-top: 1px solid var(--color-border-default);
+}
+
 /* —— Imported Bartender pack (prominent selection) —— */
 .imported-templates-panel {
   margin: 0 0 var(--space-5);
@@ -2333,6 +2451,45 @@
   display: block;
   margin-bottom: var(--space-1);
   color: var(--color-text-strong);
+}
+
+.govern-mode-fieldset {
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  display: grid;
+  gap: var(--space-2);
+}
+
+.govern-mode-fieldset legend {
+  padding: 0 var(--space-1);
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--color-text-strong);
+}
+
+.tpl-mode-badge {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-sm, 4px);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  vertical-align: middle;
+  border: 1px solid var(--color-border);
+}
+
+.tpl-mode-badge.is-controlled {
+  color: var(--color-text-strong);
+  background: color-mix(in srgb, var(--color-accent, #c45c26) 14%, transparent);
+  border-color: color-mix(in srgb, var(--color-accent, #c45c26) 40%, var(--color-border));
+}
+
+.tpl-mode-badge.is-shared {
+  color: var(--color-text-muted);
+  background: var(--color-bg-subtle);
 }
 
 .govern-note p {

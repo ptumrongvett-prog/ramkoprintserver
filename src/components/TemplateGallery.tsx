@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { LabelDocument, LabelElement } from '../types/label'
 import {
   formatCustomSizeLabel,
@@ -12,9 +12,14 @@ import {
 import { formatSizeInches } from '../lib/import/btw'
 import { LABEL_TEMPLATES, buildBlankCustomSize, type LabelTemplate } from '../lib/templates'
 import {
+  createTemplateFolder,
+  deleteTemplateFolder,
   isImportedLibraryEntry,
   loadLibrary,
+  loadTemplateFolders,
+  renameTemplateFolder,
   type LibraryEntry,
+  type TemplateFolder,
 } from '../lib/templateLibrary'
 import { mmToInch } from '../lib/zebraStocks'
 
@@ -25,7 +30,7 @@ type Props = {
   /** Open a saved library template (including imported BarTender packs). */
   onPickLibrary?: (doc: LabelDocument, entry: LibraryEntry) => void
   /** One-click path: pick Bartender1.zip (or similar) → save as Ramko templates. */
-  onImportBartenderZip?: (file: File) => void
+  onImportBartenderZip?: (file: File, folder: TemplateFolder) => void
   importBusy?: boolean
 }
 
@@ -100,16 +105,22 @@ export function TemplateGallery({
     loadCustomSizePresets(),
   )
   const [library, setLibrary] = useState<LibraryEntry[]>(() => loadLibrary())
+  const [folders, setFolders] = useState<TemplateFolder[]>(() => loadTemplateFolders())
   const [error, setError] = useState('')
-  const [sizeFilter, setSizeFilter] = useState<string>('all')
+  const [folderName, setFolderName] = useState('')
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
+    () => new Set(loadTemplateFolders().map((folder) => folder.id)),
+  )
+  const [folderSizeFilters, setFolderSizeFilters] = useState<Record<string, string>>({})
   const zipInputRef = useRef<HTMLInputElement>(null)
 
   function refreshLibrary() {
     setLibrary(loadLibrary())
+    setFolders(loadTemplateFolders())
   }
 
   useEffect(() => {
-    const onChange = () => setLibrary(loadLibrary())
+    const onChange = () => refreshLibrary()
     window.addEventListener('ramko-library-changed', onChange)
     return () => window.removeEventListener('ramko-library-changed', onChange)
   }, [])
@@ -175,185 +186,152 @@ export function TemplateGallery({
   }
 
   const preview = sizeMm()
-  const imported = library.filter(isImportedLibraryEntry)
-  const otherSaved = library.filter((e) => !isImportedLibraryEntry(e))
+  const otherSaved = library.filter((e) => !e.folderId && !isImportedLibraryEntry(e))
   const showLibrary = Boolean(onPickLibrary)
   const showImportCta = Boolean(onImportBartenderZip)
 
-  const sizeGroups = useMemo(() => groupImportedBySize(imported), [imported])
-
-  useEffect(() => {
-    if (sizeFilter === 'all') return
-    if (!sizeGroups.some((g) => g.key === sizeFilter)) {
-      setSizeFilter('all')
+  function addFolder() {
+    try {
+      const folder = createTemplateFolder(folderName)
+      setFolderName('')
+      setFolders(loadTemplateFolders())
+      setExpandedFolders((current) => new Set(current).add(folder.id))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create folder')
     }
-  }, [sizeFilter, sizeGroups])
+  }
 
-  const visibleGroups =
-    sizeFilter === 'all'
-      ? sizeGroups
-      : sizeGroups.filter((g) => g.key === sizeFilter)
+  function renameFolder(folder: TemplateFolder) {
+    const name = window.prompt('Rename template folder', folder.name)
+    if (!name) return
+    try {
+      renameTemplateFolder(folder.id, name)
+      refreshLibrary()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not rename folder')
+    }
+  }
+
+  function removeFolder(folder: TemplateFolder) {
+    const count = library.filter((entry) => entry.folderId === folder.id).length
+    if (
+      !window.confirm(
+        `Delete “${folder.name}” and its ${count} template${count === 1 ? '' : 's'}? This only removes this browser's library copies.`,
+      )
+    ) {
+      return
+    }
+    try {
+      deleteTemplateFolder(folder.id)
+      refreshLibrary()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete folder')
+    }
+  }
+
+  function toggleFolder(id: string) {
+    setExpandedFolders((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
 
   return (
     <section className="templates">
       {showLibrary && (
-        <div className="imported-templates-panel">
-          <div className="imported-templates-head">
-            <div className="imported-templates-title-row">
-              <h2>From Bartender pack</h2>
-              <span className="imported-count-badge" aria-label={`${imported.length} imported`}>
-                {imported.length}
-              </span>
+        <div className="template-library">
+          <div className="template-library-head">
+            <div>
+              <p className="library-eyebrow">Template library</p>
+              <h2>My template folders</h2>
             </div>
-            {imported.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-subtle btn-sm"
-                onClick={refreshLibrary}
-                title="Reload from this browser’s saved library"
-              >
-                Refresh
-              </button>
-            )}
+            <button type="button" className="btn btn-subtle btn-sm" onClick={refreshLibrary}>
+              Refresh
+            </button>
           </div>
           <p className="hint">
-            Organized by label size — pick a size, then a template. Canvas opens at
-            that exact size. Re-import the zip once to refresh sizes on older
-            library entries.
+            Organize imported label packs here. Folders are saved in this browser; expand one to browse by size.
           </p>
-
-          {imported.length === 0 ? (
-            <div className="imported-empty">
-              <p className="imported-empty-lead">
-                No imported templates yet. Bring in your shop pack so they show up
-                here for quick selection.
-              </p>
-              {showImportCta && (
-                <label
-                  className={`btn btn-primary imported-zip-cta${importBusy ? ' is-disabled' : ''}`}
-                >
-                  {importBusy
-                    ? 'Importing Bartender zip…'
-                    : 'Import your Bartender zip (e.g. Bartender1.zip from Downloads)'}
-                  <input
-                    ref={zipInputRef}
-                    type="file"
-                    accept=".zip,application/zip,application/x-zip-compressed"
-                    hidden
-                    disabled={importBusy}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0]
-                      if (file && onImportBartenderZip) onImportBartenderZip(file)
-                      e.target.value = ''
-                    }}
-                  />
-                </label>
-              )}
-            </div>
-          ) : (
-            <>
-              <div
-                className="imported-size-filters"
-                role="toolbar"
-                aria-label="Filter by label size"
-              >
-                <button
-                  type="button"
-                  className={`imported-size-chip${sizeFilter === 'all' ? ' is-active' : ''}`}
-                  onClick={() => setSizeFilter('all')}
-                >
-                  All
-                </button>
-                {sizeGroups.map((g) => (
-                  <button
-                    key={g.key}
-                    type="button"
-                    className={`imported-size-chip${sizeFilter === g.key ? ' is-active' : ''}`}
-                    onClick={() => setSizeFilter(g.key)}
-                  >
-                    {g.label}
-                    <span className="imported-size-chip-count">{g.entries.length}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="imported-size-sections">
-                {visibleGroups.map((group) => (
-                  <section key={group.key} className="imported-size-section">
-                    <header className="imported-size-section-head">
-                      <h3 className="imported-size-section-title">{group.label}</h3>
-                      <span className="imported-size-section-count">
-                        {group.entries.length}{' '}
-                        {group.entries.length === 1 ? 'template' : 'templates'}
-                      </span>
-                    </header>
-                    <div className="imported-template-grid">
-                      {group.entries.map((entry) => {
-                        const latest = entry.versions[0]
-                        const doc = latest?.doc
-                        const active = activeName === entry.name
-                        const thumb = previewSrcFromDoc(doc)
-                        const size = entrySizeLabel(entry)
-                        return (
-                          <button
-                            key={entry.id}
-                            type="button"
-                            className={`imported-template-card${active ? ' is-active' : ''}`}
-                            disabled={!doc || !onPickLibrary}
-                            onClick={() => {
-                              if (!doc || !onPickLibrary) return
-                              onPickLibrary(structuredClone(doc), entry)
-                            }}
-                          >
-                            <span className="imported-template-size" aria-label="Label size">
-                              {size}
-                            </span>
-                            <span className="imported-template-thumb" aria-hidden>
-                              {thumb ? (
-                                <img src={thumb} alt="" />
-                              ) : (
-                                <span className="imported-size-badge">{size}</span>
-                              )}
-                            </span>
-                            <span className="imported-template-meta">
-                              <span className="imported-template-name">{entry.name}</span>
-                              <span className="imported-template-blurb">
-                                v{latest?.version ?? 1}
-                                {doc
-                                  ? ` · ${doc.size.w.toFixed(1)}×${doc.size.h.toFixed(1)} mm`
-                                  : ''}
-                              </span>
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </section>
-                ))}
-              </div>
-
-              {showImportCta && (
-                <label
-                  className={`btn btn-outline imported-zip-cta-secondary${importBusy ? ' is-disabled' : ''}`}
-                >
-                  {importBusy
-                    ? 'Importing…'
-                    : 'Re-import Bartender zip (fixes sizes on same templates)'}
-                  <input
-                    type="file"
-                    accept=".zip,application/zip,application/x-zip-compressed"
-                    hidden
-                    disabled={importBusy}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0]
-                      if (file && onImportBartenderZip) onImportBartenderZip(file)
-                      e.target.value = ''
-                    }}
-                  />
-                </label>
-              )}
-            </>
+          <div className="folder-create-row">
+            <input className="input" value={folderName} placeholder="New folder name"
+              onChange={(e) => setFolderName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') addFolder() }} />
+            <button type="button" className="btn btn-outline" onClick={addFolder}>New folder</button>
+          </div>
+          {showImportCta && (
+            <label className={`btn btn-primary imported-zip-cta${importBusy ? ' is-disabled' : ''}`}>
+              {importBusy ? 'Importing label pack…' : 'Import zip into a folder'}
+              <input ref={zipInputRef} type="file" accept=".zip,application/zip,application/x-zip-compressed"
+                hidden disabled={importBusy}
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (!file || !onImportBartenderZip) return
+                  const matching = folders.find((folder) => folder.name.toLowerCase() === file.name.replace(/\.zip$/i, '').toLowerCase())
+                  const folder = matching ?? createTemplateFolder(file.name.replace(/\.zip$/i, '') || 'Imported pack')
+                  setFolders(loadTemplateFolders())
+                  setExpandedFolders((current) => new Set(current).add(folder.id))
+                  onImportBartenderZip(file, folder)
+                  e.target.value = ''
+                }} />
+            </label>
           )}
+          <p className="folder-import-note">Choose a zip in the browser picker. Its filename becomes the folder name unless that folder already exists.</p>
+
+          <div className="folder-list">
+            {folders.map((folder) => {
+              const entries = library.filter((entry) => entry.folderId === folder.id)
+              const groups = groupImportedBySize(entries)
+              const filter = folderSizeFilters[folder.id] ?? 'all'
+              const visible = filter === 'all' ? groups : groups.filter((group) => group.key === filter)
+              const expanded = expandedFolders.has(folder.id)
+              return <section key={folder.id} className="template-folder">
+                <header className="template-folder-head">
+                  <button type="button" className="template-folder-toggle" onClick={() => toggleFolder(folder.id)}
+                    aria-expanded={expanded}>
+                    <span className="folder-icon" aria-hidden>▰</span>
+                    <span className="folder-title">{folder.name}</span>
+                    <span className="imported-count-badge">{entries.length}</span>
+                    <span className="folder-date">{new Date(folder.createdAt).getTime() > 0 ? new Date(folder.createdAt).toLocaleDateString() : 'Imported'}</span>
+                    <span className="folder-chevron" aria-hidden>{expanded ? '⌄' : '›'}</span>
+                  </button>
+                  <div className="folder-actions">
+                    {showImportCta && <label className={`btn btn-subtle btn-sm${importBusy ? ' is-disabled' : ''}`}>
+                      Import here
+                      <input type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden disabled={importBusy}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          if (file && onImportBartenderZip) onImportBartenderZip(file, folder)
+                          e.target.value = ''
+                        }} />
+                    </label>}
+                    <button type="button" className="btn btn-subtle btn-sm" onClick={() => renameFolder(folder)}>Rename</button>
+                    {folder.id !== 'imported-packs' && <button type="button" className="btn btn-subtle btn-sm" onClick={() => removeFolder(folder)}>Delete</button>}
+                  </div>
+                </header>
+                {expanded && <div className="template-folder-body">
+                  {groups.length > 0 && <div className="imported-size-filters" role="toolbar" aria-label={`Filter ${folder.name} by label size`}>
+                    <button type="button" className={`imported-size-chip${filter === 'all' ? ' is-active' : ''}`} onClick={() => setFolderSizeFilters((state) => ({ ...state, [folder.id]: 'all' }))}>All</button>
+                    {groups.map((group) => <button key={group.key} type="button" className={`imported-size-chip${filter === group.key ? ' is-active' : ''}`}
+                      onClick={() => setFolderSizeFilters((state) => ({ ...state, [folder.id]: group.key }))}>{group.label}<span className="imported-size-chip-count">{group.entries.length}</span></button>)}
+                  </div>}
+                  {visible.map((group) => <section key={group.key} className="imported-size-section">
+                    <header className="imported-size-section-head"><h3 className="imported-size-section-title">{group.label}</h3><span className="imported-size-section-count">{group.entries.length} templates</span></header>
+                    <div className="imported-template-grid">{group.entries.map((entry) => {
+                      const latest = entry.versions[0]; const doc = latest?.doc; const thumb = previewSrcFromDoc(doc); const size = entrySizeLabel(entry)
+                      return <button key={entry.id} type="button" className={`imported-template-card${activeName === entry.name ? ' is-active' : ''}`} disabled={!doc || !onPickLibrary}
+                        onClick={() => { if (doc && onPickLibrary) onPickLibrary(structuredClone(doc), entry) }}>
+                        <span className="imported-template-size">{size}</span><span className="imported-template-thumb" aria-hidden>{thumb ? <img src={thumb} alt="" /> : <span className="imported-size-badge">{size}</span>}</span>
+                        <span className="imported-template-meta"><span className="imported-template-name">{entry.name}</span><span className="imported-template-blurb">v{latest?.version ?? 1}{doc ? ` · ${doc.size.w.toFixed(1)}×${doc.size.h.toFixed(1)} mm` : ''}</span></span>
+                      </button>
+                    })}</div>
+                  </section>)}
+                  {!entries.length && <p className="folder-empty">Empty folder. Import a label pack to add templates.</p>}
+                </div>}
+              </section>
+            })}
+          </div>
         </div>
       )}
 

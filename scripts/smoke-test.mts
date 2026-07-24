@@ -450,7 +450,10 @@ console.log('\nSmoke: print payload generation')
     offline.source === 'local' && offline.values[0] === 501,
   )
 
-  console.log('\nSmoke: master required → local allocate forbidden + offline blocks')
+  console.log(
+    '\nSmoke: Controlled + master → local forbidden + offline blocks; Shared stays local',
+  )
+  const { usesControlledSerials } = await import('../src/lib/relay.ts')
   saveRelayConfig({
     ...loadRelayConfig(),
     url: 'http://127.0.0.1:1',
@@ -461,28 +464,72 @@ console.log('\nSmoke: print payload generation')
   ok('master bound when URL set', isMasterBound(boundCfg) === true)
   ok('central forced ON when master bound', boundCfg.centralSerials === true)
   ok('master lock persisted', boundCfg.masterLocked === true)
+  ok(
+    'Shared (not controlled) does not use server serials',
+    usesControlledSerials(false, boundCfg) === false,
+  )
+  ok(
+    'Controlled + master uses server serials',
+    usesControlledSerials(true, boundCfg) === true,
+  )
+  let sharedLocalOk = false
+  try {
+    const sharedAlloc = allocLocal(
+      { ...serialDoc, serial: synced! },
+      [{ sku: 'X' }],
+      boundCfg,
+      { controlled: false },
+    )
+    sharedLocalOk =
+      sharedAlloc.source === 'local' && sharedAlloc.values.length === 1
+  } catch {
+    sharedLocalOk = false
+  }
+  ok('Shared local allocate OK with master linked', sharedLocalOk)
+
   let localForbidden = false
   try {
-    allocLocal({ ...serialDoc, serial: synced! }, [{ sku: 'X' }], boundCfg)
+    allocLocal(
+      { ...serialDoc, serial: synced! },
+      [{ sku: 'X' }],
+      boundCfg,
+      { controlled: true },
+    )
   } catch (e) {
     localForbidden =
       e instanceof Error && /local serial allocation is forbidden/i.test(e.message)
   }
-  ok('local allocate throws when master bound', localForbidden)
+  ok('Controlled local allocate throws when master bound', localForbidden)
   let blocked = false
   let blockMsg = ''
   try {
-    await allocateJobSerials({ ...serialDoc, serial: synced! }, [{ sku: 'F' }])
+    await allocateJobSerials(
+      { ...serialDoc, serial: synced! },
+      [{ sku: 'F' }],
+      { controlled: true },
+    )
   } catch (e) {
     blocked = true
     blockMsg = e instanceof Error ? e.message : String(e)
   }
-  ok('master offline blocks job allocate', blocked, blockMsg)
+  ok('Controlled + master offline blocks job allocate', blocked, blockMsg)
   ok(
     'block message mentions master/unreachable',
-    /master|unreachable|timed out|refused/i.test(blockMsg),
+    /master|unreachable|timed out|refused|Controlled/i.test(blockMsg),
     blockMsg,
   )
+  let sharedJobOk = false
+  try {
+    const sharedJob = await allocateJobSerials(
+      { ...serialDoc, serial: synced! },
+      [{ sku: 'G' }],
+      { controlled: false },
+    )
+    sharedJobOk = sharedJob.source === 'local'
+  } catch {
+    sharedJobOk = false
+  }
+  ok('Shared job allocate works offline with master URL set', sharedJobOk)
   // Restore unbound for any later checks
   saveRelayConfig({
     ...priorRelay,

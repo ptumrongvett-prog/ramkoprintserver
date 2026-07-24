@@ -47,6 +47,12 @@ import {
   type ImportResult,
 } from './lib/import'
 import { ImportPicker } from './components/ImportPicker'
+import type { ActiveLibrarySource, TemplateFolder } from './lib/templateLibrary'
+import {
+  heartbeatLibraryCheckout,
+  openLibraryTemplate,
+  releaseLibraryCheckout,
+} from './lib/templateLibrary'
 import { alignElements, type AlignMode } from './lib/align'
 import { isFullBleedBorder } from './lib/reflowLabel'
 import {
@@ -135,10 +141,82 @@ export default function App() {
   const needsLogin =
     isLockEnabled() && (!sessionRaw || Boolean(sessionRaw.mustChangePin))
   const [erpRows, setErpRows] = useState<DataRow[] | null>(null)
+  const [activeSource, setActiveSource] = useState<ActiveLibrarySource | null>(
+    () => restored.meta.activeSource ?? null,
+  )
 
   useEffect(() => {
     void ensureSeedUsers()
   }, [])
+
+  // Sign-out / login gate: release Controlled exclusive edit.
+  useEffect(() => {
+    if (!needsLogin) return
+    void clearActiveSource()
+    // clearActiveSource is stable enough for this auth edge; avoid re-release loops.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsLogin])
+
+  // Persist active Controlled checkout so refresh can keep the lease.
+  useEffect(() => {
+    saveWorkingMeta({
+      leftTab,
+      selectedIds,
+      activeSource,
+    })
+  }, [leftTab, selectedIds, activeSource])
+
+  // Heartbeat Controlled exclusive edit while open.
+  useEffect(() => {
+    if (
+      !activeSource?.controlled ||
+      activeSource.mode !== 'edit' ||
+      !activeSource.checkoutSessionId
+    ) {
+      return
+    }
+    const beat = () => {
+      void heartbeatLibraryCheckout(activeSource).catch(() => {
+        setStatus('Controlled checkout lease lost — re-open from Govern to edit')
+        setActiveSource((s) =>
+          s ? { ...s, mode: 'readonly', checkoutSessionId: undefined } : s,
+        )
+      })
+    }
+    beat()
+    const timer = window.setInterval(beat, 2 * 60 * 1000)
+    return () => window.clearInterval(timer)
+  }, [activeSource])
+
+  // Release Controlled checkout on tab close / unload.
+  useEffect(() => {
+    const release = () => {
+      if (!activeSource?.controlled || !activeSource.checkoutSessionId) return
+      // keepalive best-effort — checkinRelay uses fetch; navigator.sendBeacon not JSON-friendly here
+      void releaseLibraryCheckout(activeSource)
+    }
+    window.addEventListener('pagehide', release)
+    window.addEventListener('beforeunload', release)
+    return () => {
+      window.removeEventListener('pagehide', release)
+      window.removeEventListener('beforeunload', release)
+    }
+  }, [activeSource])
+
+  async function clearActiveSource(opts?: {
+    saveDoc?: LabelDocument
+    announce?: string
+  }) {
+    const prev = activeSource
+    if (prev?.controlled && prev.checkoutSessionId) {
+      await releaseLibraryCheckout(prev, {
+        doc: opts?.saveDoc,
+        name: opts?.saveDoc?.name,
+      })
+    }
+    setActiveSource(null)
+    if (opts?.announce) setStatus(opts.announce)
+  }
 
   function audit(action: Parameters<typeof appendAudit>[0]['action'], detail: string) {
     const s = effectiveSession()
@@ -167,19 +245,19 @@ export default function App() {
   useEffect(() => {
     const t = window.setTimeout(() => {
       saveWorkingDocument(doc)
-      saveWorkingMeta({ leftTab, selectedIds })
+      saveWorkingMeta({ leftTab, selectedIds, activeSource })
     }, 150)
     return () => window.clearTimeout(t)
-  }, [doc, leftTab, selectedIds])
+  }, [doc, leftTab, selectedIds, activeSource])
 
   useEffect(() => {
     const flush = () => {
       saveWorkingDocument(doc)
-      saveWorkingMeta({ leftTab, selectedIds })
+      saveWorkingMeta({ leftTab, selectedIds, activeSource })
     }
     window.addEventListener('beforeunload', flush)
     return () => window.removeEventListener('beforeunload', flush)
-  }, [doc, leftTab, selectedIds])
+  }, [doc, leftTab, selectedIds, activeSource])
 
   function setDoc(
     next: LabelDocument | ((d: LabelDocument) => LabelDocument),
@@ -228,19 +306,62 @@ export default function App() {
   }
 
   function applyTemplate(tpl: LabelTemplate) {
-    applyCustomDocument(tpl.build(), `Template: ${tpl.name} — customize on the canvas`)
+    applyCustomDocument(
+      tpl.build(),
+      `Template: ${tpl.name} — customize on the canvas`,
+    )
   }
 
   function applyCustomDocument(next: LabelDocument, statusMsg?: string) {
-    setHistory(createHistory(next))
-    setSelectedIds([])
-    setPreviewData(buildRowData(next, undefined, 0))
-    setTemplateModal(false)
-    setLeftTab('design')
-    setStatus(
-      statusMsg ??
-        `Custom ${next.size.w}×${next.size.h} mm — add barcodes, text, and boxes`,
-    )
+    void clearActiveSource().then(() => {
+      setHistory(createHistory(next))
+      setSelectedIds([])
+      setPreviewData(buildRowData(next, undefined, 0, { controlled: false }))
+      setTemplateModal(false)
+      setLeftTab('design')
+      setStatus(
+        statusMsg ??
+          `Custom ${next.size.w}×${next.size.h} mm — add barcodes, text, and boxes`,
+      )
+    })
+  }
+
+  function loadLibraryDoc(
+    next: LabelDocument,
+    source: ActiveLibrarySource | null = null,
+  ) {
+    void clearActiveSource().then(() => {
+      setActiveSource(source)
+      setHistory(createHistory(next))
+      setSelectedIds([])
+      setPreviewData(
+        buildRowData(next, undefined, 0, {
+          controlled: Boolean(source?.controlled),
+        }),
+      )
+      setLeftTab(source?.mode === 'readonly' ? 'data' : 'design')
+    })
+  }
+
+  function pickLibraryEntry(entry: { id: string; name: string }) {
+    void openLibraryTemplate(entry.id, session.name).then((result) => {
+      if (!result.ok && result.conflict) {
+        loadLibraryDoc(result.doc, result.source)
+        setStatus(
+          `Checked out by ${result.checkedOutBy} — opened read-only / print-only`,
+        )
+        return
+      }
+      if (!result.ok) return
+      loadLibraryDoc(result.doc, result.source)
+      setStatus(
+        result.source.controlled
+          ? `Opened Controlled “${entry.name}” from server · exclusive edit`
+          : `Opened “${entry.name}” · ${formatSizeInches(result.doc.size.w, result.doc.size.h)}`,
+      )
+    }).catch((err: unknown) => {
+      setStatus(err instanceof Error ? err.message : 'Could not open template')
+    })
   }
 
   function addElement(type: ElementType, at?: { x: number; y: number }) {
@@ -680,6 +801,7 @@ export default function App() {
     packName: string,
     items: ImportPickItem[],
     load: (path: string) => Promise<ImportResult>,
+    folder?: TemplateFolder,
   ) {
     const { saved, updated, failed, total } = await importAllAsLibraryTemplates(
       items,
@@ -687,6 +809,7 @@ export default function App() {
       {
         author: session.name,
         packName,
+        folder,
         onProgress: (done, count, path) => {
           if (done < count && path) {
             setStatus(`Saving templates… ${done + 1}/${count}`)
@@ -704,7 +827,7 @@ export default function App() {
       `Saved ${saved + updated} of ${total} labels as Ramko templates` +
         (updated ? ` (${updated} updated)` : '') +
         failNote +
-        ' — see Build → Templates → From Bartender pack',
+        ` — see Build → Templates → ${folder?.name ?? 'My template folders'}`,
     )
     setLeftTab('design')
     setTemplateModal(true)
@@ -727,7 +850,7 @@ export default function App() {
   }
 
   /** From Templates empty state / Govern: pick zip → save all as library templates. */
-  async function handleImportBartenderZipAsTemplates(file: File) {
+  async function handleImportBartenderZipAsTemplates(file: File, folder?: TemplateFolder) {
     try {
       setBusy(true)
       const prepared = await prepareImport(file)
@@ -742,6 +865,7 @@ export default function App() {
             },
           ],
           async () => prepared.result,
+          folder,
         )
         return
       }
@@ -749,6 +873,7 @@ export default function App() {
         prepared.zipName,
         prepared.items,
         prepared.load,
+        folder,
       )
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Import failed')
@@ -912,14 +1037,9 @@ export default function App() {
                     `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
                   )
                 }
-                onPickLibrary={(d, entry) =>
-                  applyCustomDocument(
-                    d,
-                    `Opened “${entry.name}” · ${formatSizeInches(d.size.w, d.size.h)} (${d.size.w.toFixed(1)}×${d.size.h.toFixed(1)} mm)`,
-                  )
-                }
-                onImportBartenderZip={(file) =>
-                  void handleImportBartenderZipAsTemplates(file)
+                onPickLibrary={(_d, entry) => pickLibraryEntry(entry)}
+                onImportBartenderZip={(file, folder) =>
+                  void handleImportBartenderZipAsTemplates(file, folder)
                 }
                 importBusy={busy}
               />
@@ -935,6 +1055,8 @@ export default function App() {
             <div className="left-tab-body">
               <BatchPrintPanel
                 doc={doc}
+                controlled={Boolean(activeSource?.controlled)}
+                sourceTemplateId={activeSource?.templateId ?? null}
                 onDocChange={updateDoc}
                 onStatus={setStatus}
                 onInsertField={insertField}
@@ -960,6 +1082,7 @@ export default function App() {
                 doc={doc}
                 previewRow={previewData}
                 session={session}
+                activeSource={activeSource}
                 onDocChange={updateDoc}
                 onApplyBarcodeValue={(value) => {
                   if (selected?.type === 'barcode') {
@@ -969,11 +1092,8 @@ export default function App() {
                     setLeftTab('design')
                   }
                 }}
-                onLoadDoc={(d) => {
-                  setHistory(createHistory(d))
-                  setSelectedIds([])
-                  setPreviewData(buildRowData(d, undefined, 0))
-                  setLeftTab('design')
+                onLoadDoc={(d, source) => {
+                  loadLibraryDoc(d, source ?? null)
                 }}
                 onErpRows={(rows) => {
                   setErpRows(rows)
@@ -1024,7 +1144,7 @@ export default function App() {
             showRulers={rulersOn}
             zoom={zoom}
             onEffectiveZoom={setEffectiveZoom}
-            editable
+            editable={activeSource?.mode !== 'readonly'}
             onSelect={selectElement}
             onMarqueeSelect={selectElementsInBox}
             onEditFocus={requestEditFocus}
@@ -1128,14 +1248,9 @@ export default function App() {
                     `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
                   )
                 }
-                onPickLibrary={(d, entry) =>
-                  applyCustomDocument(
-                    d,
-                    `Opened “${entry.name}” · ${formatSizeInches(d.size.w, d.size.h)} (${d.size.w.toFixed(1)}×${d.size.h.toFixed(1)} mm)`,
-                  )
-                }
-                onImportBartenderZip={(file) =>
-                  void handleImportBartenderZipAsTemplates(file)
+                onPickLibrary={(_d, entry) => pickLibraryEntry(entry)}
+                onImportBartenderZip={(file, folder) =>
+                  void handleImportBartenderZipAsTemplates(file, folder)
                 }
                 importBusy={busy}
               />

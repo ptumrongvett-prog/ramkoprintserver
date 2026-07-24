@@ -58,11 +58,14 @@ import {
 import { downloadText } from '../lib/exportLabel'
 import {
   checkInTemplate,
-  checkoutTemplate,
   deleteLibraryEntry,
+  isControlledLibraryEntry,
   isImportedLibraryEntry,
   loadLibrary,
+  openLibraryTemplate,
   pullSharedTemplates,
+  syncLibraryEntry,
+  type ActiveLibrarySource,
   type LibraryEntry,
 } from '../lib/templateLibrary'
 import {
@@ -74,15 +77,18 @@ import {
   builtInMasterUrl,
   checkRelayHealth,
   detectLocalRelay,
+  fetchRelayCounters,
   isMasterBound,
   isMasterLocked,
   isRelayConfigured,
   loadRelayConfig,
   LOCAL_RELAY_URL,
   masterStatusLabel,
+  peekCentralNext,
   saveRelayConfig,
   type RelayConfig,
 } from '../lib/relay'
+import { counterIdForDoc, formatSerialValue } from '../lib/serial'
 import {
   clearDoneJobs,
   enqueuePrint,
@@ -98,12 +104,14 @@ import { ComplianceTrackPanel } from './ComplianceTrackPanel'
 type Props = {
   doc: LabelDocument
   previewRow: DataRow
-  onLoadDoc: (doc: LabelDocument) => void
+  onLoadDoc: (doc: LabelDocument, source?: ActiveLibrarySource | null) => void
   onDocChange: (patch: Partial<LabelDocument>) => void
   onErpRows: (rows: DataRow[]) => void
   onApplyBarcodeValue: (value: string) => void
   onStatus: (msg: string) => void
   session: AccessSession
+  /** Currently open library source (for Controlled heartbeat UI). */
+  activeSource?: ActiveLibrarySource | null
 }
 
 type GovernView =
@@ -122,7 +130,7 @@ const VIEWS: { id: GovernView; label: string; blurb: string }[] = [
   {
     id: 'saved',
     label: 'Saved labels',
-    blurb: 'Store versions of this label on this PC',
+    blurb: 'Save local labels and centrally managed shared sources',
   },
   {
     id: 'data',
@@ -171,6 +179,7 @@ export function EnterprisePanel({
   onApplyBarcodeValue,
   onStatus,
   session,
+  activeSource = null,
 }: Props) {
   const [view, setView] = useState<GovernView>('activity')
   const [audit, setAudit] = useState<AuditEntry[]>(() => loadAuditLog())
@@ -186,7 +195,12 @@ export function EnterprisePanel({
   const [queue, setQueue] = useState<QueueJob[]>(() => loadQueue())
   const [printLog] = useState<PrintLogEntry[]>(() => loadPrintLog())
   const [checkInNote, setCheckInNote] = useState('')
+  /** Explicit upload mode — stated at create/check-in. Default Shared / open. */
+  const [uploadMode, setUploadMode] = useState<'shared' | 'controlled'>('shared')
+  const [masterRefreshAt, setMasterRefreshAt] = useState<string | null>(null)
+  const [masterRefreshing, setMasterRefreshing] = useState(false)
   const [packBusy, setPackBusy] = useState(false)
+  const [openBusyId, setOpenBusyId] = useState<string | null>(null)
   const erpPrefs = loadErpPrefs()
   const [erpUrl, setErpUrl] = useState(erpPrefs.url)
   const [erpPath, setErpPath] = useState(erpPrefs.jsonPath)
@@ -347,28 +361,162 @@ export function EnterprisePanel({
     }
   }
 
-  function handleCheckIn() {
+  async function refreshMasterSources(announce = false) {
+    if (!isRelayConfigured(relayCfg)) {
+      if (announce) onStatus('Set a Central master URL before refreshing sources')
+      return
+    }
+    setMasterRefreshing(true)
+    try {
+      await checkRelayHealth(relayCfg)
+      const result = await pullSharedTemplates()
+      await fetchRelayCounters(relayCfg)
+      setLibrary(loadLibrary())
+      setMasterKind('linked')
+      setMasterRefreshAt(new Date().toISOString())
+      if (announce) {
+        onStatus(
+          result.added || result.updated
+            ? `Refreshed central master: ${result.added} added, ${result.updated} updated`
+            : 'Central master sources are up to date',
+        )
+      }
+    } catch (err) {
+      setMasterKind('offline')
+      if (announce) {
+        onStatus(err instanceof Error ? err.message : 'Central master is offline')
+      }
+    } finally {
+      setMasterRefreshing(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!relayCfg.url) return
+    void refreshMasterSources(false)
+    const timer = window.setInterval(() => void refreshMasterSources(false), 25_000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshMasterSources(false)
+    }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+    // Refresh only when the configured central endpoint changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [relayCfg.url])
+
+  async function handleCheckIn() {
     if (!can(session, 'govern')) {
       onStatus('No permission to save to library')
       return
     }
-    const entry = checkInTemplate(doc, session.name, checkInNote)
-    setLibrary(loadLibrary())
-    log('library_checkin', `${entry.name} v${entry.versions[0]?.version}`)
-    setCheckInNote('')
-    onStatus(`Saved “${entry.name}” to library`)
-  }
-
-  function handleCheckout(id: string) {
-    const d = checkoutTemplate(id, session.name)
-    if (!d) {
-      onStatus('Could not open that saved label')
+    if (uploadMode === 'controlled' && !can(session, 'manageUsers')) {
+      onStatus('Only an admin can create a Controlled / sequential master source')
       return
     }
-    onLoadDoc(d)
+    if (uploadMode === 'controlled' && !relayCfg.url) {
+      onStatus(
+        'Set a reachable Master server URL before uploading a Controlled template',
+      )
+      return
+    }
+    if (!relayCfg.url && uploadMode === 'shared') {
+      // Local-only shared save is fine.
+    }
+    const masterSource =
+      uploadMode === 'controlled'
+        ? {
+            enabled: true as const,
+            counterId: counterIdForDoc(doc) ?? undefined,
+            serialField: doc.serial?.field,
+            createdAt: new Date().toISOString(),
+            createdBy: session.name,
+          }
+        : ({ enabled: false } as const)
+    const publishToRelay = Boolean(relayCfg.url)
+    const entry = checkInTemplate(
+      doc,
+      session.name,
+      checkInNote,
+      activeSource?.templateId,
+      undefined,
+      masterSource,
+      publishToRelay,
+    )
     setLibrary(loadLibrary())
-    log('library_checkout', id)
-    onStatus('Opened saved label — edit it, then Save again when done')
+    if (publishToRelay) {
+      try {
+        await syncLibraryEntry(entry, masterSource)
+        setMasterRefreshAt(new Date().toISOString())
+        setMasterKind('linked')
+      } catch (err) {
+        onStatus(
+          `Saved locally, but upload to master failed: ${
+            err instanceof Error ? err.message : 'central relay unavailable'
+          }`,
+        )
+        return
+      }
+    }
+    log(
+      'library_checkin',
+      `${entry.name} v${entry.versions[0]?.version} (${uploadMode})`,
+    )
+    setCheckInNote('')
+    setUploadMode('shared')
+    void refreshMasterSources(false)
+    onStatus(
+      uploadMode === 'controlled'
+        ? `Published “${entry.name}” as Controlled / sequential (always from server · exclusive edit · numbers never repeat)`
+        : publishToRelay
+          ? `Published “${entry.name}” as Shared / open (anyone can open; no exclusive lock)`
+          : `Saved “${entry.name}” to this station’s library`,
+    )
+  }
+
+  async function handleOpenLibrary(id: string, preferReadonly = false) {
+    if (openBusyId) return
+    setOpenBusyId(id)
+    try {
+      const result = await openLibraryTemplate(id, session.name, {
+        preferReadonly,
+      })
+      setLibrary(loadLibrary())
+      if (!result.ok && result.conflict) {
+        onLoadDoc(result.doc, result.source)
+        log(
+          'library_checkout',
+          `${id} blocked — checked out by ${result.checkedOutBy}`,
+        )
+        onStatus(
+          `Checked out by ${result.checkedOutBy} — opened read-only / print-only. Exclusive edit until they check in or the lease expires.`,
+        )
+        return
+      }
+      if (!result.ok) return
+      onLoadDoc(result.doc, result.source)
+      log(
+        'library_checkout',
+        result.source.controlled
+          ? `${id} Controlled ${result.source.mode}`
+          : `${id} Shared open`,
+      )
+      onStatus(
+        result.source.controlled
+          ? result.source.mode === 'edit'
+            ? 'Opened Controlled template from server — exclusive edit · heartbeat while open'
+            : 'Opened Controlled template read-only from server'
+          : 'Opened shared label — edit it, then Save again when done',
+      )
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Could not open saved label')
+    } finally {
+      setOpenBusyId(null)
+    }
   }
 
   async function handleImportPackAsTemplates(file: File) {
@@ -399,6 +547,7 @@ export function EnterprisePanel({
         { author: session.name, packName: file.name },
       )
       setLibrary(loadLibrary())
+      void refreshMasterSources(false)
       const failNote = failed.length ? ` · ${failed.length} failed` : ''
       log(
         'import',
@@ -608,8 +757,8 @@ export function EnterprisePanel({
           <p className="section-lead">
             Keep versions of the current label here.{' '}
             {relayShared
-              ? 'Check-ins are also mirrored to the central server.'
-              : 'Stored on this PC only.'}
+              ? 'Upload mode is stated at save — Shared / open or Controlled / sequential.'
+              : 'Stored on this PC only until a Master server URL is set.'}
           </p>
           <label className="field-stack govern-field">
             Note (optional)
@@ -620,13 +769,166 @@ export function EnterprisePanel({
               onChange={(e) => setCheckInNote(e.target.value)}
             />
           </label>
+          <fieldset className="govern-mode-fieldset">
+            <legend>Upload mode (required)</legend>
+            <label className="check">
+              <input
+                type="radio"
+                name="upload-mode"
+                checked={uploadMode === 'shared'}
+                onChange={() => setUploadMode('shared')}
+              />
+              <span>
+                <strong>Shared / open</strong> — anyone can open; no exclusive
+                lock; local serials OK offline
+              </span>
+            </label>
+            <label className="check">
+              <input
+                type="radio"
+                name="upload-mode"
+                checked={uploadMode === 'controlled'}
+                disabled={!relayCfg.url || !can(session, 'manageUsers')}
+                onChange={() => setUploadMode('controlled')}
+              />
+              <span>
+                <strong>Controlled / sequential</strong> — always from server ·
+                exclusive edit · never-repeat serial count
+              </span>
+            </label>
+            {!can(session, 'manageUsers') && (
+              <p className="hint">Only an admin can choose Controlled mode.</p>
+            )}
+            {uploadMode === 'controlled' && (
+              <p className="hint">
+                Always from server · exclusive edit · sequential numbers never
+                repeat. This is your LAN/central relay — not a public cloud
+                unless you host the relay.
+              </p>
+            )}
+          </fieldset>
           <button
             type="button"
             className="btn btn-primary print-go-btn"
-            onClick={handleCheckIn}
+            onClick={() => void handleCheckIn()}
           >
-            Save current label here
+            {uploadMode === 'controlled'
+              ? 'Upload as Controlled / sequential'
+              : relayCfg.url
+                ? 'Upload as Shared / open'
+                : 'Save current label here'}
           </button>
+          <div className="govern-note">
+            <strong>Central master server</strong>
+            <p>
+              Run the relay on an always-on LAN host (or deploy it), then set
+              every station&apos;s Master server URL. Lists refresh about every
+              25 seconds. Controlled templates never print from a stale local
+              copy.
+            </p>
+            <div className="govern-actions">
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={!relayCfg.url || masterRefreshing}
+                onClick={() => void refreshMasterSources(true)}
+              >
+                {masterRefreshing ? 'Refreshing…' : 'Refresh from master'}
+              </button>
+              <span className="hint">
+                {masterKind === 'offline'
+                  ? 'Offline — Controlled sequential print blocked; Shared / open still use local numbers.'
+                  : masterRefreshAt
+                    ? `Last refreshed ${new Date(masterRefreshAt).toLocaleTimeString()}`
+                    : relayCfg.url
+                      ? 'Connecting to central master…'
+                      : 'Set a Master server URL in Govern → Advanced.'}
+              </span>
+            </div>
+            {activeSource?.controlled && activeSource.mode === 'edit' && (
+              <p className="hint">
+                You hold exclusive edit on Controlled “{activeSource.templateId}
+                ” — released on New / switch / sign-out / unload.
+              </p>
+            )}
+          </div>
+          <h4 className="govern-subhead">Controlled / sequential</h4>
+          <ul className="govern-library-list">
+            {library.filter((e) => isControlledLibraryEntry(e)).map((e) => {
+              const latest = e.versions[0]
+              const serial = latest?.doc.serial
+              const next =
+                e.masterSource?.counterId
+                  ? peekCentralNext(e.masterSource.counterId)
+                  : null
+              const heldByOther =
+                e.checkedOutBy &&
+                e.checkedOutBy !== session.name &&
+                !(
+                  activeSource?.templateId === e.id &&
+                  activeSource.mode === 'edit'
+                )
+              return (
+                <li key={e.id}>
+                  <div>
+                    <strong>{e.name}</strong>
+                    <span className="tpl-mode-badge is-controlled">
+                      Controlled / sequential
+                    </span>
+                    <span className="hint">
+                      {' '}
+                      · {latest ? formatSizeInches(latest.doc.size.w, latest.doc.size.h) : 'unknown size'}
+                      {serial
+                        ? ` · ${serial.field} · next ${
+                            next === null
+                              ? 'loading from server'
+                              : formatSerialValue(serial, next)
+                          } (preview only)`
+                        : ' · no serial field'}
+                      {heldByOther
+                        ? ` · Checked out by ${e.checkedOutBy}`
+                        : masterKind === 'offline'
+                          ? ' · server offline'
+                          : ' · live from server'}
+                    </span>
+                  </div>
+                  <div className="govern-actions">
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={openBusyId === e.id || Boolean(heldByOther)}
+                      onClick={() => void handleOpenLibrary(e.id)}
+                      title={
+                        heldByOther
+                          ? `Checked out by ${e.checkedOutBy}`
+                          : 'Fetch latest from server and check out for edit'
+                      }
+                    >
+                      {openBusyId === e.id
+                        ? 'Opening…'
+                        : heldByOther
+                          ? `Checked out by ${e.checkedOutBy}`
+                          : 'Open for edit'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-subtle btn-sm"
+                      disabled={openBusyId === e.id}
+                      onClick={() => void handleOpenLibrary(e.id, true)}
+                    >
+                      Print-only
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+            {!library.some((e) => isControlledLibraryEntry(e)) && (
+              <li className="hint">
+                No Controlled templates yet — an admin chooses Controlled /
+                sequential at upload after linking the master relay.
+              </li>
+            )}
+          </ul>
           <label className={`btn btn-outline${packBusy ? ' is-disabled' : ''}`}>
             {packBusy
               ? 'Importing pack…'
@@ -688,12 +990,18 @@ export function EnterprisePanel({
               const size = latest?.doc
                 ? formatSizeInches(latest.doc.size.w, latest.doc.size.h)
                 : null
+              const controlled = isControlledLibraryEntry(e)
               return (
                 <li key={e.id}>
                   <div>
                     <strong className="govern-import-size">
                       {size ?? e.name}
                     </strong>
+                    <span
+                      className={`tpl-mode-badge ${controlled ? 'is-controlled' : 'is-shared'}`}
+                    >
+                      {controlled ? 'Controlled / sequential' : 'Shared / open'}
+                    </span>
                     <span className="hint">
                       {' '}
                       {size ? `· ${e.name} · ` : ''}
@@ -705,9 +1013,10 @@ export function EnterprisePanel({
                     <button
                       type="button"
                       className="btn btn-outline btn-sm"
-                      onClick={() => handleCheckout(e.id)}
+                      disabled={openBusyId === e.id}
+                      onClick={() => void handleOpenLibrary(e.id)}
                     >
-                      Open
+                      {openBusyId === e.id ? 'Opening…' : 'Open'}
                     </button>
                     <button
                       type="button"
@@ -733,10 +1042,13 @@ export function EnterprisePanel({
           </ul>
           <h4 className="govern-subhead">Your library</h4>
           <ul className="govern-library-list">
-            {library.filter((e) => !isImportedLibraryEntry(e)).map((e) => (
+            {library
+              .filter((e) => !isImportedLibraryEntry(e) && !isControlledLibraryEntry(e))
+              .map((e) => (
               <li key={e.id}>
                 <div>
                   <strong>{e.name}</strong>
+                  <span className="tpl-mode-badge is-shared">Shared / open</span>
                   <span className="hint">
                     {' '}
                     version {e.versions[0]?.version ?? 0}
@@ -747,9 +1059,10 @@ export function EnterprisePanel({
                   <button
                     type="button"
                     className="btn btn-outline btn-sm"
-                    onClick={() => handleCheckout(e.id)}
+                    disabled={openBusyId === e.id}
+                    onClick={() => void handleOpenLibrary(e.id)}
                   >
-                    Open
+                    {openBusyId === e.id ? 'Opening…' : 'Open'}
                   </button>
                   <button
                     type="button"
@@ -765,8 +1078,12 @@ export function EnterprisePanel({
                 </div>
               </li>
             ))}
-            {!library.filter((e) => !isImportedLibraryEntry(e)).length && (
-              <li className="hint">Empty — save a label to start a library.</li>
+            {!library.filter(
+              (e) => !isImportedLibraryEntry(e) && !isControlledLibraryEntry(e),
+            ).length && (
+              <li className="hint">
+                Empty — save as Shared / open, or see Controlled list above.
+              </li>
             )}
           </ul>
         </section>
@@ -1046,8 +1363,9 @@ export function EnterprisePanel({
             </label>
           )}
           <p className="hint">
-            With master linked, shared serials are forced on. Offline master
-            blocks any print that needs a serial.
+            Master URL links this station to the central relay. Only templates
+            uploaded as Controlled / sequential force server serials and block
+            offline sequential print. Shared / open labels keep local numbers.
           </p>
 
           <h4 className="govern-subhead">Login (this station)</h4>
@@ -1070,7 +1388,10 @@ export function EnterprisePanel({
                     }
                     setLockEnabled(on)
                     setLockOn(on)
-                    if (!on) logout()
+                    if (!on) {
+                      // Turning lock off signs out — Controlled checkout releases via App unload/switch.
+                      logout()
+                    }
                     onStatus(
                       on
                         ? 'Sign-in lock on — password required'

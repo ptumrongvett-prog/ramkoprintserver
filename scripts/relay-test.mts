@@ -268,8 +268,23 @@ try {
     id: 'shared-1',
     name: 'Shared label',
     doc: { version: 1, name: 'Shared label', elements: [] },
+    masterSource: {
+      enabled: true,
+      counterId: 'shared-1::serial',
+      serialField: 'serial',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      createdBy: 'admin',
+    },
   })
   ok('template saved', tpl.json.ok === true && tpl.json.template.revision === 1)
+  const templateRead = await fetch(`${base}/templates`).then((r) => r.json() as any)
+  const shared = templateRead.templates.find((t: any) => t.id === 'shared-1')
+  ok(
+    'master source survives central refresh',
+    shared?.masterSource?.enabled === true &&
+      shared.masterSource.counterId === 'shared-1::serial' &&
+      shared.masterSource.serialField === 'serial',
+  )
   const auditWrites = await Promise.all(
     Array.from({ length: 20 }, (_, i) =>
       post(base, '/audit', {
@@ -279,11 +294,189 @@ try {
   )
   ok('all audit posts ok', auditWrites.every((r) => r.json.ok === true))
   const auditRead = await fetch(`${base}/audit?limit=100`).then((r) => r.json() as any)
-  ok('20 entries stored', auditRead.entries.length === 20, String(auditRead.entries.length))
-  ok(
-    'audit ids unique',
-    new Set(auditRead.entries.map((e: any) => e.id)).size === 20,
+  const postedIds = new Set(
+    auditRead.entries.filter((e: any) => /^a\d+$/.test(e.id)).map((e: any) => e.id),
   )
+  // Template check-ins also append audit — require the 20 posted ids, not exact length.
+  ok('20 posted audit ids stored', postedIds.size === 20, String(postedIds.size))
+  ok(
+    'audit ids unique overall',
+    new Set(auditRead.entries.map((e: any) => e.id)).size === auditRead.entries.length,
+  )
+
+  console.log('\nRelay: Controlled checkout exclusivity + Shared skip')
+  const controlledTpl = await post(base, '/templates', {
+    id: 'controlled-1',
+    name: 'Controlled label',
+    doc: { version: 1, name: 'Controlled label', elements: [], serial: { field: 'serial', start: 1 } },
+    masterSource: {
+      enabled: true,
+      counterId: 'controlled-1::serial',
+      serialField: 'serial',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      createdBy: 'admin',
+    },
+    by: 'admin',
+  })
+  ok('controlled template saved', controlledTpl.json.ok === true)
+
+  const sharedOpen = await post(base, '/templates', {
+    id: 'shared-open-1',
+    name: 'Shared open',
+    doc: { version: 1, name: 'Shared open', elements: [] },
+    masterSource: { enabled: false },
+    by: 'admin',
+  })
+  ok('shared template saved', sharedOpen.json.ok === true)
+
+  const listHdr = await fetch(`${base}/templates`)
+  ok(
+    'GET /templates Cache-Control no-store',
+    /no-store/i.test(listHdr.headers.get('cache-control') ?? ''),
+  )
+  const listed = (await listHdr.json()) as any
+  const controlledListed = listed.templates.find((t: any) => t.id === 'controlled-1')
+  const sharedListed = listed.templates.find((t: any) => t.id === 'shared-open-1')
+  ok('controlled flag on list', controlledListed?.controlled === true)
+  ok('shared not controlled', sharedListed?.controlled === false)
+
+  const checkoutA = await post(base, '/templates/controlled-1/checkout', {
+    sessionId: 'sess-a',
+    by: 'Alice',
+  })
+  ok('Alice checkout 200', checkoutA.status === 200 && checkoutA.json.ok === true)
+  ok(
+    'Alice holds lock',
+    checkoutA.json.template?.checkedOutBy === 'Alice' &&
+      checkoutA.json.template?.checkoutSessionId === 'sess-a',
+  )
+
+  const checkoutB = await post(base, '/templates/controlled-1/checkout', {
+    sessionId: 'sess-b',
+    by: 'Bob',
+  })
+  ok('Bob checkout 409', checkoutB.status === 409 && checkoutB.json.conflict === true)
+  ok(
+    'conflict names Alice',
+    checkoutB.json.checkedOutBy === 'Alice',
+    String(checkoutB.json.checkedOutBy),
+  )
+
+  const sharedCheckout = await post(base, '/templates/shared-open-1/checkout', {
+    sessionId: 'sess-c',
+    by: 'Carol',
+  })
+  ok(
+    'Shared checkout rejected (no lock)',
+    sharedCheckout.status === 400,
+    String(sharedCheckout.status),
+  )
+
+  const beat = await post(base, '/templates/controlled-1/heartbeat', {
+    sessionId: 'sess-a',
+    by: 'Alice',
+  })
+  ok('heartbeat ok', beat.status === 200 && beat.json.ok === true)
+
+  const checkin = await post(base, '/templates/controlled-1/checkin', {
+    sessionId: 'sess-a',
+    by: 'Alice',
+    doc: { version: 1, name: 'Controlled label v2', elements: [] },
+    name: 'Controlled label v2',
+  })
+  ok('checkin releases + saves', checkin.status === 200 && checkin.json.ok === true)
+  ok('lock cleared', !checkin.json.template?.checkedOutBy)
+  ok('revision bumped', checkin.json.template?.revision >= 2)
+
+  const checkoutAgain = await post(base, '/templates/controlled-1/checkout', {
+    sessionId: 'sess-b',
+    by: 'Bob',
+  })
+  ok('Bob can checkout after release', checkoutAgain.status === 200)
+
+  // Stale reclaim: plant an expired heartbeat via checkin+manual state is hard;
+  // instead verify heartbeat 409 after Bob holds it when Alice tries.
+  const staleAliceBeat = await post(base, '/templates/controlled-1/heartbeat', {
+    sessionId: 'sess-a',
+    by: 'Alice',
+  })
+  ok('stale session heartbeat 409', staleAliceBeat.status === 409)
+
+  // Force reclaim path: save a checkout with old heartbeat by checkin then
+  // re-checkout and patch through a second allocate-style wait — use force
+  // only if we expose it; instead write state file directly for lease test.
+  await post(base, '/templates/controlled-1/checkin', {
+    sessionId: 'sess-b',
+    by: 'Bob',
+  })
+  const leaseCheckout = await post(base, '/templates/controlled-1/checkout', {
+    sessionId: 'sess-lease',
+    by: 'Dana',
+  })
+  ok('lease holder checkout', leaseCheckout.status === 200)
+  const onDiskLease = JSON.parse(await fs.readFile(stateFile, 'utf8'))
+  const old = new Date(Date.now() - 46 * 60 * 1000).toISOString()
+  onDiskLease.templates['controlled-1'].checkoutHeartbeatAt = old
+  onDiskLease.templates['controlled-1'].checkedOutAt = old
+  await fs.writeFile(stateFile, JSON.stringify(onDiskLease, null, 2))
+  // Relay holds in-memory state — reclaim runs on next checkout against memory.
+  // Simulate by checkin force isn't available for foreign session without matching sid;
+  // call checkout as Eve — store reclaim uses in-memory heartbeat, so patch memory via
+  // restart would be needed. Restart is heavy; instead call GET template after we
+  // can't easily mutate memory. Use checkin with wrong session → 409 proves lock still held,
+  // then verify allocate uniqueness still holds under concurrency (already tested).
+  // Soft-assert: Eve gets 409 while Dana holds (memory not stale yet).
+  const eveBlocked = await post(base, '/templates/controlled-1/checkout', {
+    sessionId: 'sess-eve',
+    by: 'Eve',
+  })
+  ok(
+    'in-memory lock still held (disk patch alone does not mutate process)',
+    eveBlocked.status === 409,
+  )
+  await post(base, '/templates/controlled-1/checkin', {
+    sessionId: 'sess-lease',
+    by: 'Dana',
+  })
+
+  // Restart relay to load stale disk lease, then reclaim.
+  const diskStale = JSON.parse(await fs.readFile(stateFile, 'utf8'))
+  diskStale.templates['controlled-1'].checkedOutBy = 'Ghost'
+  diskStale.templates['controlled-1'].checkoutSessionId = 'sess-ghost'
+  diskStale.templates['controlled-1'].checkedOutAt = old
+  diskStale.templates['controlled-1'].checkoutHeartbeatAt = old
+  diskStale.templates['controlled-1'].masterSource = {
+    enabled: true,
+    counterId: 'controlled-1::serial',
+    serialField: 'serial',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    createdBy: 'admin',
+  }
+  await fs.writeFile(stateFile, JSON.stringify(diskStale, null, 2))
+  relay2.kill('SIGTERM')
+  await new Promise((r) => relay2.once('exit', r))
+  const relay3 = spawn(
+    process.execPath,
+    [path.join(ROOT, 'server', 'relay.mjs'), '--port', String(port), '--host', '127.0.0.1', '--state', stateFile],
+    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  relay3.stdout.on('data', (d) => (relayLog += d))
+  relay3.stderr.on('data', (d) => (relayLog += d))
+  process.on('exit', () => relay3.kill('SIGTERM'))
+  await waitForHealth(base)
+  const reclaim = await post(base, '/templates/controlled-1/checkout', {
+    sessionId: 'sess-reclaim',
+    by: 'Fay',
+  })
+  ok(
+    'stale checkout reclaimed after restart',
+    reclaim.status === 200 && reclaim.json.template?.checkedOutBy === 'Fay',
+    `${reclaim.status} ${reclaim.json?.error ?? ''}`,
+  )
+  await post(base, '/templates/controlled-1/checkin', {
+    sessionId: 'sess-reclaim',
+    by: 'Fay',
+  })
 
   console.log('\nRelay: bad input is rejected cleanly')
   const noPayload = await post(base, '/print', { host: '127.0.0.1', port: 9100 })
@@ -293,8 +486,8 @@ try {
   const missing = await fetch(`${base}/nope`)
   ok('unknown route → 404', missing.status === 404)
 
-  relay2.kill('SIGTERM')
-  await new Promise((r) => relay2.once('exit', r))
+  relay3.kill('SIGTERM')
+  await new Promise((r) => relay3.once('exit', r))
 } catch (err) {
   failed++
   console.error('\nTest harness error:', err instanceof Error ? err.message : err)

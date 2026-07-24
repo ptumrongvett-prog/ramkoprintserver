@@ -31,7 +31,7 @@ import {
   checkRelayHealth,
   detectLocalRelay,
   fetchRelayCounters,
-  isCentralSerialMode,
+  fetchRelayTemplate,
   isMasterBound,
   isMasterLocked,
   isRelayPrintEnabled,
@@ -42,6 +42,7 @@ import {
   masterStatusLabel,
   saveRelayConfig,
   stationName,
+  usesControlledSerials,
   type RelayConfig,
   type RelayPrinter,
 } from '../lib/relay'
@@ -109,6 +110,10 @@ import {
 
 type Props = {
   doc: LabelDocument
+  /** Open label is a Controlled / sequential master template. */
+  controlled?: boolean
+  /** Library/relay id when opened from a shared or Controlled source. */
+  sourceTemplateId?: string | null
   onPreviewRow: (row: DataRow | null, index: number) => void
   onStatus: (msg: string) => void
   onDocChange: (patch: Partial<LabelDocument>) => void
@@ -122,6 +127,8 @@ type Props = {
 
 export function BatchPrintPanel({
   doc,
+  controlled = false,
+  sourceTemplateId = null,
   onPreviewRow,
   onStatus,
   onDocChange,
@@ -192,6 +199,7 @@ export function BatchPrintPanel({
   const [centralNext, setCentralNext] = useState<number | null>(null)
   /** Draft for "currently at" so multi-digit typing isn't clobbered. */
   const [currentlyAtDraft, setCurrentlyAtDraft] = useState<string | null>(null)
+  const [confirmCentralReset, setConfirmCentralReset] = useState(false)
   const opQty = operatorFields.qty ?? '1'
   const selectedPrinter = findPrinter(printerId)
 
@@ -303,7 +311,7 @@ export function BatchPrintPanel({
         if (active.port) setPort(active.port)
       }
 
-      if (isMasterBound(nextCfg) && doc.serial) {
+      if (usesControlledSerials(controlled, nextCfg) && doc.serial) {
         await fetchRelayCounters(nextCfg).catch(() => ({}))
         setCentralNext(peekDocCentralNext(doc))
       }
@@ -319,15 +327,26 @@ export function BatchPrintPanel({
   }
 
   function printReadiness(): { ok: boolean; detail: string } {
-    // Serial jobs: master bound + offline ⇒ block every path (PDF included).
-    if (doc.serial && isMasterBound(relayCfg) && relayState.kind === 'down') {
+    // Controlled serial jobs only: offline master ⇒ block (PDF included).
+    if (
+      doc.serial &&
+      usesControlledSerials(controlled, relayCfg) &&
+      relayState.kind === 'down'
+    ) {
       return {
         ok: false,
-        detail: `Master offline — serial print blocked at ${relayCfg.url}`,
+        detail: `Master offline — Controlled sequential print blocked at ${relayCfg.url}`,
       }
     }
-    if (doc.serial && isMasterBound(relayCfg) && relayState.kind === 'checking') {
-      return { ok: false, detail: 'Checking master before serial print…' }
+    if (
+      doc.serial &&
+      usesControlledSerials(controlled, relayCfg) &&
+      relayState.kind === 'checking'
+    ) {
+      return {
+        ok: false,
+        detail: 'Checking master before Controlled serial print…',
+      }
     }
     if (easyMode === 'pdf') {
       return { ok: true, detail: 'Ready — saves a PDF you can print anywhere' }
@@ -475,6 +494,26 @@ export function BatchPrintPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Controlled counter previews are informational only. Refresh while open;
+  // never allocate from this cached value.
+  useEffect(() => {
+    if (!relayCfg.url || !doc.serial || !controlled) return
+    const refresh = () => void testRelay(relayCfg, false)
+    const timer = window.setInterval(refresh, 25_000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+    // testRelay is intentionally stable for this component lifecycle.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [relayCfg.url, doc.serial?.field, controlled])
+
   const mergedRows = useMemo(() => {
     const base =
       csvRows.length === 0
@@ -542,7 +581,7 @@ export function BatchPrintPanel({
           )
           let jobs = expandByQty(base, opQty)
           if (doc.serial) {
-            const allocated = await allocateJobSerials(doc, jobs)
+            const allocated = await allocateJobSerials(doc, jobs, { controlled })
             jobs = allocated.rows
             onDocChange({
               serial: { ...doc.serial, start: allocated.nextAfter },
@@ -576,7 +615,7 @@ export function BatchPrintPanel({
           )
           let jobs = expandByQty(base, opQty)
           if (doc.serial) {
-            const allocated = await allocateJobSerials(doc, jobs)
+            const allocated = await allocateJobSerials(doc, jobs, { controlled })
             jobs = allocated.rows
             onDocChange({
               serial: { ...doc.serial, start: allocated.nextAfter },
@@ -788,35 +827,68 @@ export function BatchPrintPanel({
   /**
    * Build job rows and permanently allocate serials (persist immediately).
    * Gaps are OK on failed sends; numbers are never reused.
+   * Controlled templates: always re-fetch the live server doc first.
    */
   async function preparePrintJob(): Promise<DataRow[]> {
+    let printDoc = doc
+    if (controlled && sourceTemplateId && isMasterBound(relayCfg)) {
+      try {
+        const live = await fetchRelayTemplate(sourceTemplateId, relayCfg)
+        printDoc = live.doc
+        // Keep the open canvas aligned with what we are about to print.
+        onDocChange({
+          name: printDoc.name,
+          elements: printDoc.elements,
+          size: printDoc.size,
+          sampleData: printDoc.sampleData,
+          serial: printDoc.serial,
+          dpi: printDoc.dpi,
+          unit: printDoc.unit,
+          stockId: printDoc.stockId,
+        })
+      } catch (err) {
+        const why = err instanceof Error ? err.message : 'Master unreachable'
+        throw new Error(
+          `Nothing printed — Controlled template must be pulled from the server. ${why}`,
+        )
+      }
+    }
+
     const base =
       csvRows.length === 0
-        ? [applyOperator({ ...doc.sampleData }, operatorFields)]
+        ? [applyOperator({ ...printDoc.sampleData }, operatorFields)]
         : csvRows.map((row) =>
-            applyOperator({ ...doc.sampleData, ...row }, operatorFields),
+            applyOperator({ ...printDoc.sampleData, ...row }, operatorFields),
           )
     const expanded = expandByQty(base, opQty)
-    if (!doc.serial) return expanded
+    if (!printDoc.serial) return expanded
     try {
-      const { rows, nextAfter, source } = await allocateJobSerials(doc, expanded)
+      const { rows, nextAfter, source } = await allocateJobSerials(
+        printDoc,
+        expanded,
+        { controlled },
+      )
       if (source === 'central') {
         setCentralNext(nextAfter)
         setRelayState((s) => (s.kind === 'down' ? { kind: 'ok', detail: 'Connected' } : s))
+        // Update the server-read preview after an allocation; this never
+        // influences the allocation itself.
+        await fetchRelayCounters(relayCfg)
+        setCentralNext(peekDocCentralNext(printDoc))
       } else {
-        onDocChange({ serial: { ...doc.serial, start: nextAfter } })
+        onDocChange({ serial: { ...printDoc.serial, start: nextAfter } })
       }
       return rows
     } catch (err) {
-      // Master bound refuses to guess locally — see lib/serial.ts.
+      // Controlled refuses to guess locally — see lib/serial.ts.
       const why = err instanceof Error ? err.message : 'Master server unreachable'
-      if (isCentralSerialMode(relayCfg)) {
+      if (usesControlledSerials(controlled, relayCfg)) {
         setRelayState({
           kind: 'down',
           detail: `${masterStatusLabel('offline', relayCfg)} — ${why}`,
         })
         throw new Error(
-          `Nothing printed — master serial numbers unavailable. ${why}`,
+          `Nothing printed — Controlled serial numbers unavailable. ${why}`,
         )
       }
       throw err
@@ -1100,7 +1172,8 @@ export function BatchPrintPanel({
 
   const serial = doc.serial
   const jobCount = previewPrintRows().length
-  const centralSerials = isCentralSerialMode(relayCfg)
+  const centralSerials = usesControlledSerials(controlled, relayCfg)
+  const canManageCentralSerials = can(effectiveSession(), 'manageUsers')
   const nextSerial = centralSerials ? centralNext : peekDocNextSerial(doc)
   const nextSerialFormatted =
     serial && nextSerial !== null
@@ -1433,7 +1506,9 @@ export function BatchPrintPanel({
             )}
             <p className="print-control-summary">
               <span className="print-chip">
-                Shared serials forced ON — master counter only
+                {controlled
+                  ? 'Controlled — always from server · exclusive edit · sequential never repeat'
+                  : 'Master linked — Shared / open labels keep local serials'}
               </span>
             </p>
             {can(effectiveSession(), 'manageUsers') && (
@@ -1454,9 +1529,9 @@ export function BatchPrintPanel({
               </label>
             )}
             <p className="hint">
-              A print that needs a serial is <strong>blocked</strong> when the
-              master is unreachable. Local counters are never used while master
-              is linked — that is how duplicate barcodes are prevented.
+              Only <strong>Controlled / sequential</strong> templates block
+              sequential print when the master is offline. Shared / open labels
+              still print with local numbers.
             </p>
           </>
         )}
@@ -1471,8 +1546,10 @@ export function BatchPrintPanel({
         <p className="print-control-summary">
           <span className="print-chip">
             {centralSerials
-              ? `Master counter — ${relayCfg.url}`
-              : 'Local counter only — link Master server for multi-station'}
+              ? `Controlled server counter — ${relayCfg.url}`
+              : controlled
+                ? 'Controlled template — link Master server for never-repeat numbers'
+                : 'Local counter (Shared / open) — works offline'}
           </span>
         </p>
         <label className="check">
@@ -1539,11 +1616,12 @@ export function BatchPrintPanel({
               </p>
             )}
             <label className="field-stack">
-              Currently at (last used)
+              Currently at (last used){centralSerials ? ' — admin reset only' : ''}
               <input
                 className="input input-lg"
                 type="number"
                 min={0}
+                disabled={centralSerials && (!canManageCentralSerials || !confirmCentralReset)}
                 value={
                   currentlyAtDraft ??
                   String(
@@ -1553,13 +1631,21 @@ export function BatchPrintPanel({
                 onChange={(e) => setCurrentlyAtDraft(e.target.value)}
                 onBlur={() => {
                   if (currentlyAtDraft === null) return
+                  if (
+                    centralSerials &&
+                    (!canManageCentralSerials || !confirmCentralReset)
+                  ) {
+                    setCurrentlyAtDraft(null)
+                    return
+                  }
                   const at = Math.max(0, Number(currentlyAtDraft) || 0)
                   const next = at + (serial.step || 1)
                   setCurrentlyAtDraft(null)
-                  void setJobNextSerial(doc, next)
+                  void setJobNextSerial(doc, next, { controlled })
                     .then((synced) => {
                       if (centralSerials) setCentralNext(next)
                       else onDocChange({ serial: synced ?? { ...serial, start: next } })
+                      setConfirmCentralReset(false)
                       onStatus(
                         `Serial continues from ${formatSerialValue(serial, next)}${
                           centralSerials ? ' for every station' : ''
@@ -1576,9 +1662,31 @@ export function BatchPrintPanel({
                 }}
               />
             </label>
+            {centralSerials && (
+              <div className="govern-note">
+                <strong>Counter reset is restricted</strong>
+                <p>
+                  Only an admin can change a Controlled counter. This can cause
+                  duplicate serials if set backwards; the change is audit logged
+                  on the central relay.
+                </p>
+                {canManageCentralSerials ? (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={confirmCentralReset}
+                      onChange={(e) => setConfirmCentralReset(e.target.checked)}
+                    />
+                    I understand this changes the central counter for every station
+                  </label>
+                ) : (
+                  <p className="hint">Ask an admin to reset this counter.</p>
+                )}
+              </div>
+            )}
             <p className="hint">
               Enter the number you are at now, then leave the field. Next print
-              uses the following value and advances permanently (local store).
+              uses the following value and advances permanently.
             </p>
             <div className="row2">
               <label className="field-stack">
@@ -1659,14 +1767,13 @@ export function BatchPrintPanel({
                 readOnly={centralSerials}
                 onChange={(e) => {
                   const next = Math.max(0, Number(e.target.value) || 0)
-                  const synced = setDocNextSerial(doc, next)
+                  const synced = setDocNextSerial(doc, next, { controlled })
                   onDocChange({ serial: synced ?? { ...serial, start: next } })
                 }}
               />
               {centralSerials && (
                 <span className="hint">
-                  Shared counter — use “Currently at” above to change it for
-                  everyone.
+                  Controlled counter — read-only except for a confirmed admin reset.
                 </span>
               )}
             </label>

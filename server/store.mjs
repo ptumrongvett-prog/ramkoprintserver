@@ -22,6 +22,8 @@ import os from 'node:os'
 
 const STATE_VERSION = 1
 const MAX_AUDIT = 5000
+/** Exclusive edit lease: reclaim if no heartbeat within this window. */
+export const CHECKOUT_LEASE_MS = 45 * 60 * 1000
 
 /** Promise chain that serializes every mutation. */
 let queue = Promise.resolve()
@@ -225,23 +227,246 @@ export class CentralStore {
     })
   }
 
-  saveTemplate({ id, name, doc, by = '' }) {
+  saveTemplate({
+    id,
+    name,
+    doc,
+    folderId = '',
+    folderName = '',
+    masterSource,
+    by = '',
+  }) {
     const key = String(id || name || '').trim()
     if (!key) throw new HttpError(400, 'id or name is required')
     if (!doc || typeof doc !== 'object') throw new HttpError(400, 'doc is required')
 
     return withLock(async () => {
       const prev = this.state.templates[key]
+      // Explicit mode at upload: only `enabled: true` creates a Controlled
+      // template. `enabled: false` / omitted clears control (Shared / open).
+      let nextMaster = prev?.masterSource
+      if (masterSource && typeof masterSource === 'object') {
+        nextMaster =
+          masterSource.enabled === true
+            ? {
+                enabled: true,
+                counterId:
+                  String(masterSource.counterId || '').slice(0, 160) || undefined,
+                serialField:
+                  String(masterSource.serialField || '').slice(0, 160) ||
+                  undefined,
+                createdAt: String(
+                  masterSource.createdAt ||
+                    prev?.masterSource?.createdAt ||
+                    new Date().toISOString(),
+                ),
+                createdBy: String(
+                  masterSource.createdBy || by || prev?.masterSource?.createdBy || '',
+                ).slice(0, 64),
+              }
+            : undefined
+      }
+      const clearingControl = prev?.masterSource?.enabled && !nextMaster?.enabled
       this.state.templates[key] = {
         id: key,
         name: String(name || prev?.name || key),
+        folderId: String(folderId || prev?.folderId || ''),
+        folderName: String(folderName || prev?.folderName || ''),
+        masterSource: nextMaster,
+        // Drop exclusive lock when demoting Controlled → Shared.
+        checkedOutBy: clearingControl ? undefined : prev?.checkedOutBy,
+        checkedOutAt: clearingControl ? undefined : prev?.checkedOutAt,
+        checkoutSessionId: clearingControl ? undefined : prev?.checkoutSessionId,
+        checkoutHeartbeatAt: clearingControl
+          ? undefined
+          : prev?.checkoutHeartbeatAt,
         doc,
         revision: (prev?.revision ?? 0) + 1,
         savedAt: new Date().toISOString(),
         savedBy: String(by || '').slice(0, 64),
       }
+      this.#appendAuditLocked({
+        user: String(by || 'relay'),
+        role: 'designer',
+        action: nextMaster?.enabled ? 'library_checkin' : 'library_checkin',
+        detail: nextMaster?.enabled
+          ? `check-in Controlled template ${key} v${this.state.templates[key].revision}`
+          : `check-in Shared template ${key} v${this.state.templates[key].revision}`,
+      })
       await this.#persist()
       return this.state.templates[key]
+    })
+  }
+
+  getTemplate(id, { reclaimStale = true } = {}) {
+    const key = String(id || '').trim()
+    if (!key) throw new HttpError(400, 'id is required')
+    return withLock(async () => {
+      if (reclaimStale) this.#reclaimStaleLocked()
+      const t = this.state.templates[key]
+      if (!t) throw new HttpError(404, `Template "${key}" not found`)
+      return t
+    })
+  }
+
+  listTemplates({ reclaimStale = true } = {}) {
+    return withLock(async () => {
+      if (reclaimStale) {
+        const changed = this.#reclaimStaleLocked()
+        if (changed) await this.#persist()
+      }
+      return Object.values(this.state.templates)
+    })
+  }
+
+  /**
+   * Exclusive edit lock — Controlled templates only.
+   * Shared / open templates reject checkout (no lock required).
+   */
+  checkoutTemplate({ id, by = '', sessionId = '', force = false }) {
+    const key = String(id || '').trim()
+    if (!key) throw new HttpError(400, 'id is required')
+    const who = String(by || '').trim().slice(0, 64) || 'station'
+    const sid = String(sessionId || '').trim().slice(0, 80)
+    if (!sid) throw new HttpError(400, 'checkoutSessionId is required')
+
+    return withLock(async () => {
+      this.#reclaimStaleLocked()
+      const t = this.state.templates[key]
+      if (!t) throw new HttpError(404, `Template "${key}" not found`)
+      if (!t.masterSource?.enabled) {
+        throw new HttpError(
+          400,
+          'Checkout only applies to Controlled (master-managed) templates — this one is Shared / open',
+        )
+      }
+
+      const holder = t.checkedOutBy
+      const holderSid = t.checkoutSessionId
+      if (holder && holderSid && holderSid !== sid && !force) {
+        this.#appendAuditLocked({
+          user: who,
+          role: 'designer',
+          action: 'library_checkout',
+          detail: `checkout conflict ${key} — held by ${holder}`,
+        })
+        await this.#persist()
+        const err = new HttpError(
+          409,
+          `Checked out by ${holder} — exclusive edit until they check in or the lease expires`,
+        )
+        err.checkedOutBy = holder
+        err.checkedOutAt = t.checkedOutAt
+        err.checkoutSessionId = holderSid
+        throw err
+      }
+
+      const now = new Date().toISOString()
+      t.checkedOutBy = who
+      t.checkedOutAt = now
+      t.checkoutSessionId = sid
+      t.checkoutHeartbeatAt = now
+      this.#appendAuditLocked({
+        user: who,
+        role: 'designer',
+        action: 'library_checkout',
+        detail: `checkout Controlled ${key} session ${sid}`,
+      })
+      await this.#persist()
+      return t
+    })
+  }
+
+  /**
+   * Release exclusive lock. Optionally save a new revision (check-in).
+   * Same session (or force) required.
+   */
+  checkinTemplate({
+    id,
+    by = '',
+    sessionId = '',
+    doc,
+    name,
+    force = false,
+  }) {
+    const key = String(id || '').trim()
+    if (!key) throw new HttpError(400, 'id is required')
+    const who = String(by || '').trim().slice(0, 64) || 'station'
+    const sid = String(sessionId || '').trim().slice(0, 80)
+
+    return withLock(async () => {
+      this.#reclaimStaleLocked()
+      const t = this.state.templates[key]
+      if (!t) throw new HttpError(404, `Template "${key}" not found`)
+
+      if (t.checkoutSessionId && sid && t.checkoutSessionId !== sid && !force) {
+        const err = new HttpError(
+          409,
+          `Cannot check in — held by ${t.checkedOutBy || 'another session'}`,
+        )
+        err.checkedOutBy = t.checkedOutBy
+        err.checkedOutAt = t.checkedOutAt
+        err.checkoutSessionId = t.checkoutSessionId
+        throw err
+      }
+
+      if (doc && typeof doc === 'object') {
+        t.doc = doc
+        if (name) t.name = String(name)
+        t.revision = (t.revision ?? 0) + 1
+        t.savedAt = new Date().toISOString()
+        t.savedBy = who
+      }
+
+      t.checkedOutBy = undefined
+      t.checkedOutAt = undefined
+      t.checkoutSessionId = undefined
+      t.checkoutHeartbeatAt = undefined
+      this.#appendAuditLocked({
+        user: who,
+        role: 'designer',
+        action: 'library_checkin',
+        detail: doc
+          ? `check-in Controlled ${key} v${t.revision} (saved + released)`
+          : `released checkout ${key}`,
+      })
+      await this.#persist()
+      return t
+    })
+  }
+
+  heartbeatTemplate({ id, sessionId = '', by = '' }) {
+    const key = String(id || '').trim()
+    if (!key) throw new HttpError(400, 'id is required')
+    const sid = String(sessionId || '').trim().slice(0, 80)
+    if (!sid) throw new HttpError(400, 'checkoutSessionId is required')
+
+    return withLock(async () => {
+      this.#reclaimStaleLocked()
+      const t = this.state.templates[key]
+      if (!t) throw new HttpError(404, `Template "${key}" not found`)
+      if (!t.masterSource?.enabled) {
+        throw new HttpError(400, 'Heartbeat only applies to Controlled templates')
+      }
+      if (!t.checkoutSessionId || t.checkoutSessionId !== sid) {
+        const err = new HttpError(
+          409,
+          t.checkedOutBy
+            ? `Checkout lost — now held by ${t.checkedOutBy}`
+            : 'No active checkout for this session',
+        )
+        err.checkedOutBy = t.checkedOutBy
+        err.checkedOutAt = t.checkedOutAt
+        throw err
+      }
+      t.checkoutHeartbeatAt = new Date().toISOString()
+      if (by) t.checkedOutBy = String(by).slice(0, 64)
+      await this.#persist()
+      return {
+        id: t.id,
+        checkedOutBy: t.checkedOutBy,
+        checkoutHeartbeatAt: t.checkoutHeartbeatAt,
+      }
     })
   }
 
@@ -253,6 +478,43 @@ export class CentralStore {
       if (existed) await this.#persist()
       return { id: key, deleted: existed }
     })
+  }
+
+  /** @returns {boolean} whether any checkout was cleared */
+  #reclaimStaleLocked() {
+    const now = Date.now()
+    let changed = false
+    for (const t of Object.values(this.state.templates)) {
+      if (!t.checkoutSessionId) continue
+      const beat = Date.parse(t.checkoutHeartbeatAt || t.checkedOutAt || '')
+      if (!Number.isFinite(beat) || now - beat >= CHECKOUT_LEASE_MS) {
+        const who = t.checkedOutBy || 'unknown'
+        t.checkedOutBy = undefined
+        t.checkedOutAt = undefined
+        t.checkoutSessionId = undefined
+        t.checkoutHeartbeatAt = undefined
+        this.#appendAuditLocked({
+          user: 'relay',
+          role: 'system',
+          action: 'library_checkout',
+          detail: `stale checkout reclaimed on ${t.id} (was ${who})`,
+        })
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  #appendAuditLocked(entry) {
+    this.state.audit.unshift({
+      id: auditId(),
+      at: new Date().toISOString(),
+      user: String(entry.user || 'unknown'),
+      role: String(entry.role || ''),
+      action: String(entry.action || 'settings'),
+      detail: String(entry.detail || ''),
+    })
+    this.state.audit.length = Math.min(this.state.audit.length, MAX_AUDIT)
   }
 
   appendAudit(entries) {

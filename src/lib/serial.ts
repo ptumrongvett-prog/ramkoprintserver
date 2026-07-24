@@ -11,8 +11,18 @@ import {
   loadRelayConfig,
   peekCentralNext,
   setRelaySerial,
+  usesControlledSerials,
   type RelayConfig,
 } from './relay'
+
+export type SerialJobOptions = {
+  /**
+   * True when the open label is a Controlled (master-managed) template.
+   * Only then do we force server allocate / block offline sequential print.
+   * Shared / open / local labels keep local counters even if a master URL is set.
+   */
+  controlled?: boolean
+}
 
 export function formatSerialValue(
   serial: SerialConfig,
@@ -65,11 +75,12 @@ export function peekDocNextSerial(doc: LabelDocument): number | null {
 export function setDocNextSerial(
   doc: LabelDocument,
   next: number,
+  opts: SerialJobOptions = {},
 ): SerialConfig | undefined {
   if (!doc.serial) return undefined
-  if (isMasterBound()) {
+  if (usesControlledSerials(Boolean(opts.controlled))) {
     throw new Error(
-      'Master is linked — set the next serial on the master server, not this browser',
+      'Controlled template — set the next serial on the master server, not this browser',
     )
   }
   const id = counterIdForDoc(doc)!
@@ -81,17 +92,18 @@ export function setDocNextSerial(
 /**
  * Merge sample defaults + CSV row + serial for label index.
  * Uses the durable counter as the sequence base so preview matches the next print.
- * When master-bound, prefers the last peek from the central cache for UI only.
+ * For Controlled templates, prefers the last peek from the central cache (UI only).
  */
 export function buildRowData(
   doc: LabelDocument,
   row: DataRow | undefined,
   index: number,
+  opts: SerialJobOptions = {},
 ): DataRow {
   const base = { ...doc.sampleData, ...(row ?? {}) }
   if (!doc.serial) return base
   const id = counterIdForDoc(doc)!
-  const start = isMasterBound()
+  const start = usesControlledSerials(Boolean(opts.controlled))
     ? (peekCentralNext(id) ?? doc.serial.start)
     : peekNextSerial(id, doc.serial.start)
   return applySerial(base, { ...doc.serial, start }, index)
@@ -126,17 +138,19 @@ export type AllocatePrintResult = {
 }
 
 /**
- * Local-only allocate. Forbidden when a master URL is configured — that path
- * would reintroduce duplicate barcodes across stations.
+ * Local-only allocate. Forbidden for Controlled templates (would risk
+ * duplicate barcodes). Shared / open labels may allocate locally even when
+ * a master URL is configured.
  */
 export function allocatePrintSerials(
   doc: LabelDocument,
   rows: DataRow[],
   cfg: RelayConfig = loadRelayConfig(),
+  opts: SerialJobOptions = {},
 ): AllocatePrintResult {
-  if (isMasterBound(cfg)) {
+  if (usesControlledSerials(Boolean(opts.controlled), cfg)) {
     throw new Error(
-      'Master is linked — local serial allocation is forbidden. Allocate via the master relay only.',
+      'Controlled template — local serial allocation is forbidden. Allocate via the master relay only.',
     )
   }
   if (!doc.serial || rows.length === 0) {
@@ -166,27 +180,29 @@ export function allocatePrintSerials(
 /**
  * Allocate serials for a confirmed job.
  *
- * Master bound → always `/serial/allocate` on the relay (throws if offline).
- * Unlinked solo/dev → local durable counter.
+ * Controlled + master linked → `/serial/allocate` on the relay (throws if offline).
+ * Shared / open / unbound → local durable counter (works offline).
  *
- * Never falls back from master to localStorage: a blocked print is recoverable;
- * two stations printing the same barcode is not.
+ * Never falls back from Controlled/server to localStorage: a blocked print is
+ * recoverable; two stations printing the same barcode is not.
  */
 export async function allocateJobSerials(
   doc: LabelDocument,
   rows: DataRow[],
+  opts: SerialJobOptions = {},
 ): Promise<AllocatePrintResult> {
   const cfg = loadRelayConfig()
+  const controlled = Boolean(opts.controlled)
   if (!doc.serial || rows.length === 0) {
     return {
       rows: rows.map((r) => ({ ...r })),
       values: [],
       nextAfter: doc.serial?.start ?? 0,
-      source: isMasterBound(cfg) ? 'central' : 'local',
+      source: usesControlledSerials(controlled, cfg) ? 'central' : 'local',
     }
   }
 
-  if (isMasterBound(cfg)) {
+  if (usesControlledSerials(controlled, cfg)) {
     const id = counterIdForDoc(doc)!
     const allocation = await allocateRelaySerials(
       {
@@ -205,7 +221,7 @@ export async function allocateJobSerials(
     }
   }
 
-  return allocatePrintSerials(doc, rows, cfg)
+  return allocatePrintSerials(doc, rows, cfg, opts)
 }
 
 /**
@@ -221,12 +237,16 @@ export function peekDocCentralNext(doc: LabelDocument): number | null {
 export async function setJobNextSerial(
   doc: LabelDocument,
   next: number,
+  opts: SerialJobOptions = {},
 ): Promise<SerialConfig | undefined> {
   if (!doc.serial) return undefined
   const n = Math.max(0, Math.floor(next))
-  if (isMasterBound()) {
+  if (usesControlledSerials(Boolean(opts.controlled))) {
     await setRelaySerial(counterIdForDoc(doc)!, n)
     return { ...doc.serial, start: n }
   }
-  return setDocNextSerial(doc, n)
+  return setDocNextSerial(doc, n, opts)
 }
+
+// Re-export for call sites that still check master linkage.
+export { isMasterBound }

@@ -98,6 +98,71 @@ export type CentralAllocation = {
   server: string
 }
 
+/** Binding metadata for a Controlled (master-managed) label source. */
+export type MasterSourceMetadata = {
+  enabled: true
+  counterId?: string
+  serialField?: string
+  createdAt: string
+  createdBy: string
+}
+
+/** Explicit Shared / open upload — clears Controlled mode on the server. */
+export type SharedSourceMetadata = { enabled: false }
+
+/** Mode chosen at create/upload — must be stated explicitly. */
+export type TemplateUploadMode = 'shared' | 'controlled'
+
+export type RelayTemplate = {
+  id: string
+  name: string
+  folderId?: string
+  folderName?: string
+  revision: number
+  savedAt: string
+  savedBy?: string
+  doc: LabelDocument
+  /** Controlled (master-managed) when masterSource.enabled — exclusive edit + server serials. */
+  masterSource?: MasterSourceMetadata
+  /** Convenience mirror of masterSource.enabled from the relay. */
+  controlled?: boolean
+  checkedOutBy?: string
+  checkedOutAt?: string
+  checkoutSessionId?: string
+  checkoutHeartbeatAt?: string
+}
+
+/** Thrown when exclusive checkout is held by another station. */
+export class CheckoutConflictError extends Error {
+  readonly status = 409
+  readonly conflict = true
+  readonly checkedOutBy: string | null
+  readonly checkedOutAt: string | null
+  readonly checkoutSessionId: string | null
+
+  constructor(
+    message: string,
+    info: {
+      checkedOutBy?: string | null
+      checkedOutAt?: string | null
+      checkoutSessionId?: string | null
+    } = {},
+  ) {
+    super(message)
+    this.name = 'CheckoutConflictError'
+    this.checkedOutBy = info.checkedOutBy ?? null
+    this.checkedOutAt = info.checkedOutAt ?? null
+    this.checkoutSessionId = info.checkoutSessionId ?? null
+  }
+}
+
+/** True when this template was uploaded as Controlled / sequential. */
+export function isControlledTemplate(
+  t: Pick<RelayTemplate, 'controlled' | 'masterSource'> | null | undefined,
+): boolean {
+  return Boolean(t?.controlled || t?.masterSource?.enabled)
+}
+
 export type MasterStatusKind = 'unlinked' | 'linked' | 'offline' | 'checking'
 
 function defaultConfig(): RelayConfig {
@@ -176,11 +241,24 @@ export function isMasterBound(cfg: RelayConfig = loadRelayConfig()): boolean {
 }
 
 /**
- * Serials must come from the master — never localStorage — when a master URL
- * is configured. Alias kept for existing call sites.
+ * @deprecated Prefer `usesControlledSerials(controlled)`.
+ * Historically meant "master URL set". Kept as master-bound alias for UI
+ * that only cares about linkage — not serial policy.
  */
 export function isCentralSerialMode(cfg: RelayConfig = loadRelayConfig()): boolean {
   return isMasterBound(cfg)
+}
+
+/**
+ * Never-repeat server serials apply only to Controlled templates, and only
+ * when this station is linked to the master relay. Shared / open templates
+ * keep local (or no) serials and still print when the master is offline.
+ */
+export function usesControlledSerials(
+  controlled: boolean,
+  cfg: RelayConfig = loadRelayConfig(),
+): boolean {
+  return Boolean(controlled) && isMasterBound(cfg)
 }
 
 /** True when an admin has locked the master URL on this station. */
@@ -227,13 +305,16 @@ async function relayFetch<T>(
 ): Promise<T> {
   if (!cfg.url) {
     throw new Error(
-      'No master server URL — set Master server URL in Data & Print (or Govern). Serial prints require the master.',
+      'No master server URL — set Master server URL in Data & Print (or Govern). Controlled serial prints require the master.',
     )
   }
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), init.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-  const headers: Record<string, string> = { Accept: 'application/json' }
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Cache-Control': 'no-store',
+  }
   if (init.body) headers['Content-Type'] = 'application/json'
   if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`
 
@@ -241,6 +322,7 @@ async function relayFetch<T>(
   try {
     res = await fetch(`${cfg.url}${path}`, {
       ...init,
+      cache: 'no-store',
       headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
       signal: controller.signal,
     })
@@ -251,9 +333,24 @@ async function relayFetch<T>(
     clearTimeout(timer)
   }
 
-  const json = (await res.json().catch(() => null)) as ({ error?: string } & T) | null
+  const json = (await res.json().catch(() => null)) as
+    | ({
+        error?: string
+        conflict?: boolean
+        checkedOutBy?: string | null
+        checkedOutAt?: string | null
+        checkoutSessionId?: string | null
+      } & T)
+    | null
   if (!res.ok) {
     const detail = json?.error ?? `HTTP ${res.status}`
+    if (res.status === 409 || json?.conflict) {
+      throw new CheckoutConflictError(detail, {
+        checkedOutBy: json?.checkedOutBy,
+        checkedOutAt: json?.checkedOutAt,
+        checkoutSessionId: json?.checkoutSessionId,
+      })
+    }
     throw new Error(res.status === 401 ? `Master server rejected the token (${detail})` : detail)
   }
   if (!json) throw new Error('Master server sent an unreadable response')
@@ -372,6 +469,8 @@ export async function saveRelayTemplate(
   id: string,
   name: string,
   doc: LabelDocument,
+  folder?: { id?: string; name?: string },
+  masterSource?: MasterSourceMetadata | SharedSourceMetadata,
   cfg: RelayConfig = loadRelayConfig(),
 ): Promise<void> {
   await relayFetch(
@@ -379,7 +478,16 @@ export async function saveRelayTemplate(
     {
       method: 'POST',
       timeoutMs: 15000,
-      body: JSON.stringify({ id, name, doc, by: cfg.station || stationName() }),
+      body: JSON.stringify({
+        id,
+        name,
+        doc,
+        folderId: folder?.id,
+        folderName: folder?.name,
+        // Always send mode so Shared vs Controlled is stated at upload.
+        masterSource: masterSource ?? { enabled: false },
+        by: cfg.station || stationName(),
+      }),
     },
     cfg,
   )
@@ -387,11 +495,99 @@ export async function saveRelayTemplate(
 
 export async function listRelayTemplates(
   cfg: RelayConfig = loadRelayConfig(),
-): Promise<{ id: string; name: string; revision: number; savedAt: string; doc: LabelDocument }[]> {
-  const res = await relayFetch<{
-    templates: { id: string; name: string; revision: number; savedAt: string; doc: LabelDocument }[]
-  }>('/templates', { timeoutMs: 15000 }, cfg)
+): Promise<RelayTemplate[]> {
+  const res = await relayFetch<{ templates: RelayTemplate[] }>(
+    '/templates',
+    { timeoutMs: 15000 },
+    cfg,
+  )
   return res.templates ?? []
+}
+
+/** Always-fresh single template — never rely on a local library copy for Controlled open/print. */
+export async function fetchRelayTemplate(
+  id: string,
+  cfg: RelayConfig = loadRelayConfig(),
+): Promise<RelayTemplate> {
+  const res = await relayFetch<{ template: RelayTemplate }>(
+    `/templates/${encodeURIComponent(id)}`,
+    { timeoutMs: 15000 },
+    cfg,
+  )
+  if (!res.template) throw new Error(`Master template "${id}" not found`)
+  return res.template
+}
+
+export function newCheckoutSessionId(): string {
+  return `co_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** Acquire exclusive edit lock — Controlled templates only. */
+export async function checkoutRelayTemplate(
+  id: string,
+  sessionId: string,
+  cfg: RelayConfig = loadRelayConfig(),
+): Promise<RelayTemplate> {
+  const res = await relayFetch<{ template: RelayTemplate }>(
+    `/templates/${encodeURIComponent(id)}/checkout`,
+    {
+      method: 'POST',
+      timeoutMs: 10000,
+      body: JSON.stringify({
+        sessionId,
+        by: cfg.station || stationName(),
+      }),
+    },
+    cfg,
+  )
+  if (!res.template) throw new Error('Checkout succeeded but template missing')
+  return res.template
+}
+
+/** Release lock; optionally save a new revision. */
+export async function checkinRelayTemplate(
+  id: string,
+  sessionId: string,
+  opts: { doc?: LabelDocument; name?: string; force?: boolean } = {},
+  cfg: RelayConfig = loadRelayConfig(),
+): Promise<RelayTemplate> {
+  const res = await relayFetch<{ template: RelayTemplate }>(
+    `/templates/${encodeURIComponent(id)}/checkin`,
+    {
+      method: 'POST',
+      timeoutMs: 15000,
+      body: JSON.stringify({
+        sessionId,
+        by: cfg.station || stationName(),
+        doc: opts.doc,
+        name: opts.name,
+        force: opts.force === true,
+      }),
+    },
+    cfg,
+  )
+  if (!res.template) throw new Error('Check-in succeeded but template missing')
+  return res.template
+}
+
+/** Keep exclusive lease alive while the Controlled template stays open. */
+export async function heartbeatRelayTemplate(
+  id: string,
+  sessionId: string,
+  cfg: RelayConfig = loadRelayConfig(),
+): Promise<void> {
+  await relayFetch(
+    `/templates/${encodeURIComponent(id)}/heartbeat`,
+    {
+      method: 'POST',
+      timeoutMs: 8000,
+      body: JSON.stringify({
+        sessionId,
+        by: cfg.station || stationName(),
+      }),
+    },
+    cfg,
+  )
 }
 
 /** Fire-and-forget audit mirror — never blocks or breaks the caller. */

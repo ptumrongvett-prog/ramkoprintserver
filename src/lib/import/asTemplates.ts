@@ -1,6 +1,7 @@
 import type { LabelDocument } from '../../types/label'
 import {
   libraryIdFromImportPath,
+  type TemplateFolder,
   upsertLibraryTemplate,
 } from '../templateLibrary'
 
@@ -21,6 +22,8 @@ export type ImportAsTemplatesOptions = {
   author: string
   /** Zip / pack file name for the check-in note. */
   packName?: string
+  /** Named local folder receiving the imported label templates. */
+  folder?: Pick<TemplateFolder, 'id' | 'name'>
   /** Optional progress callback (0-based index, total). */
   onProgress?: (done: number, total: number, path: string) => void
 }
@@ -47,12 +50,15 @@ export async function importAllAsLibraryTemplates(
     opts.onProgress?.(i, items.length, item.path)
     try {
       const { doc } = await load(item.path)
-      const id = libraryIdFromImportPath(item.path)
+      const id = libraryIdFromImportPath(
+        opts.folder ? `${opts.folder.id}/${item.path}` : item.path,
+      )
       const { updated: wasUpdate } = upsertLibraryTemplate(
         id,
         doc,
         opts.author,
         `${noteBase} · ${item.path}`,
+        opts.folder,
       )
       if (wasUpdate) updated++
       else saved++

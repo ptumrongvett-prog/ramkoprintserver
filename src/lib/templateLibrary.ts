@@ -1,14 +1,28 @@
 import type { LabelDocument } from '../types/label'
 import {
+  checkinRelayTemplate,
+  checkoutRelayTemplate,
+  CheckoutConflictError,
+  fetchRelayTemplate,
+  heartbeatRelayTemplate,
+  isControlledTemplate,
   isRelayConfigured,
   listRelayTemplates,
+  newCheckoutSessionId,
   saveRelayTemplate,
+  type MasterSourceMetadata,
+  type RelayTemplate,
+  type SharedSourceMetadata,
 } from './relay'
 
 /**
  * Template library with check-in versions. Local by default; when a central
  * relay is configured, check-ins are mirrored there and `pullSharedTemplates`
  * brings other stations' labels in.
+ *
+ * Two upload modes (stated at create/check-in):
+ *  • Shared / open — anyone may open; no exclusive lock; local serials OK offline
+ *  • Controlled / sequential — always from server; exclusive edit; never-repeat serials
  *
  * Browser web builds persist here via localStorage (`ramko-track-library-v1`).
  */
@@ -24,11 +38,35 @@ export type LibraryVersion = {
 export type LibraryEntry = {
   id: string
   name: string
+  /** Local library organization; relay templates remain compatible without it. */
+  folderId?: string
+  folderName?: string
+  /** Soft local marker; for Controlled templates prefer server checkedOutBy. */
   checkedOutBy?: string
+  checkedOutAt?: string
+  checkoutSessionId?: string
+  /** This label is a Controlled (master-managed) shared source. */
+  masterSource?: MasterSourceMetadata
   versions: LibraryVersion[]
 }
 
 const KEY = 'ramko-track-library-v1'
+const FOLDERS_KEY = 'ramko-track-library-folders-v1'
+export const DEFAULT_IMPORTED_FOLDER_ID = 'imported-packs'
+
+export type TemplateFolder = {
+  id: string
+  name: string
+  createdAt: string
+}
+
+export type ActiveLibrarySource = {
+  templateId: string
+  controlled: boolean
+  mode: 'edit' | 'readonly'
+  checkoutSessionId?: string
+  checkedOutBy?: string
+}
 
 /** Stable library id for a zip/pack path so re-import upserts instead of duplicating. */
 export function libraryIdFromImportPath(path: string): string {
@@ -51,16 +89,93 @@ export function isImportedLibraryEntry(entry: LibraryEntry): boolean {
   return entry.id.startsWith('import_')
 }
 
+export function isControlledLibraryEntry(
+  entry: Pick<LibraryEntry, 'masterSource'> | null | undefined,
+): boolean {
+  return Boolean(entry?.masterSource?.enabled)
+}
+
+function defaultImportedFolder(): TemplateFolder {
+  return {
+    id: DEFAULT_IMPORTED_FOLDER_ID,
+    name: 'Imported packs',
+    createdAt: new Date(0).toISOString(),
+  }
+}
 
 export function loadLibrary(): LibraryEntry[] {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw) as LibraryEntry[]
-    return Array.isArray(parsed) ? parsed : []
+    return Array.isArray(parsed)
+      ? parsed.map((entry) =>
+          isImportedLibraryEntry(entry) && !entry.folderId
+            ? {
+                ...entry,
+                folderId: DEFAULT_IMPORTED_FOLDER_ID,
+                folderName: defaultImportedFolder().name,
+              }
+            : entry,
+        )
+      : []
   } catch {
     return []
   }
+}
+
+export function loadTemplateFolders(): TemplateFolder[] {
+  try {
+    const raw = localStorage.getItem(FOLDERS_KEY)
+    const parsed = raw ? (JSON.parse(raw) as TemplateFolder[]) : []
+    const folders = Array.isArray(parsed) ? parsed : []
+    return folders.some((folder) => folder.id === DEFAULT_IMPORTED_FOLDER_ID)
+      ? folders
+      : [defaultImportedFolder(), ...folders]
+  } catch {
+    return [defaultImportedFolder()]
+  }
+}
+
+function saveTemplateFolders(folders: TemplateFolder[]) {
+  localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders))
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('ramko-library-changed'))
+}
+
+export function createTemplateFolder(name: string): TemplateFolder {
+  const clean = name.trim().slice(0, 80)
+  if (!clean) throw new Error('Enter a folder name')
+  const folder = {
+    id: `folder_${Date.now().toString(36)}`,
+    name: clean,
+    createdAt: new Date().toISOString(),
+  }
+  saveTemplateFolders([...loadTemplateFolders(), folder])
+  return folder
+}
+
+export function renameTemplateFolder(id: string, name: string): TemplateFolder {
+  const clean = name.trim().slice(0, 80)
+  if (!clean) throw new Error('Enter a folder name')
+  const folders = loadTemplateFolders()
+  const folder = folders.find((item) => item.id === id)
+  if (!folder) throw new Error('Folder not found')
+  const renamed = { ...folder, name: clean }
+  saveTemplateFolders(folders.map((item) => (item.id === id ? renamed : item)))
+  saveLibrary(
+    loadLibrary().map((entry) =>
+      entry.folderId === id ? { ...entry, folderName: clean } : entry,
+    ),
+  )
+  return renamed
+}
+
+export function deleteTemplateFolder(id: string) {
+  if (id === DEFAULT_IMPORTED_FOLDER_ID) {
+    throw new Error('The Imported packs folder cannot be deleted')
+  }
+  saveLibrary(loadLibrary().filter((entry) => entry.folderId !== id))
+  saveTemplateFolders(loadTemplateFolders().filter((folder) => folder.id !== id))
 }
 
 function saveLibrary(entries: LibraryEntry[]) {
@@ -79,9 +194,16 @@ export function checkInTemplate(
   author: string,
   note: string,
   existingId?: string,
+  folder?: Pick<TemplateFolder, 'id' | 'name'>,
+  masterSource?: MasterSourceMetadata | SharedSourceMetadata,
+  skipRelayMirror = false,
 ): LibraryEntry {
   const lib = loadLibrary()
   const now = new Date().toISOString()
+  const controlledMeta =
+    masterSource?.enabled === true ? masterSource : undefined
+  const clearControl = masterSource?.enabled === false
+
   if (existingId) {
     const idx = lib.findIndex((e) => e.id === existingId)
     if (idx >= 0) {
@@ -90,7 +212,15 @@ export function checkInTemplate(
       const next: LibraryEntry = {
         ...entry,
         name: doc.name,
+        ...(folder ? { folderId: folder.id, folderName: folder.name } : {}),
+        masterSource: clearControl
+          ? undefined
+          : controlledMeta
+            ? controlledMeta
+            : entry.masterSource,
         checkedOutBy: undefined,
+        checkedOutAt: undefined,
+        checkoutSessionId: undefined,
         versions: [
           { version, at: now, author, note, doc: structuredClone(doc) },
           ...entry.versions,
@@ -98,13 +228,15 @@ export function checkInTemplate(
       }
       lib[idx] = next
       saveLibrary(lib)
-      mirrorToRelay(next)
+      if (!skipRelayMirror) mirrorToRelay(next, masterSource)
       return next
     }
     // Caller supplied a stable id (e.g. import path) — create with that id.
     const entry: LibraryEntry = {
       id: existingId,
       name: doc.name,
+      ...(folder ? { folderId: folder.id, folderName: folder.name } : {}),
+      ...(controlledMeta ? { masterSource: controlledMeta } : {}),
       versions: [
         {
           version: 1,
@@ -116,13 +248,13 @@ export function checkInTemplate(
       ],
     }
     saveLibrary([entry, ...lib])
-    mirrorToRelay(entry)
-
+    if (!skipRelayMirror) mirrorToRelay(entry, masterSource)
     return entry
   }
   const entry: LibraryEntry = {
     id: `lib_${Date.now().toString(36)}`,
     name: doc.name,
+    ...(controlledMeta ? { masterSource: controlledMeta } : {}),
     versions: [
       {
         version: 1,
@@ -134,7 +266,7 @@ export function checkInTemplate(
     ],
   }
   saveLibrary([entry, ...lib])
-  mirrorToRelay(entry)
+  if (!skipRelayMirror) mirrorToRelay(entry, masterSource)
   return entry
 }
 
@@ -147,12 +279,14 @@ export function upsertLibraryTemplate(
   doc: LabelDocument,
   author: string,
   note: string,
+  folder?: Pick<TemplateFolder, 'id' | 'name'>,
 ): { entry: LibraryEntry; updated: boolean } {
   const existed = loadLibrary().some((e) => e.id === id)
-  const entry = checkInTemplate(doc, author, note, id)
+  const entry = checkInTemplate(doc, author, note, id, folder)
   return { entry, updated: existed }
 }
 
+/** Local soft checkout — Shared / open labels only (no server lock). */
 export function checkoutTemplate(
   id: string,
   user: string,
@@ -176,20 +310,92 @@ export function deleteLibraryEntry(id: string) {
   saveLibrary(loadLibrary().filter((e) => e.id !== id))
 }
 
+function applyRemoteToLibrary(t: RelayTemplate): void {
+  const lib = loadLibrary()
+  const idx = lib.findIndex((e) => e.id === t.id)
+  const controlled = isControlledTemplate(t)
+  const versionBlock = {
+    version: t.revision,
+    at: t.savedAt,
+    author: t.savedBy || 'central server',
+    note: controlled
+      ? 'Live from Controlled master source'
+      : 'Pulled from shared library',
+    doc: t.doc,
+  }
+  if (idx < 0) {
+    saveLibrary([
+      {
+        id: t.id,
+        name: t.name,
+        folderId: t.folderId,
+        folderName: t.folderName,
+        masterSource: controlled ? t.masterSource : undefined,
+        checkedOutBy: t.checkedOutBy,
+        checkedOutAt: t.checkedOutAt,
+        checkoutSessionId: t.checkoutSessionId,
+        versions: [versionBlock],
+      },
+      ...lib,
+    ])
+    return
+  }
+  const existing = lib[idx]!
+  lib[idx] = {
+    ...existing,
+    name: t.name,
+    folderId: t.folderId ?? existing.folderId,
+    folderName: t.folderName ?? existing.folderName,
+    masterSource: controlled ? t.masterSource : undefined,
+    checkedOutBy: t.checkedOutBy,
+    checkedOutAt: t.checkedOutAt,
+    checkoutSessionId: t.checkoutSessionId,
+    versions: [versionBlock, ...existing.versions.filter((v) => v.version !== t.revision)].slice(
+      0,
+      50,
+    ),
+  }
+  saveLibrary(lib)
+}
+
 /** Best-effort push so other stations see this check-in. Never blocks saving. */
-function mirrorToRelay(entry: LibraryEntry) {
+export async function syncLibraryEntry(
+  entry: LibraryEntry,
+  modeOverride?: MasterSourceMetadata | SharedSourceMetadata,
+): Promise<void> {
   if (!isRelayConfigured()) return
   const latest = entry.versions[0]
   if (!latest) return
-  void saveRelayTemplate(entry.id, entry.name, latest.doc).catch(() => {
+  const masterSource =
+    modeOverride ??
+    (entry.masterSource?.enabled
+      ? entry.masterSource
+      : ({ enabled: false } as SharedSourceMetadata))
+  await saveRelayTemplate(
+    entry.id,
+    entry.name,
+    latest.doc,
+    {
+      id: entry.folderId,
+      name: entry.folderName,
+    },
+    masterSource,
+  )
+}
+
+function mirrorToRelay(
+  entry: LibraryEntry,
+  modeOverride?: MasterSourceMetadata | SharedSourceMetadata,
+) {
+  void syncLibraryEntry(entry, modeOverride).catch(() => {
     /* the local check-in already succeeded */
   })
 }
 
 /**
  * Merge templates from the central server into this library.
- * New ids are added. Existing ids refresh when the remote revision is newer
- * and the entry is not checked out locally (never clobber in-progress edits).
+ * Always refreshes Controlled entries from live server state (no stale cache for
+ * open/print). Shared entries refresh when remote revision is newer.
  */
 export async function pullSharedTemplates(): Promise<{
   added: number
@@ -203,17 +409,26 @@ export async function pullSharedTemplates(): Promise<{
   let updated = 0
 
   for (const t of shared) {
+    const controlled = isControlledTemplate(t)
     const idx = next.findIndex((e) => e.id === t.id)
     if (idx < 0) {
       next.unshift({
         id: t.id,
         name: t.name,
+        folderId: t.folderId,
+        folderName: t.folderName,
+        masterSource: controlled ? t.masterSource : undefined,
+        checkedOutBy: t.checkedOutBy,
+        checkedOutAt: t.checkedOutAt,
+        checkoutSessionId: t.checkoutSessionId,
         versions: [
           {
             version: t.revision,
             at: t.savedAt,
-            author: 'central server',
-            note: 'Pulled from shared library',
+            author: t.savedBy || 'central server',
+            note: controlled
+              ? 'Pulled Controlled master source'
+              : 'Pulled from shared library',
             doc: t.doc,
           },
         ],
@@ -222,26 +437,209 @@ export async function pullSharedTemplates(): Promise<{
       continue
     }
     const existing = next[idx]!
-    if (existing.checkedOutBy) continue
-    const localVer = existing.versions[0]?.version ?? 0
-    if (t.revision <= localVer) continue
-    next[idx] = {
-      ...existing,
-      name: t.name,
-      versions: [
-        {
-          version: t.revision,
-          at: t.savedAt,
-          author: 'central server',
-          note: 'Updated from shared library',
-          doc: t.doc,
-        },
-        ...existing.versions,
-      ].slice(0, 50),
+    // Soft local checkout on Shared entries: don't clobber in-progress edits.
+    if (!controlled && existing.checkedOutBy) {
+      next[idx] = {
+        ...existing,
+        checkedOutBy: t.checkedOutBy ?? existing.checkedOutBy,
+        checkedOutAt: t.checkedOutAt ?? existing.checkedOutAt,
+      }
+      continue
     }
-    updated++
+    const localVer = existing.versions[0]?.version ?? 0
+    // Controlled: always take server doc + lock state (never trust local cache).
+    if (controlled || t.revision > localVer) {
+      next[idx] = {
+        ...existing,
+        name: t.name,
+        folderId: t.folderId ?? existing.folderId,
+        folderName: t.folderName ?? existing.folderName,
+        masterSource: controlled ? t.masterSource : undefined,
+        checkedOutBy: t.checkedOutBy,
+        checkedOutAt: t.checkedOutAt,
+        checkoutSessionId: t.checkoutSessionId,
+        versions: [
+          {
+            version: t.revision,
+            at: t.savedAt,
+            author: t.savedBy || 'central server',
+            note: controlled
+              ? 'Updated from Controlled master (live)'
+              : 'Updated from shared library',
+            doc: t.doc,
+          },
+          ...existing.versions,
+        ].slice(0, 50),
+      }
+      updated++
+    } else {
+      next[idx] = {
+        ...existing,
+        checkedOutBy: t.checkedOutBy,
+        checkedOutAt: t.checkedOutAt,
+        checkoutSessionId: t.checkoutSessionId,
+        masterSource: controlled ? t.masterSource : existing.masterSource,
+      }
+    }
   }
 
   if (added || updated) saveLibrary(next)
+  else saveLibrary(next) // still persist lock-state sync
   return { added, updated, total: next.length }
 }
+
+export type OpenLibraryResult =
+  | {
+      ok: true
+      doc: LabelDocument
+      source: ActiveLibrarySource
+      template: RelayTemplate | null
+    }
+  | {
+      ok: false
+      conflict: true
+      checkedOutBy: string
+      checkedOutAt?: string
+      /** Fresh doc for read-only / print-only use */
+      doc: LabelDocument
+      source: ActiveLibrarySource
+      template: RelayTemplate
+    }
+
+/**
+ * Open a library template.
+ * Controlled → always re-fetch from server; acquire exclusive checkout for edit.
+ * Shared → local open (no server lock).
+ */
+export async function openLibraryTemplate(
+  id: string,
+  user: string,
+  opts: { preferReadonly?: boolean } = {},
+): Promise<OpenLibraryResult> {
+  const local = loadLibrary().find((e) => e.id === id)
+  if (!local) throw new Error('Saved label not found')
+
+  const looksControlled = isControlledLibraryEntry(local)
+
+  if (!looksControlled || !isRelayConfigured()) {
+    const doc = checkoutTemplate(id, user)
+    if (!doc) throw new Error('Could not open that saved label')
+    return {
+      ok: true,
+      doc,
+      source: {
+        templateId: id,
+        controlled: false,
+        mode: 'edit',
+        checkedOutBy: user,
+      },
+      template: null,
+    }
+  }
+
+  const live = await fetchRelayTemplate(id)
+  applyRemoteToLibrary(live)
+
+  if (!isControlledTemplate(live)) {
+    // Server demoted to Shared — open without lock.
+    const doc = structuredClone(live.doc)
+    return {
+      ok: true,
+      doc,
+      source: { templateId: id, controlled: false, mode: 'edit' },
+      template: live,
+    }
+  }
+
+  if (opts.preferReadonly) {
+    return {
+      ok: true,
+      doc: structuredClone(live.doc),
+      source: {
+        templateId: id,
+        controlled: true,
+        mode: 'readonly',
+        checkedOutBy: live.checkedOutBy,
+      },
+      template: live,
+    }
+  }
+
+  const sessionId = newCheckoutSessionId()
+  try {
+    const locked = await checkoutRelayTemplate(id, sessionId)
+    applyRemoteToLibrary(locked)
+    return {
+      ok: true,
+      doc: structuredClone(locked.doc),
+      source: {
+        templateId: id,
+        controlled: true,
+        mode: 'edit',
+        checkoutSessionId: sessionId,
+        checkedOutBy: locked.checkedOutBy || user,
+      },
+      template: locked,
+    }
+  } catch (err) {
+    if (err instanceof CheckoutConflictError) {
+      return {
+        ok: false,
+        conflict: true,
+        checkedOutBy: err.checkedOutBy || 'another station',
+        checkedOutAt: err.checkedOutAt ?? undefined,
+        doc: structuredClone(live.doc),
+        source: {
+          templateId: id,
+          controlled: true,
+          mode: 'readonly',
+          checkedOutBy: err.checkedOutBy || undefined,
+        },
+        template: live,
+      }
+    }
+    throw err
+  }
+}
+
+/** Release Controlled checkout (best-effort). Optionally save new revision. */
+export async function releaseLibraryCheckout(
+  source: ActiveLibrarySource | null | undefined,
+  opts: { doc?: LabelDocument; name?: string } = {},
+): Promise<void> {
+  if (!source?.controlled || !source.checkoutSessionId) return
+  if (!isRelayConfigured()) return
+  try {
+    await checkinRelayTemplate(source.templateId, source.checkoutSessionId, {
+      doc: opts.doc,
+      name: opts.name,
+    })
+  } catch {
+    /* unload / offline — lease will expire via stale reclaim */
+  }
+}
+
+export async function heartbeatLibraryCheckout(
+  source: ActiveLibrarySource | null | undefined,
+): Promise<void> {
+  if (!source?.controlled || !source.checkoutSessionId || source.mode !== 'edit') {
+    return
+  }
+  await heartbeatRelayTemplate(source.templateId, source.checkoutSessionId)
+}
+
+/**
+ * Fresh Controlled template for print — never print from a stale local copy.
+ * Shared templates return the provided doc unchanged.
+ */
+export async function resolvePrintDocument(
+  doc: LabelDocument,
+  source: ActiveLibrarySource | null | undefined,
+): Promise<LabelDocument> {
+  if (!source?.controlled || !isRelayConfigured()) return doc
+  const live = await fetchRelayTemplate(source.templateId)
+  applyRemoteToLibrary(live)
+  return structuredClone(live.doc)
+}
+
+export { CheckoutConflictError, isControlledTemplate }
