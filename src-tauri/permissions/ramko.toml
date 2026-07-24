@@ -1,0 +1,16 @@
+[[permission]]
+identifier = "allow-ramko-commands"
+description = "Ramko Track printer/automation commands"
+commands.allow = [
+  "send_raw_tcp",
+  "validate_zpl_cmd",
+  "prove_zpl_print",
+  "set_print_template",
+  "finalize_watch_file",
+  "reject_watch_file",
+  "start_watch_folder",
+  "stop_watch_folder",
+  "start_print_api",
+  "stop_print_api",
+  "get_print_api_status"
+]

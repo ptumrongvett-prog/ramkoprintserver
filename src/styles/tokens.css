@@ -1,0 +1,172 @@
+/* Ramko UI — internal design standard, version 1.0
+   Default token set for Ramko applications.
+   Theme: data-theme="dark|light|brand" on <html>. Dark is default.
+   Dark & Light use monochrome accent. Brand uses Ramko logo blue/silver.
+   Status colors carry meaning only.
+*/
+
+:root {
+  /* Type — system stack, offline-safe */
+  --font-sans: -apple-system, "SF Pro Text", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+  --text-display: 2.5rem;
+  --text-h1: 1.875rem;
+  --text-h2: 1.5rem;
+  --text-h3: 1.1875rem;
+  --text-body: 1.0625rem;     /* 17px — easier to read */
+  --text-small: 0.9375rem;    /* 15px */
+  --text-caption: 0.875rem;   /* 14px */
+  --leading-tight: 1.28;
+  --leading-body: 1.6;
+  --tracking-tight: -0.015em;
+  --tracking-normal: 0;
+  --tracking-label: 0.03em;
+  --weight-regular: 500;
+  --weight-medium: 600;
+  --weight-semibold: 700;
+  --weight-bold: 750;
+
+  /* Spacing — 4px base */
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Radius */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+
+  /* Motion */
+  --ease: cubic-bezier(.2, .6, .35, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --dur-slow: 260ms;
+
+  /* Layout */
+  --nav-w: 248px;
+  --topbar-h: 56px;
+  --content-max: 1080px;
+
+  /* Control heights */
+  --control-h-sm: 32px;
+  --control-h-md: 40px;
+  --control-h-lg: 48px;
+}
+
+:root,
+[data-theme="dark"] {
+  --color-bg: #0E0E0E;
+  --color-bg-subtle: #161616;
+  --color-surface: #1C1C1C;
+  --color-surface-hover: #242424;
+  --color-surface-active: #2B2B2B;
+  --color-control: #2F2F2F;
+  --color-border: rgba(255, 255, 255, .07);
+  --color-border-default: rgba(255, 255, 255, .12);
+  --color-border-strong: rgba(255, 255, 255, .18);
+  --color-text-strong: #FFFFFF;
+  --color-text: #F2F2F2;
+  --color-text-secondary: #C8C8C8;
+  --color-text-muted: #9A9A9A;
+  --color-accent: #D0D0D0;
+  --color-accent-hover: #EAEAEA;
+  --color-accent-fg: #111111;
+  --color-accent-subtle: rgba(255, 255, 255, .08);
+  --color-focus: rgba(255, 255, 255, .28);
+  --color-success: #4CC38A;
+  --color-success-subtle: rgba(76, 195, 138, .14);
+  --color-warning: #D9B023;
+  --color-warning-subtle: rgba(217, 176, 35, .14);
+  --color-danger: #E5484D;
+  --color-danger-subtle: rgba(229, 72, 77, .14);
+  --color-info: #52A9E0;
+  --color-info-subtle: rgba(82, 169, 224, .14);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .45);
+  --shadow-md: 0 6px 16px rgba(0, 0, 0, .45);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, .55);
+  --color-overlay: rgba(0, 0, 0, .55);
+}
+
+[data-theme="light"] {
+  --color-bg: #F5F5F7;
+  --color-bg-subtle: #EEEEF0;
+  --color-surface: #FFFFFF;
+  --color-surface-hover: #F6F6F8;
+  --color-surface-active: #ECECF0;
+  --color-control: #E5E5EA;
+  --color-border: #E5E5EA;
+  --color-border-default: #D8D8DE;
+  --color-border-strong: #C7C7CE;
+  --color-text-strong: #000000;
+  --color-text: #141418;
+  --color-text-secondary: #33333C;
+  --color-text-muted: #55555F;
+  --color-accent: #1A1A1A;
+  --color-accent-hover: #333333;
+  --color-accent-fg: #FFFFFF;
+  --color-accent-subtle: rgba(0, 0, 0, .06);
+  --color-focus: rgba(0, 0, 0, .28);
+  --color-success: #18794E;
+  --color-success-subtle: rgba(24, 121, 78, .10);
+  --color-warning: #946800;
+  --color-warning-subtle: rgba(148, 104, 0, .10);
+  --color-danger: #CB2431;
+  --color-danger-subtle: rgba(203, 36, 49, .08);
+  --color-info: #1662C4;
+  --color-info-subtle: rgba(22, 98, 196, .08);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .06);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, .08);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, .12);
+  --color-overlay: rgba(15, 15, 20, .4);
+}
+
+/* Brand — Ramko logo blue / silver on black */
+[data-theme="brand"] {
+  --color-bg: #000000;
+  --color-bg-subtle: #070B10;
+  --color-surface: #0C121A;
+  --color-surface-hover: #141C28;
+  --color-surface-active: #1A2534;
+  --color-control: #1C2736;
+  --color-border: rgba(120, 150, 190, .10);
+  --color-border-default: rgba(140, 170, 210, .18);
+  --color-border-strong: rgba(160, 185, 220, .28);
+  --color-text-strong: #F4F6F8;
+  --color-text: #D8DCE2;
+  --color-text-secondary: #A8AEB8;
+  --color-text-muted: #7A8490;
+  --color-accent: #2E6EB0;
+  --color-accent-hover: #3F82C4;
+  --color-accent-fg: #FFFFFF;
+  --color-accent-subtle: rgba(46, 110, 176, .22);
+  --color-focus: rgba(63, 130, 196, .45);
+  --color-success: #4CC38A;
+  --color-success-subtle: rgba(76, 195, 138, .14);
+  --color-warning: #C9A227;
+  --color-warning-subtle: rgba(201, 162, 39, .14);
+  --color-danger: #E5484D;
+  --color-danger-subtle: rgba(229, 72, 77, .14);
+  --color-info: #5B9FD4;
+  --color-info-subtle: rgba(91, 159, 212, .16);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .55);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, .55);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, .65);
+  --color-overlay: rgba(0, 0, 0, .65);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+    --dur-slow: 0ms;
+  }
+}

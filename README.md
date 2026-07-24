@@ -1,33 +1,53 @@
 # Ramko Track
 
-**A modern, fair-licensed, traceability-first alternative to BarTender (Seagull Scientific)** — label & barcode design plus print automation for **Windows desktop + Web** from one codebase.
+**A modern, fair-licensed, traceability-first alternative to BarTender** — label & barcode design for **Windows desktop + Web**.
 
-## Why
+**Where we left off / what’s built:** **[STATUS.md](./STATUS.md)** ← start here next session  
 
-BarTender is powerful but people leave it because of **printer-based licensing**, **forced subscriptions**, and **support locked behind maintenance contracts**. Ramko Track removes that pain:
+Full research & roadmap: **[PLAN.md](./PLAN.md)**  
+UI standard: **[RAMKO-UI-DEFAULTS.md](./RAMKO-UI-DEFAULTS.md)** (Dark / Light / Brand themes)
 
-- **No printer-based licensing — ever.** Per-user / perpetual options.
-- **Local-first.** Templates are plain JSON; no account needed to design or print.
-- **One codebase → Windows + Web** (Tauri v2 + React), mobile later.
-- **Traceability built in:** serialization, print logs, reprint, GS1/UDI/GHS.
-- **Standards-based printing:** ZPL / EPL / TSPL + exact-size PDF; OS drivers + Zebra Browser Print.
+## Run (web)
 
-## Status
+```bash
+cd ~/Documents/GitHub/Ramko-Track
+npm install
+npm run dev
+```
 
-Planning. See **[PLAN.md](./PLAN.md)** for the full research, competitive analysis, architecture, tech stack, and phased roadmap.
+Open **http://localhost:1420**
 
-## Planned stack
+## Run (desktop / TCP print)
 
-Tauri v2 (Rust) · React + TypeScript + Vite · Konva.js (canvas) · bwip-js (100+ barcode symbologies) · pdf-lib · SheetJS · custom ZPL/TSPL/EPL emitter.
+```bash
+npm run tauri:dev
+```
 
-## Roadmap (short)
+## What works now
 
-- **Phase 0** — scaffold + label model + PNG/PDF export
-- **Phase 1 (MVP)** — WYSIWYG designer + CSV/Excel merge + print → *replaces Starter/Pro*
-- **Phase 2** — ZPL/TSPL raw printing + watch-folder/REST automation → *replaces Automation*
-- **Phase 3** — central template mgmt, versioning, SSO, audit → *replaces Enterprise*
-- **Phase 4** — GS1/UDI/GHS compliance packs, RFID, mobile
+- WYSIWYG mm-precise designer (text, box, line, image, barcodes)
+- **Undo/redo**, align, **Rotate 90°**, z-order, snap + grid + **mm rulers**, **zoom 50–400%**
+- **Select Bar Code** modal — categorized symbologies with live bwip-js preview
+- Text **bold / italic / underline** + font-family
+- **Data fields** panel — click to insert `{{field}}` into text/barcode
+- Operator form — lot / qty plus **custom print-time prompts**
+- `{{field}}` variables + sample data + auto serial `{{serial}}`
+- **CSV / Excel batch** — preview rows
+- Export **PNG** / exact-size **PDF** (single + batch)
+- **ZPL** download (incl. image ^GFA) single or batch — TS + Rust emitters
+- **Zebra Browser Print** hook (web, if agent installed)
+- **TCP :9100**, watch folder → `processed/`, REST print API (Tauri)
+- Print log / reprint · Save / load `.ramko.json` templates
 
-## License
+## Quick test
 
-TBD.
+1. Open the app
+2. **+ Barcode** → pick a symbology from the dialog (live preview)
+3. Left panel → click a data field chip → inserts into selected text/barcode
+4. Load sample CSV → set operator Lot / Qty → Prev/Next to preview
+5. **Download ZPL batch** or **Export PDF batch**
+6. For a real Zebra: desktop app → enter printer IP → **Send ZPL over TCP**
+
+## Next
+
+Real printer validation · Windows build · TSPL · SQL connectors
