@@ -2,7 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DataRow, LabelDocument } from '../types/label'
 import { parseCsv } from '../lib/csv'
 import { parseSpreadsheet } from '../lib/excel'
-import { buildRowData } from '../lib/serial'
+import {
+  allocateJobSerials,
+  buildRowData,
+  formatSerialValue,
+  peekDocCentralNext,
+  peekDocNextSerial,
+  setDocNextSerial,
+  setJobNextSerial,
+} from '../lib/serial'
 import { batchToZpl } from '../lib/zpl'
 import { batchToTspl } from '../lib/tspl'
 import {
@@ -15,16 +23,36 @@ import {
   listOsPrinters,
   sendRawNamedPrinter,
   sendRawTcp,
-  sendRawViaBridge,
   sendZplBrowserPrint,
 } from '../lib/print'
-import { dispatchPrint } from '../lib/printDispatch'
+import { dispatchPrint, sendViaNetwork } from '../lib/printDispatch'
+import {
+  builtInMasterUrl,
+  checkRelayHealth,
+  detectLocalRelay,
+  fetchRelayCounters,
+  isCentralSerialMode,
+  isMasterBound,
+  isMasterLocked,
+  isRelayPrintEnabled,
+  listRelayPrinters,
+  loadRelayConfig,
+  LOCAL_RELAY_URL,
+  masterProbeCandidates,
+  masterStatusLabel,
+  saveRelayConfig,
+  stationName,
+  type RelayConfig,
+  type RelayPrinter,
+} from '../lib/relay'
+import { can, effectiveSession } from '../lib/accessControl'
 import {
   getOsPrinterName,
   getPrinterConnection,
   getPrinterLanguage,
   getSerialBaud,
   LANGUAGE_HINTS,
+  resolvePrinterConnection,
   setOsPrinterName,
   setPrinterConnection,
   setPrinterLanguage,
@@ -35,11 +63,17 @@ import {
 import { AddDriverPanel } from './AddDriverPanel'
 import {
   allPrinters,
+  canSoftAutoSelectPrinter,
   emitterLanguage,
   findPrinter,
   getSelectedPrinterId,
+  matchCatalogPrinterFromName,
   popularPrinters,
+  preferOsPrinterName,
+  preferRelayPrinter,
+  resolveOsPrinterName,
   setSelectedPrinterId,
+  type ThermalPrinterProfile,
 } from '../lib/thermalPrinters'
 import { registerFromPrintRows } from '../lib/trackTrace'
 import { isWebSerialSupported, printRawViaSerial } from '../lib/printSerial'
@@ -109,7 +143,7 @@ export function BatchPrintPanel({
     getPrinterLanguage(),
   )
   const [printerConn, setPrinterConnState] = useState<PrinterConnection>(() =>
-    getPrinterConnection(),
+    resolvePrinterConnection(),
   )
   const [serialBaud, setSerialBaudState] = useState(() => getSerialBaud())
   const [busy, setBusy] = useState(false)
@@ -133,21 +167,70 @@ export function BatchPrintPanel({
   const [editForm, setEditForm] = useState(false)
   const [printerId, setPrinterId] = useState(() => getSelectedPrinterId())
   const [osPrinters, setOsPrinters] = useState<string[]>([])
+  const [osPrintersLoaded, setOsPrintersLoaded] = useState(false)
   const [osPrinterName, setOsPrinterNameState] = useState(() =>
     getOsPrinterName(),
   )
   /** Simple print UI mode (maps onto connection + action). */
   type EasyPrintMode = 'network' | 'driver' | 'browser' | 'pdf'
   const [easyMode, setEasyMode] = useState<EasyPrintMode>(() => {
-    const c = getPrinterConnection()
+    // Persist platform default on first visit (Tauri → OS driver, browser → Network).
+    const c = resolvePrinterConnection()
     if (c === 'os-driver') return 'driver'
     if (c === 'browser-print') return 'browser'
+    // Explicit "auto" still surfaces as Network in the easy picker.
     return 'network'
   })
   const [showDriverSetup, setShowDriverSetup] = useState(false)
   const [showAdvancedPrint, setShowAdvancedPrint] = useState(false)
+  const [relayCfg, setRelayCfg] = useState<RelayConfig>(() => loadRelayConfig())
+  const [relayState, setRelayState] = useState<{
+    kind: 'idle' | 'checking' | 'ok' | 'down'
+    detail: string
+  }>({ kind: 'idle', detail: 'Not configured — this browser works on its own' })
+  const [relayPrinters, setRelayPrinters] = useState<RelayPrinter[]>([])
+  const [centralNext, setCentralNext] = useState<number | null>(null)
+  /** Draft for "currently at" so multi-digit typing isn't clobbered. */
+  const [currentlyAtDraft, setCurrentlyAtDraft] = useState<string | null>(null)
   const opQty = operatorFields.qty ?? '1'
   const selectedPrinter = findPrinter(printerId)
+
+  /** Apply catalog language / DPI / port (and persist selection). */
+  function applyCatalogPrinter(
+    p: ThermalPrinterProfile,
+    opts?: { announce?: boolean },
+  ) {
+    setPrinterId(p.id)
+    setSelectedPrinterId(p.id)
+    const lang = emitterLanguage(p.language)
+    setPrinterLangState(lang)
+    setPrinterLanguage(lang)
+    setPort(p.port)
+    onDocChange({ dpi: p.dpi })
+    if (opts?.announce !== false) {
+      onStatus(
+        `${p.brand} ${p.model} → ${lang.toUpperCase()} @ ${p.dpi} DPI — ${p.notes}`,
+      )
+    }
+  }
+
+  /**
+   * Match an OS / relay name onto the catalog (ZT510 preferred).
+   * `soft` skips when the user already picked a non-default model.
+   */
+  function detectFromName(
+    name: string,
+    opts?: { soft?: boolean; announce?: boolean },
+  ): boolean {
+    const matched = matchCatalogPrinterFromName(name)
+    if (!matched) return false
+    if (opts?.soft !== false && !canSoftAutoSelectPrinter(matched.id)) {
+      return false
+    }
+    if (matched.id === printerId) return false
+    applyCatalogPrinter(matched, { announce: opts?.announce ?? false })
+    return true
+  }
 
   function setEasyPrintMode(mode: EasyPrintMode) {
     setEasyMode(mode)
@@ -167,7 +250,85 @@ export function BatchPrintPanel({
     }
   }
 
+  function updateRelay(patch: Partial<RelayConfig>) {
+    if (
+      isMasterLocked(relayCfg) &&
+      !can(effectiveSession(), 'manageUsers') &&
+      ('url' in patch || 'token' in patch || 'masterLocked' in patch)
+    ) {
+      onStatus('Master URL is locked — only admin can change it')
+      return relayCfg
+    }
+    const next = saveRelayConfig({ ...relayCfg, ...patch })
+    setRelayCfg(next)
+    if (!next.url) {
+      setRelayState({
+        kind: 'idle',
+        detail: masterStatusLabel('unlinked', next),
+      })
+      setRelayPrinters([])
+      setCentralNext(null)
+    }
+    return next
+  }
+
+  /** Ping the relay and refresh what it can offer this station. */
+  async function testRelay(cfg: RelayConfig = relayCfg, announce = true) {
+    if (!cfg.url) return
+    setRelayState({
+      kind: 'checking',
+      detail: masterStatusLabel('checking', cfg),
+    })
+    try {
+      const health = await checkRelayHealth(cfg)
+      const detail = `${masterStatusLabel('linked', cfg)} · ${health.state.counters} counter(s), ${health.printers} printer(s)`
+      setRelayState({ kind: 'ok', detail })
+      const printers = await listRelayPrinters(cfg).catch(() => [] as RelayPrinter[])
+      setRelayPrinters(printers)
+
+      // Soft auto-select: prefer a ZT510 (or default) relay printer when unset.
+      const preferred = preferRelayPrinter(printers)
+      let nextCfg = cfg
+      if (preferred && !cfg.printerId.trim()) {
+        nextCfg = updateRelay({ printerId: preferred.id })
+      }
+      const active =
+        printers.find((p) => p.id === nextCfg.printerId) ?? preferred
+      if (active) {
+        detectFromName(active.name, { soft: true, announce: false })
+        // Adopt host/port from the named relay printer when still on defaults.
+        if (!host.trim() || host.trim() === '10.6.0.22' || host.trim() === '192.168.1.50') {
+          setHost(active.host)
+        }
+        if (active.port) setPort(active.port)
+      }
+
+      if (isMasterBound(nextCfg) && doc.serial) {
+        await fetchRelayCounters(nextCfg).catch(() => ({}))
+        setCentralNext(peekDocCentralNext(doc))
+      }
+      if (announce) onStatus(`Master ready — ${health.state.file}`)
+    } catch (err) {
+      const why = err instanceof Error ? err.message : 'Master unreachable'
+      setRelayState({
+        kind: 'down',
+        detail: `${masterStatusLabel('offline', cfg)} — ${why}`,
+      })
+      if (announce) onStatus(why)
+    }
+  }
+
   function printReadiness(): { ok: boolean; detail: string } {
+    // Serial jobs: master bound + offline ⇒ block every path (PDF included).
+    if (doc.serial && isMasterBound(relayCfg) && relayState.kind === 'down') {
+      return {
+        ok: false,
+        detail: `Master offline — serial print blocked at ${relayCfg.url}`,
+      }
+    }
+    if (doc.serial && isMasterBound(relayCfg) && relayState.kind === 'checking') {
+      return { ok: false, detail: 'Checking master before serial print…' }
+    }
     if (easyMode === 'pdf') {
       return { ok: true, detail: 'Ready — saves a PDF you can print anywhere' }
     }
@@ -181,7 +342,8 @@ export function BatchPrintPanel({
       if (!isTauri()) {
         return {
           ok: false,
-          detail: 'Need desktop app (npm run tauri:dev) for OS / Zebra drivers',
+          detail:
+            'OS printer requires the desktop app — run npm run tauri:dev (or open the built .app). Browser / Cloudflare cannot use installed drivers.',
         }
       }
       if (!osPrinterName.trim()) {
@@ -190,19 +352,51 @@ export function BatchPrintPanel({
           detail: 'Pick an installed printer below (Refresh list)',
         }
       }
+      if (
+        osPrintersLoaded &&
+        osPrinters.length > 0 &&
+        !resolveOsPrinterName(osPrinterName, osPrinters)
+      ) {
+        return {
+          ok: false,
+          detail: `“${osPrinterName}” is not in the OS list — Refresh and pick ZT510 / ZDesigner queue`,
+        }
+      }
+      if (osPrintersLoaded && osPrinters.length === 0) {
+        return {
+          ok: false,
+          detail:
+            'No OS printers found — add ZT510 in System Settings → Printers & Scanners (Mac) or Zebra Setup Utilities (Windows), then Refresh',
+        }
+      }
+      const resolved =
+        resolveOsPrinterName(osPrinterName, osPrinters) ?? osPrinterName.trim()
       return {
         ok: true,
-        detail: `Ready → ${osPrinterName}`,
+        detail: `Ready → ${resolved}`,
       }
     }
-    // network
-    if (!host.trim()) {
+    // network — browser needs the relay; desktop can open :9100 itself
+    const viaRelay = isRelayPrintEnabled(relayCfg)
+    if (!isTauri() && !viaRelay) {
+      const tip = relayCfg.url
+        ? 'Turn on “Print through the relay” under Central server below'
+        : `Start central server (npm run relay) — it auto-connects at ${LOCAL_RELAY_URL}, or paste the URL under Central server below`
+      return { ok: false, detail: tip }
+    }
+    if (!isTauri() && viaRelay && relayState.kind === 'down') {
+      return {
+        ok: false,
+        detail: `Central server unreachable at ${relayCfg.url} — run npm run relay`,
+      }
+    }
+    if (!host.trim() && !relayCfg.printerId) {
       return { ok: false, detail: 'Enter printer IP address' }
     }
-    const via = isTauri() ? '' : ' via local bridge'
+    const target = relayCfg.printerId || `${host.trim()}:${port}`
     return {
       ok: true,
-      detail: `Ready → ${host.trim()}:${port} (${printerLang.toUpperCase()})${via}`,
+      detail: `Ready → ${target} (${printerLang.toUpperCase()})${viaRelay ? ' via central server' : ''}`,
     }
   }
 
@@ -236,6 +430,50 @@ export function BatchPrintPanel({
     keepInPlaceRef.current = keepInPlace
     localStorage.setItem('ramko-watch-keep', keepInPlace ? '1' : '0')
   }, [keepInPlace])
+
+  // On mount: use a saved URL, or auto-detect localhost then VITE_MASTER_URL.
+  useEffect(() => {
+    let cancelled = false
+    async function bootRelay() {
+      let cfg = loadRelayConfig()
+      if (!cfg.url) {
+        const probes = masterProbeCandidates()
+        setRelayState({
+          kind: 'checking',
+          detail: masterStatusLabel('checking', {
+            ...cfg,
+            url: probes.join(' → '),
+          }),
+        })
+        const found = await detectLocalRelay(cfg)
+        if (cancelled) return
+        if (found) {
+          cfg = found
+          setRelayCfg(found)
+          const via =
+            found.url === LOCAL_RELAY_URL ? 'local' : 'shared default'
+          onStatus(`Master linked (${via}) at ${found.url}`)
+        } else {
+          setRelayState({
+            kind: 'idle',
+            detail: masterStatusLabel('unlinked', cfg),
+          })
+          return
+        }
+      }
+      await testRelay(cfg, false)
+    }
+    void bootRelay()
+    // Desktop: list OS printers and soft-select ZT510 when present.
+    if (isTauri()) void refreshOsPrinters()
+    // Already-saved OS queue (or default host label) — match catalog once.
+    const savedOs = getOsPrinterName().trim()
+    if (savedOs) detectFromName(savedOs, { soft: true, announce: false })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const mergedRows = useMemo(() => {
     const base =
@@ -299,10 +537,17 @@ export function BatchPrintPanel({
           if (!rows.length) throw new Error('Watch CSV empty')
           setHeaders(h)
           setCsvRows(rows)
-          const merged = rows.map((row, i) =>
-            applyOperator(buildRowData(doc, row, i), operatorFields),
+          const base = rows.map((row) =>
+            applyOperator({ ...doc.sampleData, ...row }, operatorFields),
           )
-          const jobs = expandByQty(merged, opQty)
+          let jobs = expandByQty(base, opQty)
+          if (doc.serial) {
+            const allocated = await allocateJobSerials(doc, jobs)
+            jobs = allocated.rows
+            onDocChange({
+              serial: { ...doc.serial, start: allocated.nextAfter },
+            })
+          }
           const zpl = await batchToZpl(doc, jobs)
           await sendRawTcp(host, port, zpl)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
@@ -326,10 +571,17 @@ export function BatchPrintPanel({
             | { rows: DataRow[] }
           const rows = Array.isArray(parsed) ? parsed : parsed.rows
           if (!rows?.length) throw new Error('Watch JSON has no rows')
-          const merged = rows.map((row, i) =>
-            applyOperator(buildRowData(doc, row, i), operatorFields),
+          const base = rows.map((row) =>
+            applyOperator({ ...doc.sampleData, ...row }, operatorFields),
           )
-          const jobs = expandByQty(merged, opQty)
+          let jobs = expandByQty(base, opQty)
+          if (doc.serial) {
+            const allocated = await allocateJobSerials(doc, jobs)
+            jobs = allocated.rows
+            onDocChange({
+              serial: { ...doc.serial, start: allocated.nextAfter },
+            })
+          }
           const zpl = await batchToZpl(doc, jobs)
           await sendRawTcp(host, port, zpl)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
@@ -391,21 +643,44 @@ export function BatchPrintPanel({
     try {
       const list = await listOsPrinters()
       setOsPrinters(list)
-      if (!osPrinterName && list.length) {
-        const zebra =
-          list.find((n) => /zebra/i.test(n)) ??
-          list.find((n) => /zdesigner|zd\d|zt\d|gk\d|gc\d/i.test(n))
-        if (zebra) {
-          setOsPrinterNameState(zebra)
-          setOsPrinterName(zebra)
-        }
+      setOsPrintersLoaded(true)
+      const preferred = preferOsPrinterName(list)
+      let chosen = osPrinterName.trim()
+      // Re-bind saved/typed names onto real CUPS/Windows queue names
+      // (e.g. “ZT510” → “ZDesigner_ZT510”).
+      const resolved = chosen
+        ? resolveOsPrinterName(chosen, list)
+        : undefined
+      if (resolved && resolved !== chosen) {
+        chosen = resolved
+        setOsPrinterNameState(resolved)
+        setOsPrinterName(resolved)
+      } else if (!chosen && preferred) {
+        chosen = preferred
+        setOsPrinterNameState(preferred)
+        setOsPrinterName(preferred)
+      } else if (chosen && !resolved && preferred) {
+        // Stale saved name — soft-select ZT510 when present.
+        chosen = preferred
+        setOsPrinterNameState(preferred)
+        setOsPrinterName(preferred)
+      }
+      // Soft catalog match — ZT510 name → ZPL / 203 DPI / port 9100
+      if (chosen && detectFromName(chosen, { soft: true, announce: false })) {
+        onStatus(
+          list.length
+            ? `Found ${list.length} OS printer(s) — selected ${chosen}`
+            : 'No OS printers found — add ZT510 in System Settings / Zebra Setup Utilities',
+        )
+        return
       }
       onStatus(
         list.length
-          ? `Found ${list.length} OS printer(s)`
-          : 'No OS printers found — install Zebra Setup Utilities',
+          ? `Found ${list.length} OS printer(s)${chosen ? ` — ${chosen}` : ''}`
+          : 'No OS printers found — add ZT510 in System Settings / Zebra Setup Utilities, then Refresh',
       )
     } catch (e) {
+      setOsPrintersLoaded(true)
       onStatus(e instanceof Error ? e.message : 'Could not list OS printers')
     }
   }
@@ -480,6 +755,7 @@ export function BatchPrintPanel({
     method: PrintLogEntry['method'],
     zpl: string,
     copies: number,
+    rows: DataRow[],
     note?: string,
   ) {
     setLog(
@@ -498,24 +774,63 @@ export function BatchPrintPanel({
       `${doc.name} · ${method} · ${copies} label(s)${note ? ` · ${note}` : ''}`,
     )
     try {
-      registerFromPrintRows(printRows(), { note: `print:${method}` })
+      registerFromPrintRows(rows, { note: `print:${method}` })
     } catch {
       /* ledger optional */
     }
   }
 
-  function printRows(): DataRow[] {
+  /** Preview/count only — does not advance the durable counter. */
+  function previewPrintRows(): DataRow[] {
     return expandByQty(mergedRows, opQty)
+  }
+
+  /**
+   * Build job rows and permanently allocate serials (persist immediately).
+   * Gaps are OK on failed sends; numbers are never reused.
+   */
+  async function preparePrintJob(): Promise<DataRow[]> {
+    const base =
+      csvRows.length === 0
+        ? [applyOperator({ ...doc.sampleData }, operatorFields)]
+        : csvRows.map((row) =>
+            applyOperator({ ...doc.sampleData, ...row }, operatorFields),
+          )
+    const expanded = expandByQty(base, opQty)
+    if (!doc.serial) return expanded
+    try {
+      const { rows, nextAfter, source } = await allocateJobSerials(doc, expanded)
+      if (source === 'central') {
+        setCentralNext(nextAfter)
+        setRelayState((s) => (s.kind === 'down' ? { kind: 'ok', detail: 'Connected' } : s))
+      } else {
+        onDocChange({ serial: { ...doc.serial, start: nextAfter } })
+      }
+      return rows
+    } catch (err) {
+      // Master bound refuses to guess locally — see lib/serial.ts.
+      const why = err instanceof Error ? err.message : 'Master server unreachable'
+      if (isCentralSerialMode(relayCfg)) {
+        setRelayState({
+          kind: 'down',
+          detail: `${masterStatusLabel('offline', relayCfg)} — ${why}`,
+        })
+        throw new Error(
+          `Nothing printed — master serial numbers unavailable. ${why}`,
+        )
+      }
+      throw err
+    }
   }
 
   async function exportPdfBatch() {
     try {
       setBusy(true)
-      const rows = printRows()
+      const rows = await preparePrintJob()
       onStatus(`Exporting ${rows.length} PDF labels…`)
       const blob = await exportBatchPdf(doc, rows)
       downloadBlob(blob, `${slug(doc.name)}-batch.pdf`)
-      logJob('pdf-batch', await batchToZpl(doc, rows), rows.length)
+      logJob('pdf-batch', await batchToZpl(doc, rows), rows.length, rows)
       onStatus(`PDF batch: ${rows.length} labels`)
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'Batch PDF failed')
@@ -527,10 +842,10 @@ export function BatchPrintPanel({
   async function downloadZpl() {
     try {
       setBusy(true)
-      const rows = printRows()
+      const rows = await preparePrintJob()
       const zpl = await batchToZpl(doc, rows)
       downloadText(zpl, `${slug(doc.name)}.zpl`)
-      logJob('zpl-download', zpl, rows.length)
+      logJob('zpl-download', zpl, rows.length, rows)
       onStatus(`ZPL downloaded (${rows.length} labels)`)
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'ZPL export failed')
@@ -542,10 +857,10 @@ export function BatchPrintPanel({
   async function downloadTspl() {
     try {
       setBusy(true)
-      const rows = printRows()
+      const rows = await preparePrintJob()
       const tspl = batchToTspl(doc, rows)
       downloadText(tspl, `${slug(doc.name)}.tspl`)
-      logJob('zpl-download', tspl, rows.length, 'TSPL')
+      logJob('zpl-download', tspl, rows.length, rows, 'TSPL')
       onStatus(`TSPL downloaded (${rows.length} labels) — Godex/TSC`)
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'TSPL export failed')
@@ -557,21 +872,23 @@ export function BatchPrintPanel({
   async function printTcp() {
     try {
       setBusy(true)
-      const rows = printRows()
+      const rows = await preparePrintJob()
       const lang = printerLang
       const payload =
         lang === 'tspl'
           ? await batchToTspl(doc, rows)
           : await batchToZpl(doc, rows)
-      // Browsers have no raw sockets, so fall back to the local Node bridge.
-      let detail = `${host.trim()}:${port}`
-      if (isTauri()) {
-        await sendRawTcp(host.trim(), port, payload)
-      } else {
-        detail = await sendRawViaBridge(host.trim(), port, payload)
-      }
-      logJob('tcp', payload, rows.length, `${lang.toUpperCase()} → ${detail}`)
-      onStatus(`Sent ${rows.length} label(s) to ${detail} (${lang.toUpperCase()})`)
+      const sent = await sendViaNetwork(host.trim(), port, payload)
+      logJob(
+        'tcp',
+        payload,
+        rows.length,
+        rows,
+        `${lang.toUpperCase()} → ${sent.detail}`,
+      )
+      onStatus(
+        `Sent ${rows.length} label(s) via ${sent.method === 'relay' ? 'central server' : 'TCP'} → ${sent.detail}`,
+      )
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'TCP print failed')
     } finally {
@@ -582,14 +899,14 @@ export function BatchPrintPanel({
   async function printUsbSerial() {
     try {
       setBusy(true)
-      const rows = printRows()
+      const rows = await preparePrintJob()
       const lang = printerLang
       const payload =
         lang === 'tspl'
           ? await batchToTspl(doc, rows)
           : await batchToZpl(doc, rows)
       const detail = await printRawViaSerial(payload, serialBaud)
-      logJob('tcp', payload, rows.length, detail)
+      logJob('tcp', payload, rows.length, rows, detail)
       onStatus(`Sent ${rows.length} label(s) — ${detail}`)
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'USB serial print failed')
@@ -601,40 +918,33 @@ export function BatchPrintPanel({
   async function printViaOsDriver() {
     try {
       setBusy(true)
-      if (!osPrinterName.trim()) {
+      if (!isTauri()) {
+        onStatus(
+          'OS printer requires the desktop app — run npm run tauri:dev (or open the built .app)',
+        )
+        return
+      }
+      const target =
+        resolveOsPrinterName(osPrinterName, osPrinters) ??
+        osPrinterName.trim()
+      if (!target) {
         onStatus('Select an OS / Zebra printer first (Refresh list)')
         return
       }
-      const rows = printRows()
+      if (target !== osPrinterName.trim()) {
+        setOsPrinterNameState(target)
+        setOsPrinterName(target)
+      }
+      const rows = await preparePrintJob()
       const payload =
         printerLang === 'tspl'
           ? await batchToTspl(doc, rows)
           : await batchToZpl(doc, rows)
-      await sendRawNamedPrinter(osPrinterName.trim(), payload)
-      logJob('tcp', payload, rows.length, `os-driver:${osPrinterName}`)
-      onStatus(
-        `Sent ${rows.length} label(s) via OS driver → ${osPrinterName}`,
-      )
+      await sendRawNamedPrinter(target, payload)
+      logJob('tcp', payload, rows.length, rows, `os-driver:${target}`)
+      onStatus(`Sent ${rows.length} label(s) via OS driver → ${target}`)
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'OS driver print failed')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function printViaBridge() {
-    try {
-      setBusy(true)
-      const rows = printRows()
-      const payload =
-        printerLang === 'tspl'
-          ? await batchToTspl(doc, rows)
-          : await batchToZpl(doc, rows)
-      const detail = await sendRawViaBridge(host.trim(), port, payload)
-      logJob('tcp', payload, rows.length, `bridge:${detail}`)
-      onStatus(`Sent ${rows.length} label(s) to ${detail} via local bridge`)
-    } catch (err) {
-      onStatus(err instanceof Error ? err.message : 'Print bridge failed')
     } finally {
       setBusy(false)
     }
@@ -643,7 +953,7 @@ export function BatchPrintPanel({
   async function printSmart() {
     try {
       setBusy(true)
-      const rows = printRows()
+      const rows = await preparePrintJob()
       const result = await dispatchPrint({
         doc,
         rows,
@@ -657,6 +967,7 @@ export function BatchPrintPanel({
         result.method === 'browser-print' ? 'browser-print' : 'tcp',
         result.payload,
         rows.length,
+        rows,
         result.detail,
       )
       onStatus(
@@ -673,7 +984,7 @@ export function BatchPrintPanel({
     try {
       setBusy(true)
       if (!isTauri()) {
-        const rows = printRows()
+        const rows = previewPrintRows()
         const zpl = await batchToZpl(doc, rows)
         await validateZplCmd(zpl)
         onStatus(
@@ -687,7 +998,7 @@ export function BatchPrintPanel({
         send,
       })
       if (result.printed) {
-        logJob('tcp', result.zpl_preview, 1, 'prove-out')
+        logJob('tcp', result.zpl_preview, 1, [], 'prove-out')
       }
       onStatus(result.message)
     } catch (err) {
@@ -700,10 +1011,10 @@ export function BatchPrintPanel({
   async function printBrowserPrint() {
     try {
       setBusy(true)
-      const rows = printRows()
+      const rows = await preparePrintJob()
       const zpl = await batchToZpl(doc, rows)
       const name = await sendZplBrowserPrint(zpl)
-      logJob('browser-print', zpl, rows.length, name)
+      logJob('browser-print', zpl, rows.length, rows, name)
       onStatus(`Sent ${rows.length} labels via Browser Print → ${name}`)
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'Browser Print failed')
@@ -788,7 +1099,13 @@ export function BatchPrintPanel({
   }
 
   const serial = doc.serial
-  const jobCount = printRows().length
+  const jobCount = previewPrintRows().length
+  const centralSerials = isCentralSerialMode(relayCfg)
+  const nextSerial = centralSerials ? centralNext : peekDocNextSerial(doc)
+  const nextSerialFormatted =
+    serial && nextSerial !== null
+      ? formatSerialValue(serial, nextSerial)
+      : null
   const ready = printReadiness()
 
   return (
@@ -802,6 +1119,9 @@ export function BatchPrintPanel({
               {csvRows.length ? 'CSV data' : 'Sample data'}
             </span>
             <span className="print-chip">{printerLang.toUpperCase()}</span>
+            {nextSerialFormatted && (
+              <span className="print-chip">Next SN {nextSerialFormatted}</span>
+            )}
             {selectedPrinter && (
               <span className="print-chip">
                 {selectedPrinter.brand} {selectedPrinter.model}
@@ -851,17 +1171,44 @@ export function BatchPrintPanel({
 
         {easyMode === 'driver' && (
           <div className="print-field-stack">
+            {!isTauri() ? (
+              <div className="print-ready is-blocked" role="status">
+                <strong>OS printer requires the desktop app.</strong>
+                <br />
+                Installed Zebra/OS drivers are only visible inside Tauri — not in
+                a normal browser (localhost:1420 or Cloudflare).
+                <br />
+                On this Mac: run <code>npm run tauri:dev</code>, or open the
+                built app from <code>npm run tauri:build</code>. Until then use
+                Network + central server, Browser Print, or PDF.
+              </div>
+            ) : null}
             <label className="field-stack print-field">
               Installed printer
               <select
                 className="input input-lg"
-                value={osPrinterName}
+                value={
+                  resolveOsPrinterName(osPrinterName, osPrinters) ??
+                  osPrinterName.trim()
+                }
+                disabled={!isTauri()}
                 onChange={(e) => {
-                  setOsPrinterNameState(e.target.value)
-                  setOsPrinterName(e.target.value)
+                  const name = e.target.value
+                  setOsPrinterNameState(name)
+                  setOsPrinterName(name)
+                  if (name) {
+                    detectFromName(name, { soft: false, announce: true })
+                  }
                 }}
               >
                 <option value="">— Select printer —</option>
+                {osPrinterName.trim() &&
+                  !osPrinters.includes(osPrinterName.trim()) &&
+                  !resolveOsPrinterName(osPrinterName, osPrinters) && (
+                    <option value={osPrinterName.trim()}>
+                      {osPrinterName.trim()} (not in list — Refresh)
+                    </option>
+                  )}
                 {osPrinters.map((n) => (
                   <option key={n} value={n}>
                     {n}
@@ -876,7 +1223,7 @@ export function BatchPrintPanel({
                 disabled={!isTauri()}
                 onClick={() => void refreshOsPrinters()}
               >
-                Refresh list
+                Refresh OS printers
               </button>
               <button
                 type="button"
@@ -886,6 +1233,13 @@ export function BatchPrintPanel({
                 {showDriverSetup ? 'Hide setup' : 'Install driver…'}
               </button>
             </div>
+            {isTauri() && osPrintersLoaded && osPrinters.length === 0 ? (
+              <p className="print-help">
+                No queues yet. Mac: System Settings → Printers &amp; Scanners →
+                add ZT510 (name may be ZT510, Zebra_ZT510, or ZDesigner_ZT510).
+                Then Refresh OS printers.
+              </p>
+            ) : null}
           </div>
         )}
 
@@ -949,18 +1303,379 @@ export function BatchPrintPanel({
         >
           {busy ? 'Printing…' : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
         </button>
+      </section>
 
-        {/* Escape hatch: the main button already uses the bridge in network mode. */}
-        {!isTauri() && host.trim() && (!ready.ok || easyMode !== 'network') && (
+      <section className="data-section">
+        <h2>Master server</h2>
+        <p className="section-lead">
+          Every station must link to John&apos;s master relay (
+          <code>server/data/ramko-state.json</code>). Auto-detect tries{' '}
+          {LOCAL_RELAY_URL}
+          {builtInMasterUrl() ? (
+            <>
+              {' '}
+              then the shared default (<code>{builtInMasterUrl()}</code>)
+            </>
+          ) : null}
+          . On a public share link, localhost is <em>your</em> machine — paste
+          the relay tunnel URL if auto-detect misses. Once linked, sequential
+          barcodes <strong>always</strong> come from the master; offline = print
+          blocked.
+        </p>
+        <label className="field-stack">
+          Master server URL
+          <input
+            className="input input-lg"
+            value={relayCfg.url}
+            placeholder={builtInMasterUrl() || LOCAL_RELAY_URL}
+            disabled={
+              isMasterLocked(relayCfg) && !can(effectiveSession(), 'manageUsers')
+            }
+            onChange={(e) => setRelayCfg({ ...relayCfg, url: e.target.value })}
+            onBlur={(e) => {
+              const next = updateRelay({ url: e.target.value })
+              if (next.url) void testRelay(next, false)
+            }}
+          />
+        </label>
+        {!relayCfg.url && builtInMasterUrl() ? (
+          <div className="print-inline-actions">
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                const next = updateRelay({ url: builtInMasterUrl() })
+                void testRelay(next, true)
+              }}
+            >
+              Use Ramko master
+            </button>
+          </div>
+        ) : null}
+        <label className="field-stack">
+          Token (only if the relay was started with one)
+          <input
+            className="input"
+            type="password"
+            value={relayCfg.token}
+            placeholder="optional"
+            disabled={
+              isMasterLocked(relayCfg) && !can(effectiveSession(), 'manageUsers')
+            }
+            onChange={(e) => setRelayCfg({ ...relayCfg, token: e.target.value })}
+            onBlur={(e) => updateRelay({ token: e.target.value })}
+          />
+        </label>
+        <div className="print-inline-actions">
           <button
             type="button"
-            className="btn print-go-btn"
-            disabled={busy}
-            onClick={() => void printViaBridge()}
-            title={`Send raw ZPL/TSPL straight to ${host}:${port} through the local print bridge`}
+            className="btn btn-outline"
+            disabled={!relayCfg.url || relayState.kind === 'checking'}
+            onClick={() => void testRelay(updateRelay({}), true)}
           >
-            {busy ? 'Printing…' : `Print to ${host}:${port} (local bridge)`}
+            {relayState.kind === 'checking' ? 'Testing…' : 'Test connection'}
           </button>
+          <span className="hint">This station: {relayCfg.station || stationName()}</span>
+        </div>
+        {relayState.kind === 'ok' || relayState.kind === 'down' ? (
+          <p
+            className={`print-ready ${relayState.kind === 'ok' ? 'is-ok' : 'is-blocked'}`}
+            role="status"
+          >
+            {relayState.detail}
+          </p>
+        ) : (
+          <p
+            className={`hint${relayCfg.url ? '' : ' print-ready is-blocked'}`}
+            role="status"
+          >
+            {relayState.detail || masterStatusLabel('unlinked', relayCfg)}
+          </p>
+        )}
+        {relayCfg.url && (
+          <>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={relayCfg.printViaRelay}
+                onChange={(e) => updateRelay({ printViaRelay: e.target.checked })}
+              />
+              Print through the relay (no desktop app needed)
+            </label>
+            {relayPrinters.length > 0 && (
+              <label className="field-stack">
+                Shared printer
+                <select
+                  className="input"
+                  value={relayCfg.printerId}
+                  onChange={(e) => {
+                    const id = e.target.value
+                    updateRelay({ printerId: id })
+                    const picked = relayPrinters.find((p) => p.id === id)
+                    if (picked) {
+                      detectFromName(picked.name, {
+                        soft: false,
+                        announce: true,
+                      })
+                      setHost(picked.host)
+                      setPort(picked.port)
+                    }
+                  }}
+                >
+                  <option value="">— Use the IP above —</option>
+                  {relayPrinters.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.host}:{p.port})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <p className="print-control-summary">
+              <span className="print-chip">
+                Shared serials forced ON — master counter only
+              </span>
+            </p>
+            {can(effectiveSession(), 'manageUsers') && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={Boolean(relayCfg.masterLocked)}
+                  onChange={(e) => {
+                    updateRelay({ masterLocked: e.target.checked })
+                    onStatus(
+                      e.target.checked
+                        ? 'Master URL locked — only admin can change it'
+                        : 'Master URL unlocked',
+                    )
+                  }}
+                />
+                Lock master URL (admin only — non-admins cannot point elsewhere)
+              </label>
+            )}
+            <p className="hint">
+              A print that needs a serial is <strong>blocked</strong> when the
+              master is unreachable. Local counters are never used while master
+              is linked — that is how duplicate barcodes are prevented.
+            </p>
+          </>
+        )}
+      </section>
+
+      <section className="data-section">
+        <h2>Serialization</h2>
+        <p className="section-lead">
+          Durable sequence — every printed barcode gets the next number. Never
+          repeats after reload.
+        </p>
+        <p className="print-control-summary">
+          <span className="print-chip">
+            {centralSerials
+              ? `Master counter — ${relayCfg.url}`
+              : 'Local counter only — link Master server for multi-station'}
+          </span>
+        </p>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={Boolean(serial)}
+            onChange={(e) => {
+              if (!e.target.checked) {
+                onDocChange({ serial: undefined })
+                return
+              }
+              // Do not reset the durable counter — continue from last issued.
+              const start = peekDocNextSerial({
+                ...doc,
+                serial: {
+                  field: 'serial',
+                  kind: 'numeric',
+                  start: 1,
+                  step: 1,
+                  pad: 6,
+                },
+              })
+              onDocChange({
+                serial: {
+                  field: 'serial',
+                  kind: 'numeric',
+                  start: start ?? 1,
+                  step: 1,
+                  pad: 6,
+                },
+              })
+            }}
+          />
+          Auto-increment barcode / serial field
+        </label>
+        {serial && (
+          <>
+            {centralSerials && nextSerial === null ? (
+              <div className="print-inline-actions">
+                <span className="hint" role="status">
+                  The central server issues the next number at print time.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-subtle btn-sm"
+                  onClick={() => void testRelay(relayCfg, false)}
+                >
+                  Check server
+                </button>
+              </div>
+            ) : (
+              <p className="print-ready is-ok" role="status">
+                Next number to print:{' '}
+                <strong>{nextSerialFormatted ?? String(serial.start)}</strong>
+                {jobCount > 1
+                  ? ` → ${formatSerialValue(
+                      serial,
+                      (nextSerial ?? serial.start) + (jobCount - 1) * serial.step,
+                    )} (${jobCount} labels)`
+                  : null}
+                {centralSerials
+                  ? ' — another station may take it first'
+                  : null}
+              </p>
+            )}
+            <label className="field-stack">
+              Currently at (last used)
+              <input
+                className="input input-lg"
+                type="number"
+                min={0}
+                value={
+                  currentlyAtDraft ??
+                  String(
+                    Math.max(0, (nextSerial ?? serial.start) - (serial.step || 1)),
+                  )
+                }
+                onChange={(e) => setCurrentlyAtDraft(e.target.value)}
+                onBlur={() => {
+                  if (currentlyAtDraft === null) return
+                  const at = Math.max(0, Number(currentlyAtDraft) || 0)
+                  const next = at + (serial.step || 1)
+                  setCurrentlyAtDraft(null)
+                  void setJobNextSerial(doc, next)
+                    .then((synced) => {
+                      if (centralSerials) setCentralNext(next)
+                      else onDocChange({ serial: synced ?? { ...serial, start: next } })
+                      onStatus(
+                        `Serial continues from ${formatSerialValue(serial, next)}${
+                          centralSerials ? ' for every station' : ''
+                        }`,
+                      )
+                    })
+                    .catch((err: unknown) => {
+                      onStatus(
+                        err instanceof Error
+                          ? `Counter not changed — ${err.message}`
+                          : 'Counter not changed',
+                      )
+                    })
+                }}
+              />
+            </label>
+            <p className="hint">
+              Enter the number you are at now, then leave the field. Next print
+              uses the following value and advances permanently (local store).
+            </p>
+            <div className="row2">
+              <label className="field-stack">
+                Field
+                <input
+                  className="input"
+                  value={serial.field}
+                  onChange={(e) =>
+                    onDocChange({
+                      serial: {
+                        ...serial,
+                        field: e.target.value.trim() || 'serial',
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label className="field-stack">
+                Prefix
+                <input
+                  className="input"
+                  value={serial.prefix ?? ''}
+                  placeholder="optional"
+                  onChange={(e) =>
+                    onDocChange({
+                      serial: {
+                        ...serial,
+                        prefix: e.target.value || undefined,
+                      },
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <div className="row2">
+              <label className="field-stack">
+                Pad
+                <input
+                  className="input"
+                  type="number"
+                  value={serial.pad}
+                  onChange={(e) =>
+                    onDocChange({
+                      serial: {
+                        ...serial,
+                        pad: Math.max(0, Number(e.target.value) || 0),
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label className="field-stack">
+                Step
+                <input
+                  className="input"
+                  type="number"
+                  value={serial.step}
+                  onChange={(e) =>
+                    onDocChange({
+                      serial: {
+                        ...serial,
+                        step: Math.max(1, Number(e.target.value) || 1),
+                      },
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <label className="field-stack">
+              Or set next number directly
+              <input
+                className="input"
+                type="number"
+                min={0}
+                value={nextSerial ?? serial.start}
+                // Central counters commit on blur via "Currently at" instead —
+                // one request per keystroke would fight other stations.
+                readOnly={centralSerials}
+                onChange={(e) => {
+                  const next = Math.max(0, Number(e.target.value) || 0)
+                  const synced = setDocNextSerial(doc, next)
+                  onDocChange({ serial: synced ?? { ...serial, start: next } })
+                }}
+              />
+              {centralSerials && (
+                <span className="hint">
+                  Shared counter — use “Currently at” above to change it for
+                  everyone.
+                </span>
+              )}
+            </label>
+            <p className="hint">
+              Put {'{{'}
+              {serial.field}
+              {'}}'} on text/barcode elements. Copies get consecutive numbers.
+            </p>
+          </>
         )}
       </section>
 
@@ -1248,63 +1963,6 @@ export function BatchPrintPanel({
       </section>
 
       <section>
-        <h2>Serialization</h2>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={Boolean(serial)}
-            onChange={(e) =>
-              onDocChange({
-                serial: e.target.checked
-                  ? {
-                      field: 'serial',
-                      kind: 'numeric',
-                      start: 1,
-                      step: 1,
-                      pad: 6,
-                    }
-                  : undefined,
-              })
-            }
-          />
-          Auto-increment {'{{serial}}'}
-        </label>
-        {serial && (
-          <div className="row2">
-            <label className="field-stack">
-              Start
-              <input
-                className="input"
-                type="number"
-                value={serial.start}
-                onChange={(e) =>
-                  onDocChange({
-                    serial: { ...serial, start: Number(e.target.value) || 0 },
-                  })
-                }
-              />
-            </label>
-            <label className="field-stack">
-              Pad
-              <input
-                className="input"
-                type="number"
-                value={serial.pad}
-                onChange={(e) =>
-                  onDocChange({
-                    serial: {
-                      ...serial,
-                      pad: Math.max(0, Number(e.target.value) || 0),
-                    },
-                  })
-                }
-              />
-            </label>
-          </div>
-        )}
-      </section>
-
-      <section>
         <h2>Printer model</h2>
         <p className="hint">
           Sets language + DPI. Use <strong>Print</strong> at the top to send jobs.
@@ -1315,19 +1973,8 @@ export function BatchPrintPanel({
             className="input"
             value={printerId}
             onChange={(e) => {
-              const id = e.target.value
-              setPrinterId(id)
-              setSelectedPrinterId(id)
-              const p = findPrinter(id)
-              if (!p) return
-              const lang = emitterLanguage(p.language)
-              setPrinterLangState(lang)
-              setPrinterLanguage(lang)
-              setPort(p.port)
-              onDocChange({ dpi: p.dpi })
-              onStatus(
-                `${p.brand} ${p.model} → ${lang.toUpperCase()} @ ${p.dpi} DPI — ${p.notes}`,
-              )
+              const p = findPrinter(e.target.value)
+              if (p) applyCatalogPrinter(p)
             }}
           >
             <optgroup label="Most popular">
@@ -1356,13 +2003,7 @@ export function BatchPrintPanel({
             <AddDriverPanel
               selectedId={printerId}
               onSelectPrinter={(p) => {
-                setPrinterId(p.id)
-                setSelectedPrinterId(p.id)
-                const lang = emitterLanguage(p.language)
-                setPrinterLangState(lang)
-                setPrinterLanguage(lang)
-                setPort(p.port)
-                onDocChange({ dpi: p.dpi })
+                applyCatalogPrinter(p)
                 setEasyPrintMode('driver')
               }}
               osPrinters={osPrinters}
@@ -1370,7 +2011,10 @@ export function BatchPrintPanel({
               onOsPrinterName={(name) => {
                 setOsPrinterNameState(name)
                 setOsPrinterName(name)
-                if (name) setEasyPrintMode('driver')
+                if (name) {
+                  setEasyPrintMode('driver')
+                  detectFromName(name, { soft: false, announce: true })
+                }
               }}
               onRefreshOsPrinters={() => void refreshOsPrinters()}
               onStatus={onStatus}

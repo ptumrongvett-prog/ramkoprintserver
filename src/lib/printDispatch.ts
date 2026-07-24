@@ -19,9 +19,11 @@ import {
   sendZplBrowserPrint,
 } from './print'
 import { isWebSerialSupported, printRawViaSerial } from './printSerial'
+import { isRelayPrintEnabled, loadRelayConfig, relayPrint } from './relay'
 
 export type PrintDispatchResult = {
   method:
+    | 'relay'
     | 'tcp'
     | 'bridge'
     | 'os-driver'
@@ -30,6 +32,54 @@ export type PrintDispatchResult = {
     | 'download'
   detail: string
   payload: string
+}
+
+export type NetworkSendResult = { method: 'relay' | 'tcp' | 'bridge'; detail: string }
+
+/**
+ * Raw :9100 print by whichever route this browser has: the LAN relay first
+ * (works without the desktop app), then the desktop app's own socket,
+ * then the local Node print-bridge.
+ */
+export async function sendViaNetwork(
+  host: string,
+  port: number,
+  payload: string,
+): Promise<NetworkSendResult> {
+  const errors: string[] = []
+  const relay = loadRelayConfig()
+
+  if (isRelayPrintEnabled(relay)) {
+    try {
+      const detail = await relayPrint({ payload, host, port }, relay)
+      return { method: 'relay', detail }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : 'Relay print failed')
+    }
+  }
+
+  if (isTauri()) {
+    try {
+      await sendRawTcp(host, port, payload)
+      return { method: 'tcp', detail: `${host}:${port}` }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : 'TCP failed')
+    }
+  } else {
+    try {
+      const detail = await sendRawViaBridge(host, port, payload)
+      return { method: 'bridge', detail }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : 'Print bridge failed')
+    }
+    if (!errors.length) {
+      errors.push(
+        'Network print needs the central server — run npm run relay and connect under Data & Print → Central server (or use the desktop app / print-bridge)',
+      )
+    }
+  }
+
+  throw new Error(errors.join(' · '))
 }
 
 export async function buildPrintPayload(
@@ -94,27 +144,27 @@ export async function dispatchPrint(
       return { method: 'os-driver', detail: osName, payload }
     } catch (e) {
       errors.push(e instanceof Error ? e.message : 'OS driver print failed')
+      // Explicit OS-driver mode: do not silently download / fall through.
+      if (connection === 'os-driver') {
+        throw new Error(errors.join(' · '))
+      }
     }
   } else if (tryOs && connection === 'os-driver' && !isTauri()) {
-    errors.push('OS / Zebra driver print needs desktop app (tauri:dev)')
+    throw new Error(
+      'OS / Zebra driver printing requires the Ramko Track desktop app (npm run tauri:dev, or the built .app). Browser sessions cannot use installed printers — use Network + central server, Browser Print, or PDF instead.',
+    )
   } else if (tryOs && connection === 'os-driver' && !osName) {
-    errors.push('Pick an installed OS printer (Zebra Setup Utilities)')
+    throw new Error(
+      'Pick an installed OS printer (Refresh list after adding ZT510 in System Settings / Zebra Setup Utilities)',
+    )
   }
 
-  if (tryNetwork && isTauri()) {
+  if (tryNetwork) {
     try {
-      await sendRawTcp(opts.host.trim(), opts.port, payload)
-      return { method: 'tcp', detail: `${opts.host}:${opts.port}`, payload }
+      const sent = await sendViaNetwork(opts.host.trim(), opts.port, payload)
+      return { method: sent.method, detail: sent.detail, payload }
     } catch (e) {
-      errors.push(e instanceof Error ? e.message : 'TCP failed')
-    }
-  } else if (tryNetwork) {
-    // No raw sockets in a browser — hand the bytes to the local Node bridge.
-    try {
-      const detail = await sendRawViaBridge(opts.host.trim(), opts.port, payload)
-      return { method: 'bridge', detail, payload }
-    } catch (e) {
-      errors.push(e instanceof Error ? e.message : 'Print bridge failed')
+      errors.push(e instanceof Error ? e.message : 'Network print failed')
     }
   }
 
@@ -136,7 +186,7 @@ export async function dispatchPrint(
     }
   }
 
-  if (opts.strict) {
+  if (opts.strict || connection === 'os-driver') {
     throw new Error(errors.join(' · ') || 'No print path available')
   }
 
@@ -145,6 +195,10 @@ export async function dispatchPrint(
 
 export async function probePrintPaths(): Promise<string[]> {
   const paths: string[] = []
+  const relay = loadRelayConfig()
+  if (isRelayPrintEnabled(relay)) {
+    paths.push(`Central relay → printer :9100 (${relay.url})`)
+  }
   if (isTauri()) {
     paths.push('Network TCP (:9100) via desktop app')
     paths.push('OS / Zebra installed drivers (named printer)')

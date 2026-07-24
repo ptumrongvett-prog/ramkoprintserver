@@ -1,0 +1,25 @@
+{
+  "port": 17777,
+  "host": "0.0.0.0",
+  "stateFile": "./data/ramko-state.json",
+  "allowOrigin": "*",
+  "token": "",
+  "printTimeoutMs": 8000,
+  "printers": [
+    {
+      "id": "zt510",
+      "name": "Line 1 — Zebra ZT510",
+      "host": "192.168.1.50",
+      "port": 9100,
+      "language": "zpl",
+      "default": true
+    },
+    {
+      "id": "shipping",
+      "name": "Shipping — Zebra ZD421",
+      "host": "192.168.1.51",
+      "port": 9100,
+      "language": "zpl"
+    }
+  ]
+}

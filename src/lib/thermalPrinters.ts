@@ -23,8 +23,41 @@ export type ThermalPrinterProfile = {
   custom?: boolean
 }
 
+/** Shipped default — ZT510 industrial (ZPL, :9100). */
+export const DEFAULT_PRINTER_ID = 'zebra-zt510'
+
+/** Previous shipped default — soft auto-detect may migrate away from this. */
+const LEGACY_DEFAULT_PRINTER_ID = 'zebra-zd421'
+
 export const THERMAL_PRINTERS: ThermalPrinterProfile[] = [
-  // Zebra — most common mid-market
+  // Zebra — ZT510 first-class (common industrial unit for this shop)
+  {
+    id: 'zebra-zt510',
+    brand: 'Zebra',
+    model: 'ZT510',
+    language: 'zpl',
+    dpi: 203,
+    port: 9100,
+    connection: ['network', 'usb-serial'],
+    notes:
+      'Industrial; ZPL II; 203 DPI standard (300 optional); raw :9100; typical 4″ stock',
+    popular: true,
+    driverUrl:
+      'https://www.zebra.com/us/en/support-downloads/printers/industrial/zt510.html',
+  },
+  {
+    id: 'zebra-zt510-300',
+    brand: 'Zebra',
+    model: 'ZT510 (300 DPI)',
+    language: 'zpl',
+    dpi: 300,
+    port: 9100,
+    connection: ['network', 'usb-serial'],
+    notes: 'ZT510 with optional 300 DPI printhead; ZPL II; raw :9100',
+    popular: true,
+    driverUrl:
+      'https://www.zebra.com/us/en/support-downloads/printers/industrial/zt510.html',
+  },
   {
     id: 'zebra-zd421',
     brand: 'Zebra',
@@ -328,11 +361,105 @@ export function findPrinter(id: string): ThermalPrinterProfile | undefined {
 }
 
 export function getSelectedPrinterId(): string {
-  return localStorage.getItem(SELECTED_KEY) || 'zebra-zd421'
+  return localStorage.getItem(SELECTED_KEY) || DEFAULT_PRINTER_ID
 }
 
 export function setSelectedPrinterId(id: string) {
   localStorage.setItem(SELECTED_KEY, id)
+}
+
+function normalizePrinterToken(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, '')
+}
+
+/**
+ * Soft auto-select: only replace when the user never chose a model, still has
+ * the legacy ZD421 default, or already matches the detected id.
+ */
+export function canSoftAutoSelectPrinter(detectedId: string): boolean {
+  try {
+    const stored = localStorage.getItem(SELECTED_KEY)
+    if (stored == null) return true
+    if (stored === detectedId) return true
+    if (stored === LEGACY_DEFAULT_PRINTER_ID) return true
+    return false
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Map an OS queue / relay printer name → catalog profile.
+ * Prefers longer model tokens; ZT510 + “300” → 300 DPI variant.
+ */
+export function matchCatalogPrinterFromName(
+  name: string,
+): ThermalPrinterProfile | undefined {
+  const raw = name.trim()
+  if (!raw) return undefined
+  const compact = normalizePrinterToken(raw)
+
+  // Explicit ZT510 (also catches “ZDesigner ZT510”, “Zebra ZT510”, etc.)
+  if (/zt\s*510/i.test(raw) || compact.includes('zt510')) {
+    if (/300\s*dpi|zt510[^a-z0-9]*300|300[^a-z0-9]*dpi/i.test(raw)) {
+      return findPrinter('zebra-zt510-300') ?? findPrinter('zebra-zt510')
+    }
+    return findPrinter('zebra-zt510')
+  }
+
+  const builtins = THERMAL_PRINTERS.slice().sort(
+    (a, b) =>
+      normalizePrinterToken(b.model).length - normalizePrinterToken(a.model).length,
+  )
+  for (const p of builtins) {
+    const key = normalizePrinterToken(p.model.replace(/\(.*?\)/g, ''))
+    if (key.length < 4) continue
+    if (compact.includes(key)) return p
+  }
+  return undefined
+}
+
+/** Prefer a ZT510 OS queue, then any Zebra / ZDesigner name. */
+export function preferOsPrinterName(names: string[]): string | undefined {
+  if (!names.length) return undefined
+  // Match “ZT510”, “ZDesigner_ZT510”, “Zebra ZT510”, etc.
+  const zt510 = names.find((n) => {
+    const compact = normalizePrinterToken(n)
+    return /zt\s*510/i.test(n) || compact.includes('zt510')
+  })
+  if (zt510) return zt510
+  const zebra = names.find((n) => /zebra/i.test(n))
+  if (zebra) return zebra
+  return names.find((n) => /zdesigner|zd\d|zt\d|gk\d|gc\d/i.test(n))
+}
+
+/** Resolve a saved/typed name onto an OS queue (exact → case → punctuation). */
+export function resolveOsPrinterName(
+  requested: string,
+  available: string[],
+): string | undefined {
+  const want = requested.trim()
+  if (!want || !available.length) return undefined
+  if (available.includes(want)) return want
+  const ci = available.find((n) => n.toLowerCase() === want.toLowerCase())
+  if (ci) return ci
+  const wantTok = normalizePrinterToken(want)
+  if (!wantTok) return undefined
+  const exactTok = available.find((n) => normalizePrinterToken(n) === wantTok)
+  if (exactTok) return exactTok
+  return available.find((n) => normalizePrinterToken(n).includes(wantTok))
+}
+
+/** Prefer a relay printer whose name/id looks like ZT510. */
+export function preferRelayPrinter<T extends { id: string; name: string; default?: boolean }>(
+  printers: T[],
+): T | undefined {
+  if (!printers.length) return undefined
+  const zt510 = printers.find(
+    (p) => /zt\s*510/i.test(p.name) || /zt510/i.test(p.id),
+  )
+  if (zt510) return zt510
+  return printers.find((p) => p.default) ?? printers[0]
 }
 
 export function addCustomPrinter(input: {

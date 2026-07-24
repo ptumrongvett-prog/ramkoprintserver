@@ -22,7 +22,26 @@ All notable changes to **Ramko Track** are summarized here. For full handoff con
 ### Changed
 - Default network printer IP placeholder → `10.6.0.22`.
 - Docs: README, THERMAL-PRINT, BARTENDER-IMPORT, BARTENDER-GAP updated for bridge + inflate + drag UX.
+## 2026-07-24 — BarTender pack → durable Ramko templates
 
+### Added
+- Zip import picker: **Save all as Ramko templates** (idempotent ids from archive path)
+- Govern → Saved labels: **Import BarTender zip → Ramko templates**
+- Template gallery **My Ramko templates / Imported packs** (browser `localStorage`; mirrored to relay `/templates` when connected)
+- `.btw` import attaches embedded preview PNG when present
+- Docs: web setup (`npm run dev` + optional `npm run relay`) for browser template use without Tauri
+
+## 2026-07-24 — Central relay: browser network print + shared serial numbers
+
+### Added
+- **Relay server** (`server/`, zero dependencies, `npm run relay`) — forwards ZPL/TSPL to a printer's raw port 9100 so any LAN browser prints without the desktop app, and serves one central `data/ramko-state.json` for shared state. Endpoints: `/health`, `/printers`, `/print`, `/serial/allocate`, `/serial/set`, `/serial`, `/templates`, `/audit`, `/state`.
+- **Race-safe serial allocation** — single-writer mutex + temp-file/fsync/rename atomic writes + a state lock file, with the persist awaited before the reply. `npm run test:relay` fires 50 parallel allocations and asserts the union is unique and contiguous.
+- **Data & Print → Central server** — relay URL, optional token, test connection with live status, shared-printer picker, and separate toggles for relay printing and shared serials.
+- **Shared labels + audit** — check-ins mirror to the relay, **Govern → Saved labels → Pull shared labels** brings other stations' labels in, and audit entries are mirrored best-effort.
+
+### Changed
+- Network print now tries the relay before the desktop app's own socket (`sendViaNetwork` in `src/lib/printDispatch.ts`), so browser-only stations are no longer blocked with "needs desktop app".
+- Serial allocation for print jobs goes through `allocateJobSerials`, which uses the central counter when shared serials are on. If the relay is unreachable in that mode it **blocks the print** rather than falling back to a local counter, because a duplicate barcode is worse than a stopped job. Printing itself still degrades gracefully to TCP / USB / Browser Print / download.
 ## 2026-07-23 — Designer UI, automation extras, canvas fixes
 
 ### Added
