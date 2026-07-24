@@ -5,6 +5,7 @@ import {
   Rect,
   Text,
   Line,
+  Group,
   Image as KonvaImage,
   Transformer,
 } from 'react-konva'
@@ -12,9 +13,12 @@ import type Konva from 'konva'
 import type { DataRow, ImageElement, LabelDocument, LabelElement } from '../types/label'
 import { snapPatch } from '../lib/align'
 import { resolveDateTime } from '../lib/datetime'
+import { isElementVisible } from '../lib/intelligent'
+import { autoFitFontSize } from '../lib/textAutoFit'
 import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
 import { resolveTemplate } from '../lib/resolve'
 import { tokenColor } from '../lib/theme'
+import { isSquareBarcodeSymbology } from '../lib/barcode'
 import { BarcodeImage } from './BarcodeImage'
 
 const STAGE_PAD = 20
@@ -39,6 +43,63 @@ function renderOrder(elements: LabelElement[], doc: LabelDocument): LabelElement
     else front.push(el)
   }
   return [...back, ...front]
+}
+
+function pointHitsElement(
+  el: LabelElement,
+  doc: LabelDocument,
+  xMm: number,
+  yMm: number,
+): boolean {
+  if (el.type === 'line') {
+    const pad = Math.max(1.5, (el.strokeWidth ?? 0.4) * 2)
+    const x0 = el.x
+    const x1 = el.x + el.w
+    const y0 = el.y - pad
+    const y1 = el.y + pad
+    return (
+      xMm >= Math.min(x0, x1) &&
+      xMm <= Math.max(x0, x1) &&
+      yMm >= y0 &&
+      yMm <= y1
+    )
+  }
+  // Full-bleed outline: only the stroke ring (so empty label keeps Add menu).
+  if (isFullBleedBorder(el, doc) && el.type === 'rect') {
+    const sw = Math.max(2, (el.strokeWidth ?? 0.3) * 4)
+    const inOuter =
+      xMm >= el.x &&
+      xMm <= el.x + el.w &&
+      yMm >= el.y &&
+      yMm <= el.y + el.h
+    const inInner =
+      xMm >= el.x + sw &&
+      xMm <= el.x + el.w - sw &&
+      yMm >= el.y + sw &&
+      yMm <= el.y + el.h - sw
+    return inOuter && !inInner
+  }
+  return (
+    xMm >= el.x &&
+    xMm <= el.x + el.w &&
+    yMm >= el.y &&
+    yMm <= el.y + el.h
+  )
+}
+
+/** Topmost element under cursor (front first). Includes full-bleed box edges. */
+function hitTestElement(
+  elements: LabelElement[],
+  doc: LabelDocument,
+  xMm: number,
+  yMm: number,
+): string | null {
+  const ordered = renderOrder(elements, doc)
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const el = ordered[i]!
+    if (pointHitsElement(el, doc, xMm, yMm)) return el.id
+  }
+  return null
 }
 
 /** Elements whose primary content is a `value` string (editable inline). */
@@ -145,18 +206,24 @@ function InlineEditor({
 type Props = {
   doc: LabelDocument
   previewData: DataRow
-  selectedId: string | null
+  selectedIds: string[]
   snapMm?: number
   showGrid?: boolean
   showRulers?: boolean
-  /** 0.5–4.0 (50%–400%) */
-  zoom?: number
+  /** 0.5–4.0 (50%–400%). Omit or `null` = fit label to the canvas area. */
+  zoom?: number | null
+  /** Current zoom after fit (for toolbar when zoom is auto). */
+  onEffectiveZoom?: (z: number) => void
   /** When false, objects are not draggable. Always true in the designer. */
   editable?: boolean
-  onSelect: (id: string | null) => void
+  onSelect: (id: string | null, opts?: { additive?: boolean }) => void
   /** Click (not drag) on text/barcode — focus Inspector value field. */
   onEditFocus?: (id: string) => void
   onUpdateElement: (id: string, patch: Partial<LabelElement>) => void
+  /** Batch update (multi-drag). */
+  onUpdateElements?: (
+    patches: { id: string; patch: Partial<LabelElement> }[],
+  ) => void
   /** Double-click to open type-specific editor (barcode picker, etc.). */
   onActivate?: (id: string) => void
   /** Right-click on empty canvas or an element (cabinet-style place-here). */
@@ -194,19 +261,23 @@ function textFontStyle(bold?: boolean, italic?: boolean): string {
 function ImageNode({
   element,
   selected,
+  opacity = 1,
   snapMm,
   draggable = true,
   onSelect,
   onChange,
   onContextMenu,
+  onDragStartExtra,
 }: {
   element: ImageElement
   selected: boolean
+  opacity?: number
   snapMm: number
   draggable?: boolean
-  onSelect: () => void
+  onSelect: (additive?: boolean) => void
   onChange: (patch: Partial<ImageElement>) => void
   onContextMenu?: (e: Konva.KonvaEventObject<PointerEvent>) => void
+  onDragStartExtra?: () => void
 }) {
   const image = useHtmlImage(element.src)
   return (
@@ -218,6 +289,7 @@ function ImageNode({
       width={mmToPx(element.w)}
       height={mmToPx(element.h)}
       rotation={element.rotation || 0}
+      opacity={opacity}
       draggable={draggable}
       stroke={
         selected
@@ -230,10 +302,12 @@ function ImageNode({
       dash={element.src ? undefined : [6, 4]}
       onMouseDown={(e) => {
         e.cancelBubble = true
-        onSelect()
+        onSelect(e.evt.shiftKey)
       }}
-      onTap={onSelect}
-      onDragStart={onSelect}
+      onTap={() => onSelect(false)}
+      onDragStart={() => {
+        onDragStartExtra?.()
+      }}
       onContextMenu={onContextMenu}
       onDragEnd={(e) =>
         onChange(
@@ -373,27 +447,65 @@ function MmRulers({
 export function LabelCanvas({
   doc,
   previewData,
-  selectedId,
+  selectedIds,
   snapMm = 0,
   showGrid = false,
   showRulers = true,
-  zoom = 1,
+  zoom = null,
+  onEffectiveZoom,
   editable = true,
   onSelect,
   onEditFocus,
   onUpdateElement,
+  onUpdateElements,
   onActivate,
   onCanvasMenu,
 }: Props) {
   const trRef = useRef<Konva.Transformer>(null)
   const stageRef = useRef<Konva.Stage>(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const multiDragStart = useRef<Map<string, { x: number; y: number }> | null>(
+    null,
+  )
   const [dragging, setDragging] = useState(false)
+  const [fitZoom, setFitZoom] = useState(1)
+  const selectedId = selectedIds[selectedIds.length - 1] ?? null
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const width = mmToPx(doc.size.w)
   const height = mmToPx(doc.size.h)
-  const z = Math.min(4, Math.max(0.5, zoom))
+  const baseStageW = width + STAGE_PAD * 2
+  const baseStageH = height + STAGE_PAD * 2
 
-  const stageW = (width + STAGE_PAD * 2) * z
-  const stageH = (height + STAGE_PAD * 2) * z
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+
+    const recompute = () => {
+      const ruler = showRulers ? 28 : 0
+      const metaReserve = 36
+      const pad = 12
+      const availW = Math.max(120, el.clientWidth - ruler - pad)
+      const availH = Math.max(120, el.clientHeight - ruler - metaReserve - pad)
+      const byW = availW / baseStageW
+      const byH = availH / baseStageH
+      const next = Math.min(byW, byH, 4) * 0.96
+      setFitZoom(Math.max(0.5, next))
+    }
+
+    recompute()
+    const ro = new ResizeObserver(recompute)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [baseStageW, baseStageH, showRulers])
+
+  const z = Math.min(4, Math.max(0.5, zoom ?? fitZoom))
+
+  useEffect(() => {
+    onEffectiveZoom?.(z)
+  }, [z, onEffectiveZoom])
+
+  const stageW = baseStageW * z
+  const stageH = baseStageH * z
 
   const orderedElements = useMemo(
     () => renderOrder(doc.elements, doc),
@@ -404,19 +516,13 @@ export function LabelCanvas({
 
   const keepTransformRatio = useMemo(() => {
     if (!selectedEl || selectedEl.type !== 'barcode') return false
-    const s = selectedEl.symbology
-    return (
-      s === 'qrcode' ||
-      s === 'gs1qrcode' ||
-      s === 'datamatrix' ||
-      s === 'gs1datamatrix' ||
-      s === 'hibcdatamatrix'
-    )
+    return isSquareBarcodeSymbology(selectedEl.symbology)
   }, [selectedEl])
 
   const inlineTarget =
     editable &&
     !dragging &&
+    selectedIds.length === 1 &&
     selectedEl &&
     (selectedEl.type === 'text' || selectedEl.type === 'barcode')
       ? (selectedEl as ValueElement)
@@ -426,17 +532,17 @@ export function LabelCanvas({
     const stage = stageRef.current
     const tr = trRef.current
     if (!stage || !tr) return
-    if (!selectedId || !editable) {
+    if (!selectedIds.length || !editable) {
       tr.nodes([])
       tr.getLayer()?.batchDraw()
       return
     }
-    const node = stage.findOne(`#${selectedId}`)
-    if (node) {
-      tr.nodes([node])
-      tr.getLayer()?.batchDraw()
-    }
-  }, [selectedId, doc.elements, z, editable])
+    const nodes = selectedIds
+      .map((id) => stage.findOne(`#${id}`))
+      .filter((n): n is Konva.Node => Boolean(n))
+    tr.nodes(nodes)
+    tr.getLayer()?.batchDraw()
+  }, [selectedIds, doc.elements, z, editable])
 
   function pointerToMm(clientX: number, clientY: number): { xMm: number; yMm: number } {
     const stage = stageRef.current
@@ -456,28 +562,65 @@ export function LabelCanvas({
   ) {
     if (!onCanvasMenu) return
     e.evt.preventDefault()
+    e.cancelBubble = true
     const { xMm, yMm } = pointerToMm(e.evt.clientX, e.evt.clientY)
-    if (elementId) onSelect(elementId)
+    const hitId =
+      elementId ?? hitTestElement(doc.elements, doc, xMm, yMm)
+    if (hitId && !selectedSet.has(hitId)) onSelect(hitId)
     onCanvasMenu({
       clientX: e.evt.clientX,
       clientY: e.evt.clientY,
       xMm,
       yMm,
-      elementId,
+      elementId: hitId,
     })
   }
 
+  function beginMultiDrag(id: string) {
+    if (!selectedSet.has(id) || selectedIds.length < 2) {
+      multiDragStart.current = null
+      return
+    }
+    const map = new Map<string, { x: number; y: number }>()
+    for (const sid of selectedIds) {
+      const el = doc.elements.find((e) => e.id === sid)
+      if (el) map.set(sid, { x: el.x, y: el.y })
+    }
+    multiDragStart.current = map
+  }
+
   function applyPos(id: string, e: Konva.KonvaEventObject<DragEvent>) {
+    const start = multiDragStart.current
+    const newX = e.target.x() / SCREEN_PX_PER_MM
+    const newY = e.target.y() / SCREEN_PX_PER_MM
+    if (start && start.has(id) && onUpdateElements) {
+      const origin = start.get(id)!
+      const dx = newX - origin.x
+      const dy = newY - origin.y
+      const patches = [...start.entries()].map(([sid, pos]) => ({
+        id: sid,
+        patch: snapPatch({ x: pos.x + dx, y: pos.y + dy }, snapMm),
+      }))
+      multiDragStart.current = null
+      onUpdateElements(patches)
+      return
+    }
+    multiDragStart.current = null
     onUpdateElement(
       id,
-      snapPatch(
-        {
-          x: e.target.x() / SCREEN_PX_PER_MM,
-          y: e.target.y() / SCREEN_PX_PER_MM,
-        },
-        snapMm,
-      ),
+      snapPatch({ x: newX, y: newY }, snapMm),
     )
+  }
+
+  function selectShape(
+    id: string,
+    e?: Konva.KonvaEventObject<MouseEvent | Event>,
+  ) {
+    if (e) e.cancelBubble = true
+    const additive = Boolean(
+      e && 'evt' in e && (e.evt as MouseEvent).shiftKey,
+    )
+    onSelect(id, { additive })
   }
 
   function applyTransform(id: string, e: Konva.KonvaEventObject<Event>) {
@@ -505,16 +648,8 @@ export function LabelCanvas({
   // Always allow free move while designing — no select/edit mode gate.
   const drag = editable !== false
 
-  function selectShape(
-    id: string,
-    e?: Konva.KonvaEventObject<MouseEvent | Event>,
-  ) {
-    if (e) e.cancelBubble = true
-    onSelect(id)
-  }
-
   return (
-    <div className="canvas-wrap">
+    <div className="canvas-wrap" ref={wrapRef}>
       <div className={`canvas-stage-frame ${showRulers ? 'with-rulers' : ''}`}>
         {showRulers && (
           <MmRulers widthMm={doc.size.w} heightMm={doc.size.h} zoom={z} />
@@ -532,7 +667,13 @@ export function LabelCanvas({
             }}
             onDragStart={() => setDragging(true)}
             onDragEnd={() => setDragging(false)}
-            onContextMenu={(e) => handleContextMenu(e, null)}
+            onContextMenu={(e) => {
+              // Empty label / full-bleed outline (listening=false) lands here —
+              // hit-test so boxes still get Delete in the menu.
+              if (e.target === e.target.getStage()) {
+                handleContextMenu(e, null)
+              }
+            }}
           >
             <Layer x={STAGE_PAD} y={STAGE_PAD}>
               <Rect
@@ -552,11 +693,23 @@ export function LabelCanvas({
               )}
 
               {orderedElements.map((el) => {
+                const opacity = isElementVisible(el, previewData) ? 1 : 0.35
                 if (el.type === 'text' || el.type === 'datetime') {
                   const display =
                     el.type === 'datetime'
                       ? resolveDateTime(el, previewData)
                       : resolveTemplate(el.value, previewData)
+                  const fitSize =
+                    el.autoFit
+                      ? autoFitFontSize({
+                          text: display,
+                          maxW: el.w,
+                          maxH: el.h,
+                          preferred: el.fontSize,
+                          minSize: el.minFontSize ?? 1.2,
+                          bold: el.bold,
+                        })
+                      : el.fontSize
                   return (
                     <Text
                       key={el.id}
@@ -566,12 +719,13 @@ export function LabelCanvas({
                       width={mmToPx(el.w)}
                       height={mmToPx(el.h)}
                       text={display}
-                      fontSize={mmToPx(el.fontSize)}
+                      fontSize={mmToPx(fitSize)}
                       fontFamily={el.fontFamily}
                       fontStyle={textFontStyle(el.bold, el.italic)}
                       textDecoration={el.underline ? 'underline' : ''}
                       fill={el.color || '#0B1F1A'}
                       align={el.align || 'left'}
+                      opacity={opacity}
                       draggable={drag}
                       onMouseDown={(e) => selectShape(el.id, e)}
                       onClick={() => {
@@ -581,7 +735,10 @@ export function LabelCanvas({
                         selectShape(el.id)
                         if (el.type === 'text') onEditFocus?.(el.id)
                       }}
-                      onDragStart={() => onSelect(el.id)}
+                      onDragStart={() => {
+                        if (!selectedSet.has(el.id)) onSelect(el.id)
+                        beginMultiDrag(el.id)
+                      }}
                       onDblClick={() => onActivate?.(el.id)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
@@ -592,7 +749,8 @@ export function LabelCanvas({
 
                 if (el.type === 'rect') {
                   const outline = isFullBleedBorder(el, doc)
-                  const canHit = !outline || selectedId === el.id
+                  const canHit = !outline || selectedSet.has(el.id)
+                  const isSel = selectedSet.has(el.id)
                   return (
                     <Rect
                       key={el.id}
@@ -606,8 +764,15 @@ export function LabelCanvas({
                           ? undefined
                           : el.fill
                       }
-                      stroke={el.stroke || '#0B1F1A'}
-                      strokeWidth={mmToPx(el.strokeWidth ?? 0.3)}
+                      stroke={
+                        isSel
+                          ? tokenColor('--color-accent', '#D0D0D0')
+                          : el.stroke || '#0B1F1A'
+                      }
+                      strokeWidth={mmToPx(
+                        isSel ? Math.max(el.strokeWidth ?? 0.3, 0.5) : (el.strokeWidth ?? 0.3),
+                      )}
+                      opacity={opacity}
                       listening={canHit}
                       perfectDrawEnabled={false}
                       draggable={drag && canHit}
@@ -618,7 +783,10 @@ export function LabelCanvas({
                       onTap={() => {
                         if (canHit) selectShape(el.id)
                       }}
-                      onDragStart={() => onSelect(el.id)}
+                      onDragStart={() => {
+                        if (!selectedSet.has(el.id)) onSelect(el.id)
+                        beginMultiDrag(el.id)
+                      }}
                       onDblClick={() => onActivate?.(el.id)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
@@ -635,12 +803,20 @@ export function LabelCanvas({
                       points={[0, 0, mmToPx(el.w), 0]}
                       x={mmToPx(el.x)}
                       y={mmToPx(el.y)}
-                      stroke={el.stroke || '#0B1F1A'}
+                      stroke={
+                        selectedSet.has(el.id)
+                          ? tokenColor('--color-accent', '#D0D0D0')
+                          : el.stroke || '#0B1F1A'
+                      }
                       strokeWidth={mmToPx(el.strokeWidth ?? 0.4)}
+                      opacity={opacity}
                       draggable={drag}
                       onMouseDown={(e) => selectShape(el.id, e)}
                       onTap={() => selectShape(el.id)}
-                      onDragStart={() => onSelect(el.id)}
+                      onDragStart={() => {
+                        if (!selectedSet.has(el.id)) onSelect(el.id)
+                        beginMultiDrag(el.id)
+                      }}
                       onDblClick={() => onActivate?.(el.id)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
@@ -655,9 +831,12 @@ export function LabelCanvas({
                       key={el.id}
                       element={el}
                       data={previewData}
-                      selected={selectedId === el.id}
+                      selected={selectedSet.has(el.id)}
+                      opacity={opacity}
                       draggable={drag}
-                      onSelect={() => onSelect(el.id)}
+                      onSelect={(additive) =>
+                        onSelect(el.id, { additive })
+                      }
                       onEditFocus={() => onEditFocus?.(el.id)}
                       onActivate={() => onActivate?.(el.id)}
                       onContextMenu={(e) =>
@@ -669,6 +848,10 @@ export function LabelCanvas({
                       onChange={(patch) =>
                         onUpdateElement(el.id, snapPatch(patch, snapMm))
                       }
+                      onDragStartExtra={() => {
+                        if (!selectedSet.has(el.id)) onSelect(el.id)
+                        beginMultiDrag(el.id)
+                      }}
                     />
                   )
                 }
@@ -678,13 +861,166 @@ export function LabelCanvas({
                     <ImageNode
                       key={el.id}
                       element={el}
-                      selected={selectedId === el.id}
+                      selected={selectedSet.has(el.id)}
+                      opacity={opacity}
                       snapMm={snapMm}
                       draggable={drag}
-                      onSelect={() => onSelect(el.id)}
+                      onSelect={(additive) =>
+                        onSelect(el.id, { additive })
+                      }
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onChange={(patch) => onUpdateElement(el.id, patch)}
+                      onDragStartExtra={() => {
+                        if (!selectedSet.has(el.id)) onSelect(el.id)
+                        beginMultiDrag(el.id)
+                      }}
                     />
+                  )
+                }
+
+                if (el.type === 'table') {
+                  const cols = el.columns
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                  const fields = el.columnFields
+                    .split(',')
+                    .map((s) => s.trim())
+                  const nCols = Math.max(1, cols.length)
+                  const headerOn = el.showHeader !== false
+                  const dataRows = Math.max(1, el.rows)
+                  const totalRows = dataRows + (headerOn ? 1 : 0)
+                  const colW = el.w / nCols
+                  const rowH = el.h / totalRows
+                  const cells: ReactNode[] = []
+                  for (let r = 0; r < totalRows; r++) {
+                    for (let c = 0; c < nCols; c++) {
+                      const cell =
+                        headerOn && r === 0
+                          ? cols[c] ?? ''
+                          : resolveTemplate(fields[c] ?? '', previewData)
+                      cells.push(
+                        <Text
+                          key={`${el.id}-${r}-${c}`}
+                          x={mmToPx(c * colW + 0.4)}
+                          y={mmToPx(r * rowH + 0.3)}
+                          width={mmToPx(colW - 0.6)}
+                          height={mmToPx(rowH - 0.4)}
+                          text={cell}
+                          fontSize={mmToPx(
+                            headerOn && r === 0
+                              ? (el.headerFontSize ?? el.fontSize)
+                              : el.fontSize,
+                          )}
+                          fontStyle={
+                            headerOn && r === 0 ? 'bold' : 'normal'
+                          }
+                          fill="#0B1F1A"
+                          listening={false}
+                        />,
+                      )
+                    }
+                  }
+                  for (let c = 1; c < nCols; c++) {
+                    cells.push(
+                      <Line
+                        key={`${el.id}-v${c}`}
+                        points={[
+                          mmToPx(c * colW),
+                          0,
+                          mmToPx(c * colW),
+                          mmToPx(el.h),
+                        ]}
+                        stroke={el.stroke || '#0B1F1A'}
+                        strokeWidth={mmToPx(el.strokeWidth ?? 0.25)}
+                        listening={false}
+                      />,
+                    )
+                  }
+                  for (let r = 1; r < totalRows; r++) {
+                    cells.push(
+                      <Line
+                        key={`${el.id}-h${r}`}
+                        points={[
+                          0,
+                          mmToPx(r * rowH),
+                          mmToPx(el.w),
+                          mmToPx(r * rowH),
+                        ]}
+                        stroke={el.stroke || '#0B1F1A'}
+                        strokeWidth={mmToPx(el.strokeWidth ?? 0.25)}
+                        listening={false}
+                      />,
+                    )
+                  }
+                  return (
+                    <Group
+                      key={el.id}
+                      id={el.id}
+                      x={mmToPx(el.x)}
+                      y={mmToPx(el.y)}
+                      opacity={opacity}
+                      draggable={drag}
+                      onMouseDown={(e) => selectShape(el.id, e)}
+                      onTap={() => selectShape(el.id)}
+                      onDragStart={() => {
+                        if (!selectedSet.has(el.id)) onSelect(el.id)
+                        beginMultiDrag(el.id)
+                      }}
+                      onContextMenu={(e) => handleContextMenu(e, el.id)}
+                      onDragEnd={(e) => applyPos(el.id, e)}
+                      onTransformEnd={(e) => applyTransform(el.id, e)}
+                    >
+                      <Rect
+                        width={mmToPx(el.w)}
+                        height={mmToPx(el.h)}
+                        fill="#fff"
+                        stroke={el.stroke || '#0B1F1A'}
+                        strokeWidth={mmToPx(el.strokeWidth ?? 0.25)}
+                      />
+                      {cells}
+                    </Group>
+                  )
+                }
+
+                if (el.type === 'rfid') {
+                  return (
+                    <Group
+                      key={el.id}
+                      id={el.id}
+                      x={mmToPx(el.x)}
+                      y={mmToPx(el.y)}
+                      opacity={opacity}
+                      draggable={drag}
+                      onMouseDown={(e) => selectShape(el.id, e)}
+                      onTap={() => selectShape(el.id)}
+                      onDragStart={() => {
+                        if (!selectedSet.has(el.id)) onSelect(el.id)
+                        beginMultiDrag(el.id)
+                      }}
+                      onContextMenu={(e) => handleContextMenu(e, el.id)}
+                      onDragEnd={(e) => applyPos(el.id, e)}
+                      onTransformEnd={(e) => applyTransform(el.id, e)}
+                    >
+                      <Rect
+                        width={mmToPx(el.w)}
+                        height={mmToPx(el.h)}
+                        fill="#f5f5f5"
+                        stroke="#0B1F1A"
+                        strokeWidth={mmToPx(0.35)}
+                        dash={[4, 3]}
+                      />
+                      <Text
+                        text={`RFID ${resolveTemplate(el.value, previewData).slice(0, 18)}`}
+                        width={mmToPx(el.w)}
+                        height={mmToPx(el.h)}
+                        align="center"
+                        verticalAlign="middle"
+                        fontSize={mmToPx(2.4)}
+                        fill="#0B1F1A"
+                        listening={false}
+                      />
+                    </Group>
                   )
                 }
 

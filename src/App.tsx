@@ -7,6 +7,12 @@ import type {
   LabelElement,
 } from './types/label'
 import { createDefaultDocument, createElementAt, duplicateElement } from './lib/defaults'
+import {
+  loadWorkingDocument,
+  loadWorkingMeta,
+  saveWorkingDocument,
+  saveWorkingMeta,
+} from './lib/autoSave'
 import { buildRowData } from './lib/serial'
 import { downloadBlob, exportPdf, exportPng } from './lib/exportLabel'
 import { getTheme, setTheme, type RamkoTheme } from './lib/theme'
@@ -20,6 +26,7 @@ import {
   type DocHistory,
 } from './lib/history'
 import type { BarcodeOption } from './lib/barcodeCatalog'
+import { squareBarcodeSize } from './lib/barcode'
 import type { LabelTemplate } from './lib/templates'
 import { LabelCanvas } from './components/LabelCanvas'
 import { Inspector } from './components/Inspector'
@@ -30,31 +37,67 @@ import { CanvasToolbar } from './components/CanvasToolbar'
 import { LayersPanel } from './components/LayersPanel'
 import { ContextMenu } from './components/ContextMenu'
 import { labelForSymbology } from './lib/barcodeCatalog'
+import {
+  IMPORT_ACCEPT,
+  importLabelFromFile,
+  summarizeImportWarnings,
+} from './lib/import'
+import { alignElements, type AlignMode } from './lib/align'
+import {
+  can,
+  effectiveSession,
+  getSession,
+  isLockEnabled,
+  setSession,
+  type AccessSession,
+} from './lib/accessControl'
+import { appendAudit } from './lib/audit'
+import { pushAuditEntryOptional } from './lib/auditSync'
+import { EnterprisePanel } from './components/EnterprisePanel'
+import { LoginGate } from './components/LoginGate'
 import './App.css'
 
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 4
 const ZOOM_STEP = 0.25
 
-type LeftTab = 'design' | 'data'
+type LeftTab = 'design' | 'data' | 'govern'
 
 export default function App() {
+  const restored = useMemo(() => {
+    const saved = loadWorkingDocument()
+    const meta = loadWorkingMeta()
+    return { saved, meta }
+  }, [])
   const [history, setHistory] = useState<DocHistory>(() =>
-    createHistory(createDefaultDocument()),
+    createHistory(restored.saved ?? createDefaultDocument()),
   )
   const doc = history.present
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [status, setStatus] = useState(
-    'Click + Barcode, or pick a template — click any object to edit',
+  /** Last id is the primary (Inspector) selection. */
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => {
+    const ids = restored.meta.selectedIds ?? []
+    if (!restored.saved) return []
+    const alive = new Set(restored.saved.elements.map((e) => e.id))
+    return ids.filter((id) => alive.has(id))
+  })
+  const selectedId = selectedIds[selectedIds.length - 1] ?? null
+  const [status, setStatus] = useState(() =>
+    restored.saved
+      ? `Restored “${restored.saved.name}” — changes auto-save`
+      : 'Click + Barcode, or pick a template — Shift+click to multi-select',
   )
   const [busy, setBusy] = useState(false)
   const [theme, setThemeState] = useState<RamkoTheme>(() => getTheme())
   const [snapOn, setSnapOn] = useState(true)
   const [gridOn, setGridOn] = useState(true)
   const [rulersOn] = useState(true)
-  const [zoom, setZoom] = useState(1)
-  const [leftTab, setLeftTab] = useState<LeftTab>('design')
-  const [clipboard, setClipboard] = useState<LabelElement | null>(null)
+  /** `null` = zoom to fit the canvas column. */
+  const [zoom, setZoom] = useState<number | null>(null)
+  const [effectiveZoom, setEffectiveZoom] = useState(1)
+  const [leftTab, setLeftTab] = useState<LeftTab>(
+    () => restored.meta.leftTab ?? 'design',
+  )
+  const [clipboard, setClipboard] = useState<LabelElement[]>([])
   const [canvasMenu, setCanvasMenu] = useState<{
     clientX: number
     clientY: number
@@ -69,13 +112,56 @@ export default function App() {
   )
   const [editFocusKey, setEditFocusKey] = useState(0)
   const [previewData, setPreviewData] = useState<DataRow>(() =>
-    buildRowData(createDefaultDocument(), undefined, 0),
+    buildRowData(restored.saved ?? createDefaultDocument(), undefined, 0),
   )
+  const [authTick, setAuthTick] = useState(0)
+  const session = useMemo(() => {
+    void authTick
+    return effectiveSession()
+  }, [authTick])
+  const needsLogin = isLockEnabled() && !getSession()
+  const [erpRows, setErpRows] = useState<DataRow[] | null>(null)
+
+  function audit(action: Parameters<typeof appendAudit>[0]['action'], detail: string) {
+    const s = effectiveSession()
+    const entries = appendAudit({ user: s.name, role: s.role, action, detail })
+    pushAuditEntryOptional(entries[0]!)
+  }
+
+  function handleLoggedIn(s: AccessSession) {
+    setSession(s)
+    setAuthTick((t) => t + 1)
+    appendAudit({
+      user: s.name,
+      role: s.role,
+      action: 'login',
+      detail: 'PIN login',
+    })
+    setStatus(`Signed in as ${s.name}`)
+  }
 
   const selected = useMemo(
     () => doc.elements.find((e) => e.id === selectedId) ?? null,
     [doc.elements, selectedId],
   )
+
+  // Persist the open label + tab/selection so refresh keeps every edit.
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      saveWorkingDocument(doc)
+      saveWorkingMeta({ leftTab, selectedIds })
+    }, 150)
+    return () => window.clearTimeout(t)
+  }, [doc, leftTab, selectedIds])
+
+  useEffect(() => {
+    const flush = () => {
+      saveWorkingDocument(doc)
+      saveWorkingMeta({ leftTab, selectedIds })
+    }
+    window.addEventListener('beforeunload', flush)
+    return () => window.removeEventListener('beforeunload', flush)
+  }, [doc, leftTab, selectedIds])
 
   function setDoc(
     next: LabelDocument | ((d: LabelDocument) => LabelDocument),
@@ -104,60 +190,97 @@ export default function App() {
     }))
   }
 
+  function updateElements(
+    patches: { id: string; patch: Partial<LabelElement> }[],
+  ) {
+    if (!patches.length) return
+    const map = new Map(patches.map((p) => [p.id, p.patch]))
+    setDoc((d) => ({
+      ...d,
+      elements: d.elements.map((el) => {
+        const patch = map.get(el.id)
+        return patch ? ({ ...el, ...patch } as LabelElement) : el
+      }),
+    }))
+  }
+
   function replaceDoc(next: LabelDocument) {
     setDoc(next)
     setPreviewData((prev) => buildRowData(next, prev, 0))
   }
 
   function applyTemplate(tpl: LabelTemplate) {
-    const next = tpl.build()
+    applyCustomDocument(tpl.build(), `Template: ${tpl.name} — customize on the canvas`)
+  }
+
+  function applyCustomDocument(next: LabelDocument, statusMsg?: string) {
     setHistory(createHistory(next))
-    setSelectedId(null)
+    setSelectedIds([])
     setPreviewData(buildRowData(next, undefined, 0))
     setTemplateModal(false)
     setLeftTab('design')
-    setStatus(`Template: ${tpl.name} — customize on the canvas`)
+    setStatus(
+      statusMsg ??
+        `Custom ${next.size.w}×${next.size.h} mm — add barcodes, text, and boxes`,
+    )
   }
 
   function addElement(type: ElementType, at?: { x: number; y: number }) {
-    if (type === 'barcode' && !at) {
-      setBarcodePickerMode('add')
-      setBarcodePickerOpen(true)
-      return
-    }
+    // Same path for barcode, box, text — place immediately (picker = change type).
     const el = createElementAt(type, doc.size, at)
     setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
-    setSelectedId(el.id)
+    setSelectedIds([el.id])
     if (type === 'text' || type === 'barcode') {
       setEditFocusKey((k) => k + 1)
     }
     setStatus(
-      at
-        ? `Added ${type} at cursor — edit on the right`
-        : `Added ${type} — edit on the right`,
+      type === 'barcode'
+        ? at
+          ? 'Added barcode at cursor — double-click to change type'
+          : 'Added barcode — double-click to change type'
+        : at
+          ? `Added ${type} at cursor — edit on the right`
+          : `Added ${type} — edit on the right`,
     )
   }
 
-  function selectElement(id: string | null) {
-    setSelectedId(id)
-    if (id) setStatus('Editing selection — change values on the right')
+  function selectElement(
+    id: string | null,
+    opts?: { additive?: boolean },
+  ) {
+    setCanvasMenu(null)
+    if (id === null) {
+      setSelectedIds([])
+      return
+    }
+    if (opts?.additive) {
+      setSelectedIds((prev) =>
+        prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+      )
+      setStatus('Multi-select — Shift+click to add/remove · Delete removes all')
+      return
+    }
+    setSelectedIds([id])
+    setStatus('Editing selection — change values on the right')
   }
 
   /** Select and focus Inspector value field (layers list, click-to-edit). */
-  function selectAndEdit(id: string) {
-    setSelectedId(id)
-    setEditFocusKey((k) => k + 1)
-    setStatus('Editing selection — type to update live')
+  function selectAndEdit(id: string, opts?: { additive?: boolean }) {
+    selectElement(id, opts)
+    if (!opts?.additive) {
+      setEditFocusKey((k) => k + 1)
+      setStatus('Editing selection — type to update live')
+    }
   }
 
   function requestEditFocus(id: string) {
-    setSelectedId(id)
+    setSelectedIds([id])
     setEditFocusKey((k) => k + 1)
     setStatus('Editing selection — type to update live')
   }
 
   function activateElement(id: string) {
-    setSelectedId(id)
+    setSelectedIds([id])
     const el = doc.elements.find((e) => e.id === id)
     if (el?.type === 'barcode') {
       setBarcodePickerMode('edit')
@@ -170,40 +293,61 @@ export default function App() {
     }
   }
 
-  function copySelected() {
-    if (!selected) return
-    setClipboard(structuredClone(selected))
-    setStatus('Copied')
+  function copySelected(id?: string | null) {
+    const ids =
+      id && !selectedIds.includes(id) ? [id] : selectedIds.length ? selectedIds : id ? [id] : []
+    const els = ids
+      .map((i) => doc.elements.find((e) => e.id === i))
+      .filter((e): e is LabelElement => Boolean(e))
+    if (!els.length) return
+    setClipboard(structuredClone(els))
+    setStatus(els.length > 1 ? `Copied ${els.length} objects` : 'Copied')
   }
 
   function pasteElement(at?: { x: number; y: number }) {
-    if (!clipboard) {
+    if (!clipboard.length) {
       setStatus('Clipboard empty')
       return
     }
-    const fresh = at
-      ? (() => {
-          const el = createElementAt(clipboard.type, doc.size, at)
-          return {
-            ...structuredClone(clipboard),
-            id: el.id,
-            x: el.x,
-            y: el.y,
-          } as LabelElement
-        })()
-      : duplicateElement(clipboard, doc.size, 4)
-    setDoc((d) => ({ ...d, elements: [...d.elements, fresh] }))
-    setSelectedId(fresh.id)
-    setStatus(at ? 'Pasted at cursor' : 'Pasted')
+    const freshList: LabelElement[] = []
+    clipboard.forEach((src, i) => {
+      const offset = at
+        ? { x: at.x + i * 2, y: at.y + i * 2 }
+        : undefined
+      const base = offset
+        ? (() => {
+            const el = createElementAt(src.type, doc.size, offset)
+            return {
+              ...structuredClone(src),
+              id: el.id,
+              x: el.x,
+              y: el.y,
+            } as LabelElement
+          })()
+        : duplicateElement(src, doc.size, 4)
+      freshList.push(base)
+    })
+    setDoc((d) => ({ ...d, elements: [...d.elements, ...freshList] }))
+    setSelectedIds(freshList.map((e) => e.id))
+    setStatus(
+      at
+        ? `Pasted ${freshList.length} at cursor`
+        : `Pasted ${freshList.length}`,
+    )
   }
 
-  function duplicateSelected() {
-    if (!selected) return
-    const copy = duplicateElement(selected, doc.size, 4)
-    setDoc((d) => ({ ...d, elements: [...d.elements, copy] }))
-    setSelectedId(copy.id)
-    setClipboard(structuredClone(selected))
-    setStatus('Duplicated')
+  function duplicateSelected(id?: string | null) {
+    const ids =
+      id && !selectedIds.includes(id) ? [id] : selectedIds.length ? selectedIds : id ? [id] : []
+    const els = ids
+      .map((i) => doc.elements.find((e) => e.id === i))
+      .filter((e): e is LabelElement => Boolean(e))
+    if (!els.length) return
+    const copies = els.map((el) => duplicateElement(el, doc.size, 4))
+    setDoc((d) => ({ ...d, elements: [...d.elements, ...copies] }))
+    setSelectedIds(copies.map((e) => e.id))
+    setClipboard(structuredClone(els))
+    setStatus(copies.length > 1 ? `Duplicated ${copies.length}` : 'Duplicated')
   }
 
   function openBarcodePickerEdit() {
@@ -217,9 +361,11 @@ export default function App() {
   ) {
     setBarcodePickerOpen(false)
     if (barcodePickerMode === 'edit' && selected?.type === 'barcode') {
+      const size = squareBarcodeSize(symbology, selected.w, selected.h)
       updateElement(selected.id, {
         symbology,
         humanReadable: option.humanReadable !== false,
+        ...size,
       })
       setEditFocusKey((k) => k + 1)
       setStatus(`Symbology: ${option.label}`)
@@ -229,20 +375,43 @@ export default function App() {
     if (el.type === 'barcode') {
       el.symbology = symbology
       el.humanReadable = option.humanReadable !== false
+      const size = squareBarcodeSize(symbology, el.w, el.h)
+      el.w = size.w
+      el.h = size.h
     }
     setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
-    setSelectedId(el.id)
+    setSelectedIds([el.id])
     setEditFocusKey((k) => k + 1)
     setStatus(`Added barcode: ${option.label}`)
   }
 
-  function deleteSelected() {
-    if (!selectedId) return
+  function deleteSelected(id?: string | null) {
+    const ids =
+      id && !selectedIds.includes(id)
+        ? [id]
+        : selectedIds.length
+          ? selectedIds
+          : id
+            ? [id]
+            : []
+    if (!ids.length) return
+    const remove = new Set(ids)
     setDoc((d) => ({
       ...d,
-      elements: d.elements.filter((e) => e.id !== selectedId),
+      elements: d.elements.filter((e) => !remove.has(e.id)),
     }))
-    setSelectedId(null)
+    setSelectedIds((cur) => cur.filter((x) => !remove.has(x)))
+    setStatus(ids.length > 1 ? `Deleted ${ids.length} objects` : 'Deleted')
+  }
+
+  function alignSelection(mode: AlignMode) {
+    if (selectedIds.length < 1) return
+    setDoc((d) => alignElements(d, selectedIds, mode))
+    setStatus(
+      selectedIds.length >= 2
+        ? 'Aligned to selection'
+        : 'Aligned to label',
+    )
   }
 
   function insertField(field: string) {
@@ -279,12 +448,13 @@ export default function App() {
   }
 
   function bumpZoom(delta: number) {
-    setZoom((z) =>
-      Math.min(
+    setZoom((manual) => {
+      const base = manual ?? effectiveZoom
+      return Math.min(
         ZOOM_MAX,
-        Math.max(ZOOM_MIN, Math.round((z + delta) * 100) / 100),
-      ),
-    )
+        Math.max(ZOOM_MIN, Math.round((base + delta) * 100) / 100),
+      )
+    })
   }
 
   function changeTheme(next: RamkoTheme) {
@@ -313,6 +483,12 @@ export default function App() {
         handleRedo()
         return
       }
+      if (mod && e.key === 'a') {
+        e.preventDefault()
+        setSelectedIds(doc.elements.map((el) => el.id))
+        setStatus(`Selected all (${doc.elements.length})`)
+        return
+      }
       if (mod && e.key === 'c') {
         e.preventDefault()
         copySelected()
@@ -328,7 +504,7 @@ export default function App() {
         duplicateSelected()
         return
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length) {
         e.preventDefault()
         deleteSelected()
       }
@@ -336,7 +512,7 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, selected, clipboard])
+  }, [selectedIds, selected, clipboard, doc.elements])
 
   async function handleExportPng() {
     try {
@@ -367,41 +543,56 @@ export default function App() {
   }
 
   function handleSaveJson() {
+    if (!can(session, 'design')) {
+      setStatus('No design permission — sign in as designer/admin (Govern)')
+      audit('permission_denied', 'save blocked')
+      return
+    }
     const blob = new Blob([JSON.stringify(doc, null, 2)], {
       type: 'application/json',
     })
     downloadBlob(blob, `${slug(doc.name)}.ramko.json`)
+    audit('save_template', doc.name)
     setStatus('Template saved as JSON')
   }
 
-  function handleLoadJson(file: File) {
-    const reader = new FileReader()
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result)) as LabelDocument
-        if (parsed.version !== 1 || !parsed.elements || !parsed.size) {
-          throw new Error('Not a Ramko Track v1 template')
-        }
-        setHistory(createHistory(parsed))
-        setSelectedId(null)
-        setPreviewData(buildRowData(parsed, undefined, 0))
-        setStatus(`Loaded “${parsed.name}”`)
-      } catch (err) {
-        setStatus(err instanceof Error ? err.message : 'Load failed')
-      }
+  async function handleImportFile(file: File) {
+    try {
+      setBusy(true)
+      const { doc: imported, warnings, format } = await importLabelFromFile(file)
+      setHistory(createHistory(imported))
+      setSelectedIds([])
+      setPreviewData(buildRowData(imported, undefined, 0))
+      const warn = summarizeImportWarnings(warnings)
+      audit('import', `${format}: ${imported.name}`)
+      setStatus(
+        warn
+          ? `Imported (${format}): “${imported.name}” — ${warn}`
+          : `Loaded “${imported.name}” (${format})`,
+      )
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Import failed')
+    } finally {
+      setBusy(false)
     }
-    reader.readAsText(file)
   }
 
-  const hasSelection = Boolean(selectedId)
-  const zoomPct = Math.round(zoom * 100)
-  const selectionLabel = selected
-    ? selected.type === 'barcode'
-      ? labelForSymbology(selected.symbology)
-      : selected.type === 'rect'
-        ? 'Box'
-        : selected.type
-    : undefined
+  const hasSelection = selectedIds.length > 0
+  const zoomPct = Math.round((zoom ?? effectiveZoom) * 100)
+  const selectionLabel =
+    selectedIds.length > 1
+      ? `${selectedIds.length} selected`
+      : selected
+        ? selected.type === 'barcode'
+          ? labelForSymbology(selected.symbology)
+          : selected.type === 'rect'
+            ? 'Box'
+            : selected.type
+        : undefined
+
+  if (needsLogin) {
+    return <LoginGate onLoggedIn={handleLoggedIn} />
+  }
 
   return (
     <div className="app">
@@ -442,15 +633,15 @@ export default function App() {
           >
             Save
           </button>
-          <label className="btn btn-outline btn-sm file-btn">
-            Open
+          <label className="btn btn-outline btn-sm file-btn" title="Ramko JSON, BarTender .btw, BTXML .xml, ZPL">
+            Import
             <input
               type="file"
-              accept=".json,application/json"
+              accept={IMPORT_ACCEPT}
               hidden
               onChange={(e) => {
                 const f = e.target.files?.[0]
-                if (f) handleLoadJson(f)
+                if (f) void handleImportFile(f)
                 e.target.value = ''
               }}
             />
@@ -487,7 +678,11 @@ export default function App() {
         </div>
       </header>
 
-      <main className="workspace three">
+      <main
+        className={`workspace three${
+          leftTab === 'data' || leftTab === 'govern' ? ' rail-wide' : ''
+        }`}
+      >
         <aside className="panel left-rail">
           <div
             className="left-tabs segmented"
@@ -512,26 +707,46 @@ export default function App() {
             >
               Data &amp; Print
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leftTab === 'govern'}
+              aria-pressed={leftTab === 'govern'}
+              onClick={() => setLeftTab('govern')}
+            >
+              Govern
+            </button>
           </div>
 
           {leftTab === 'design' ? (
             <div className="left-tab-body">
-              <TemplateGallery activeName={doc.name} onPick={applyTemplate} />
+              <TemplateGallery
+                activeName={doc.name}
+                onPick={applyTemplate}
+                onCreateCustom={(d) =>
+                  applyCustomDocument(
+                    d,
+                    `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
+                  )
+                }
+              />
               <LayersPanel
                 elements={doc.elements}
-                selectedId={selectedId}
+                selectedIds={selectedIds}
                 onSelect={selectAndEdit}
                 onAddBarcode={() => addElement('barcode')}
                 onAdd={addElement}
               />
             </div>
-          ) : (
+          ) : leftTab === 'data' ? (
             <div className="left-tab-body">
               <BatchPrintPanel
                 doc={doc}
                 onDocChange={updateDoc}
                 onStatus={setStatus}
                 onInsertField={insertField}
+                externalRows={erpRows}
+                onAudit={(action, detail) => audit(action, detail)}
                 onApplyBarcodeValue={(value) => {
                   if (selected?.type === 'barcode') {
                     updateElement(selected.id, { value })
@@ -546,45 +761,81 @@ export default function App() {
                 }}
               />
             </div>
+          ) : (
+            <div className="left-tab-body">
+              <EnterprisePanel
+                doc={doc}
+                previewRow={previewData}
+                session={session}
+                onDocChange={updateDoc}
+                onApplyBarcodeValue={(value) => {
+                  if (selected?.type === 'barcode') {
+                    updateElement(selected.id, { value })
+                  } else {
+                    setStatus('Select a barcode to apply UDI string')
+                    setLeftTab('design')
+                  }
+                }}
+                onLoadDoc={(d) => {
+                  setHistory(createHistory(d))
+                  setSelectedIds([])
+                  setPreviewData(buildRowData(d, undefined, 0))
+                  setLeftTab('design')
+                }}
+                onErpRows={(rows) => {
+                  setErpRows(rows)
+                  setLeftTab('data')
+                }}
+                onStatus={setStatus}
+              />
+            </div>
           )}
         </aside>
 
         <section className="canvas-column" aria-label="Label canvas">
           <CanvasToolbar
             history={history}
-            hasClipboard={Boolean(clipboard)}
+            hasClipboard={clipboard.length > 0}
             hasSelection={hasSelection}
+            multiSelect={selectedIds.length >= 2}
             selectionLabel={selectionLabel}
             zoomPct={zoomPct}
-            zoomMin={zoom <= ZOOM_MIN}
-            zoomMax={zoom >= ZOOM_MAX}
+            zoomMin={(zoom ?? effectiveZoom) <= ZOOM_MIN}
+            zoomMax={(zoom ?? effectiveZoom) >= ZOOM_MAX}
             snapOn={snapOn}
             gridOn={gridOn}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onZoomOut={() => bumpZoom(-ZOOM_STEP)}
             onZoomIn={() => bumpZoom(ZOOM_STEP)}
-            onZoomReset={() => setZoom(1)}
+            onZoomReset={() => setZoom(null)}
             onAddBarcode={() => addElement('barcode')}
             onAdd={addElement}
+            onPickBarcodeType={() => {
+              setBarcodePickerMode(selected?.type === 'barcode' ? 'edit' : 'add')
+              setBarcodePickerOpen(true)
+            }}
             onDuplicate={duplicateSelected}
             onPaste={() => pasteElement()}
             onDelete={deleteSelected}
+            onAlign={alignSelection}
             onToggleSnap={() => setSnapOn((v) => !v)}
             onToggleGrid={() => setGridOn((v) => !v)}
           />
           <LabelCanvas
             doc={doc}
             previewData={previewData}
-            selectedId={selectedId}
+            selectedIds={selectedIds}
             snapMm={snapOn ? 1 : 0}
             showGrid={gridOn}
             showRulers={rulersOn}
             zoom={zoom}
+            onEffectiveZoom={setEffectiveZoom}
             editable
             onSelect={selectElement}
             onEditFocus={requestEditFocus}
             onUpdateElement={updateElement}
+            onUpdateElements={updateElements}
             onActivate={activateElement}
             onCanvasMenu={(info) => setCanvasMenu(info)}
           />
@@ -650,7 +901,15 @@ export default function App() {
               </button>
             </div>
             <div className="template-modal-body">
-              <TemplateGallery onPick={applyTemplate} />
+              <TemplateGallery
+                onPick={applyTemplate}
+                onCreateCustom={(d) =>
+                  applyCustomDocument(
+                    d,
+                    `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
+                  )
+                }
+              />
             </div>
           </div>
         </div>
@@ -669,9 +928,9 @@ export default function App() {
             <>
               {(
                 [
-                  ['rect', 'Add box here'],
-                  ['text', 'Add text here'],
                   ['barcode', 'Add barcode here'],
+                  ['text', 'Add text here'],
+                  ['rect', 'Add box here'],
                   ['line', 'Add line here'],
                   ['image', 'Add image here'],
                   ['datetime', 'Add date/time here'],
@@ -696,11 +955,26 @@ export default function App() {
           )}
           {canvasMenu.elementId && (
             <>
+              {doc.elements.find((e) => e.id === canvasMenu.elementId)
+                ?.type === 'barcode' && (
+                <button
+                  type="button"
+                  className="cm-item"
+                  onClick={() => {
+                    setSelectedIds([canvasMenu.elementId!])
+                    setBarcodePickerMode('edit')
+                    setBarcodePickerOpen(true)
+                    setCanvasMenu(null)
+                  }}
+                >
+                  Change barcode type…
+                </button>
+              )}
               <button
                 type="button"
                 className="cm-item"
                 onClick={() => {
-                  copySelected()
+                  copySelected(canvasMenu.elementId)
                   setCanvasMenu(null)
                 }}
               >
@@ -710,7 +984,7 @@ export default function App() {
                 type="button"
                 className="cm-item"
                 onClick={() => {
-                  duplicateSelected()
+                  duplicateSelected(canvasMenu.elementId)
                   setCanvasMenu(null)
                 }}
               >
@@ -720,7 +994,7 @@ export default function App() {
                 type="button"
                 className="cm-item danger"
                 onClick={() => {
-                  deleteSelected()
+                  deleteSelected(canvasMenu.elementId)
                   setCanvasMenu(null)
                 }}
               >

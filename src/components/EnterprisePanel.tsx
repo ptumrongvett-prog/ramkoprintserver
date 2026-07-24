@@ -1,0 +1,872 @@
+import { useState } from 'react'
+import type { DataRow, LabelDocument } from '../types/label'
+import {
+  ACCESS_LOGIN_ENABLED,
+  can,
+  effectiveSession,
+  isLockEnabled,
+  logout,
+  setLockEnabled,
+  type AccessSession,
+} from '../lib/accessControl'
+import {
+  getAuditSyncToken,
+  getAuditSyncUrl,
+  getLastAuditSyncAt,
+  loadSsoConfig,
+  saveSsoConfig,
+  setAuditSyncToken,
+  setAuditSyncUrl,
+  syncAuditToServer,
+} from '../lib/auditSync'
+import {
+  importCsvAsTable,
+  loadDbPrefs,
+  loadLocalTable,
+  runDbQuery,
+  saveDbPrefs,
+  type DbPrefs,
+} from '../lib/dbConnect'
+import {
+  appendAudit,
+  clearAuditLog,
+  exportAuditCsv,
+  loadAuditLog,
+  type AuditEntry,
+} from '../lib/audit'
+import {
+  loadAutomationRules,
+  matchingRules,
+  newRule,
+  saveAutomationRules,
+  type AutomationRule,
+} from '../lib/automationRules'
+import {
+  fetchErpRows,
+  loadErpPrefs,
+  saveErpPrefs,
+} from '../lib/erpConnect'
+import { downloadText } from '../lib/exportLabel'
+import {
+  checkInTemplate,
+  checkoutTemplate,
+  deleteLibraryEntry,
+  loadLibrary,
+  type LibraryEntry,
+} from '../lib/templateLibrary'
+import {
+  clearDoneJobs,
+  enqueuePrint,
+  loadQueue,
+  queueStats,
+  updateJob,
+  type QueueJob,
+} from '../lib/printQueue'
+import { loadPrintLog, type PrintLogEntry } from '../lib/printLog'
+import { sendRawTcp, isTauri } from '../lib/print'
+import { ComplianceTrackPanel } from './ComplianceTrackPanel'
+
+type Props = {
+  doc: LabelDocument
+  previewRow: DataRow
+  onLoadDoc: (doc: LabelDocument) => void
+  onDocChange: (patch: Partial<LabelDocument>) => void
+  onErpRows: (rows: DataRow[]) => void
+  onApplyBarcodeValue: (value: string) => void
+  onStatus: (msg: string) => void
+  session: AccessSession
+}
+
+type GovernView =
+  | 'activity'
+  | 'saved'
+  | 'data'
+  | 'compliance'
+  | 'advanced'
+
+const VIEWS: { id: GovernView; label: string; blurb: string }[] = [
+  {
+    id: 'activity',
+    label: 'Activity',
+    blurb: 'Who did what — prints, saves, imports',
+  },
+  {
+    id: 'saved',
+    label: 'Saved labels',
+    blurb: 'Store versions of this label on this PC',
+  },
+  {
+    id: 'data',
+    label: 'Get data',
+    blurb: 'Pull rows from a web link into Data & Print',
+  },
+  {
+    id: 'compliance',
+    label: 'Compliance',
+    blurb: 'UDI, GHS chemical, track & trace',
+  },
+  {
+    id: 'advanced',
+    label: 'Advanced',
+    blurb: 'Automation rules, retry queue, login notes',
+  },
+]
+
+function actionLabel(action: string): string {
+  const map: Record<string, string> = {
+    print: 'Printed',
+    reprint: 'Reprinted',
+    save_template: 'Saved',
+    load_template: 'Opened',
+    library_checkin: 'Saved to library',
+    library_checkout: 'Opened from library',
+    import: 'Imported',
+    export: 'Exported',
+    erp_fetch: 'Loaded data',
+    automation_run: 'Automation',
+    permission_denied: 'Blocked',
+    settings: 'Settings',
+    clear_log: 'Cleared log',
+    login: 'Signed in',
+    logout: 'Signed out',
+  }
+  return map[action] ?? action
+}
+
+export function EnterprisePanel({
+  doc,
+  previewRow,
+  onLoadDoc,
+  onDocChange,
+  onErpRows,
+  onApplyBarcodeValue,
+  onStatus,
+  session,
+}: Props) {
+  const [view, setView] = useState<GovernView>('activity')
+  const [audit, setAudit] = useState<AuditEntry[]>(() => loadAuditLog())
+  const [library, setLibrary] = useState<LibraryEntry[]>(() => loadLibrary())
+  const [rules, setRules] = useState<AutomationRule[]>(() =>
+    loadAutomationRules(),
+  )
+  const [queue, setQueue] = useState<QueueJob[]>(() => loadQueue())
+  const [printLog] = useState<PrintLogEntry[]>(() => loadPrintLog())
+  const [checkInNote, setCheckInNote] = useState('')
+  const erpPrefs = loadErpPrefs()
+  const [erpUrl, setErpUrl] = useState(erpPrefs.url)
+  const [erpPath, setErpPath] = useState(erpPrefs.jsonPath)
+  const [erpBusy, setErpBusy] = useState(false)
+  const [dbPrefs, setDbPrefs] = useState<DbPrefs>(() => loadDbPrefs())
+  const [localTableName, setLocalTableName] = useState(
+    () => loadLocalTable()?.name ?? '',
+  )
+  const [syncUrl, setSyncUrl] = useState(() => getAuditSyncUrl())
+  const [syncToken, setSyncToken] = useState(() => getAuditSyncToken())
+  const [sso, setSso] = useState(() => loadSsoConfig())
+  const [lockOn, setLockOn] = useState(() => isLockEnabled())
+  const stats = queueStats()
+  const activeView = VIEWS.find((v) => v.id === view)!
+
+  function refreshAll() {
+    setAudit(loadAuditLog())
+    setLibrary(loadLibrary())
+    setRules(loadAutomationRules())
+    setQueue(loadQueue())
+  }
+
+  function log(
+    action: Parameters<typeof appendAudit>[0]['action'],
+    detail: string,
+  ) {
+    const s = effectiveSession()
+    setAudit(
+      appendAudit({
+        user: s.name,
+        role: s.role,
+        action,
+        detail,
+      }),
+    )
+  }
+
+  function handleCheckIn() {
+    if (!can(session, 'govern')) {
+      onStatus('No permission to save to library')
+      return
+    }
+    const entry = checkInTemplate(doc, session.name, checkInNote)
+    setLibrary(loadLibrary())
+    log('library_checkin', `${entry.name} v${entry.versions[0]?.version}`)
+    setCheckInNote('')
+    onStatus(`Saved “${entry.name}” to library`)
+  }
+
+  function handleCheckout(id: string) {
+    const d = checkoutTemplate(id, session.name)
+    if (!d) {
+      onStatus('Could not open that saved label')
+      return
+    }
+    onLoadDoc(d)
+    setLibrary(loadLibrary())
+    log('library_checkout', id)
+    onStatus('Opened saved label — edit it, then Save again when done')
+  }
+
+  async function handleErpFetch() {
+    if (!erpUrl.trim()) {
+      onStatus('Paste a web link that returns JSON or CSV rows')
+      return
+    }
+    setErpBusy(true)
+    try {
+      saveErpPrefs(erpUrl.trim(), erpPath.trim())
+      const result = await fetchErpRows(erpUrl.trim(), {
+        jsonPath: erpPath.trim() || undefined,
+      })
+      onErpRows(result.rows)
+      log('erp_fetch', `${result.rows.length} rows from ${result.source}`)
+      onStatus(
+        `Loaded ${result.rows.length} rows — switch to Data & Print to preview and print`,
+      )
+      setView('activity')
+    } catch (e) {
+      onStatus(e instanceof Error ? e.message : 'Could not load data')
+      log('erp_fetch', `error: ${e instanceof Error ? e.message : 'fail'}`)
+    } finally {
+      setErpBusy(false)
+    }
+  }
+
+  function saveRules(next: AutomationRule[]) {
+    setRules(next)
+    saveAutomationRules(next)
+    log('settings', `Automation rules updated (${next.length})`)
+  }
+
+  function runManualRules() {
+    const matched = matchingRules('manual', doc.sampleData)
+    if (!matched.length) {
+      onStatus('No enabled manual rules match')
+      return
+    }
+    for (const r of matched) {
+      log('automation_run', `${r.name} → ${r.action}`)
+    }
+    onStatus(`Ran ${matched.length} automation rule(s)`)
+  }
+
+  function enqueueCurrent() {
+    const job = enqueuePrint({
+      labelName: doc.name,
+      payload: '',
+      lang: 'zpl',
+      host: '192.168.1.50',
+      port: 9100,
+      maxAttempts: 5,
+    })
+    setQueue(loadQueue())
+    onStatus(`Queued job ${job.id}`)
+  }
+
+  async function drainQueue() {
+    if (!isTauri()) {
+      onStatus('Retry queue needs the desktop app')
+      return
+    }
+    let jobs = loadQueue()
+    for (const job of jobs) {
+      if (job.status !== 'pending' && job.status !== 'failed') continue
+      if (!job.payload.trim()) {
+        updateJob(job.id, {
+          status: 'failed',
+          lastError: 'Empty payload — print from Data & Print instead',
+        })
+        continue
+      }
+      try {
+        updateJob(job.id, { status: 'running', attempts: job.attempts + 1 })
+        await sendRawTcp(job.host, job.port, job.payload)
+        updateJob(job.id, { status: 'done', lastError: undefined })
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : 'send failed'
+        updateJob(job.id, {
+          status: 'failed',
+          lastError: msg,
+        })
+      }
+    }
+    setQueue(loadQueue())
+    onStatus('Queue drain finished')
+    refreshAll()
+  }
+
+  return (
+    <div className="enterprise-panel govern-panel">
+      <header className="govern-hero">
+        <h2 className="govern-hero-title">Govern</h2>
+        <p className="govern-hero-lead">
+          Records and shop controls. Design in <strong>Build</strong>, print in{' '}
+          <strong>Data &amp; Print</strong>.
+        </p>
+      </header>
+
+      <nav className="govern-nav" aria-label="Govern sections">
+        {VIEWS.map((v) => (
+          <button
+            key={v.id}
+            type="button"
+            className={`govern-nav-btn${view === v.id ? ' is-active' : ''}`}
+            onClick={() => setView(v.id)}
+          >
+            {v.label}
+          </button>
+        ))}
+      </nav>
+
+      <p className="govern-view-blurb">{activeView.blurb}</p>
+
+      {view === 'activity' && (
+        <section className="govern-card">
+          <h3>Activity log</h3>
+          <p className="section-lead">
+            A simple history on this computer — prints, saves, imports.
+          </p>
+          <div className="govern-actions">
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                downloadText(exportAuditCsv(audit), 'ramko-audit.csv')
+                onStatus('Downloaded activity CSV')
+              }}
+            >
+              Download CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-subtle"
+              onClick={() => {
+                clearAuditLog()
+                setAudit([])
+                log('clear_log', 'audit cleared')
+              }}
+            >
+              Clear history
+            </button>
+          </div>
+          <ul className="govern-activity-list">
+            {audit.slice(0, 50).map((e) => (
+              <li key={e.id}>
+                <div className="govern-activity-main">
+                  <strong>{actionLabel(e.action)}</strong>
+                  <span>{e.detail}</span>
+                </div>
+                <div className="govern-activity-meta">
+                  {e.user} · {new Date(e.at).toLocaleString()}
+                </div>
+              </li>
+            ))}
+            {!audit.length && (
+              <li className="hint">Nothing yet — print or save a label first.</li>
+            )}
+          </ul>
+          <p className="hint">
+            Recent printer jobs: {printLog.length}
+            {printLog[0]
+              ? ` · last “${printLog[0].labelName}” — reprint from Data & Print`
+              : ''}
+          </p>
+        </section>
+      )}
+
+      {view === 'saved' && (
+        <section className="govern-card">
+          <h3>Saved labels</h3>
+          <p className="section-lead">
+            Keep versions of the current label here (stored on this PC only).
+          </p>
+          <label className="field-stack govern-field">
+            Note (optional)
+            <input
+              className="input input-lg"
+              placeholder="e.g. Approved for line 2"
+              value={checkInNote}
+              onChange={(e) => setCheckInNote(e.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn-primary print-go-btn"
+            onClick={handleCheckIn}
+          >
+            Save current label here
+          </button>
+          <h4 className="govern-subhead">Your library</h4>
+          <ul className="govern-library-list">
+            {library.map((e) => (
+              <li key={e.id}>
+                <div>
+                  <strong>{e.name}</strong>
+                  <span className="hint">
+                    {' '}
+                    version {e.versions[0]?.version ?? 0}
+                    {e.checkedOutBy ? ` · opened by ${e.checkedOutBy}` : ''}
+                  </span>
+                </div>
+                <div className="govern-actions">
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => handleCheckout(e.id)}
+                  >
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => {
+                      deleteLibraryEntry(e.id)
+                      setLibrary(loadLibrary())
+                      onStatus('Removed from library')
+                    }}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </li>
+            ))}
+            {!library.length && (
+              <li className="hint">Empty — save a label to start a library.</li>
+            )}
+          </ul>
+        </section>
+      )}
+
+      {view === 'data' && (
+        <section className="govern-card">
+          <h3>Get live data</h3>
+          <p className="section-lead">
+            Load rows into <strong>Data &amp; Print</strong>. For full SQL Server /
+            ODBC on Windows, point a small middleware here — Ramko talks HTTP.
+          </p>
+          <label className="field-stack govern-field">
+            Source
+            <select
+              className="input input-lg"
+              value={dbPrefs.kind}
+              onChange={(e) => {
+                const kind = e.target.value as DbPrefs['kind']
+                const next = { ...dbPrefs, kind }
+                setDbPrefs(next)
+                saveDbPrefs(next)
+              }}
+            >
+              <option value="http-json">HTTP JSON / CSV URL</option>
+              <option value="http-sql">HTTP SQL POST (middleware)</option>
+              <option value="local-table">Local table (upload CSV)</option>
+            </select>
+          </label>
+          {dbPrefs.kind !== 'local-table' && (
+            <label className="field-stack govern-field">
+              URL
+              <input
+                className="input input-lg"
+                value={dbPrefs.url}
+                onChange={(e) => {
+                  const next = { ...dbPrefs, url: e.target.value }
+                  setDbPrefs(next)
+                }}
+                placeholder="https://erp.example/api/rows"
+              />
+            </label>
+          )}
+          {dbPrefs.kind === 'http-json' && (
+            <label className="field-stack govern-field">
+              JSON path (optional)
+              <input
+                className="input input-lg"
+                value={dbPrefs.jsonPath}
+                onChange={(e) =>
+                  setDbPrefs({ ...dbPrefs, jsonPath: e.target.value })
+                }
+                placeholder="data.rows"
+              />
+            </label>
+          )}
+          {dbPrefs.kind === 'http-sql' && (
+            <label className="field-stack govern-field">
+              SQL
+              <textarea
+                className="input"
+                rows={3}
+                value={dbPrefs.sql}
+                onChange={(e) =>
+                  setDbPrefs({ ...dbPrefs, sql: e.target.value })
+                }
+              />
+            </label>
+          )}
+          {dbPrefs.kind === 'local-table' && (
+            <>
+              <p className="hint">
+                Loaded table: {localTableName || 'none'} (
+                {loadLocalTable()?.rows.length ?? 0} rows)
+              </p>
+              <label className="btn btn-outline file-btn">
+                Upload CSV as table
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  hidden
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0]
+                    if (!f) return
+                    const text = await f.text()
+                    const t = importCsvAsTable(f.name.replace(/\.csv$/i, ''), text)
+                    setLocalTableName(t.name)
+                    onStatus(`Local table “${t.name}”: ${t.rows.length} rows`)
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+            </>
+          )}
+          <label className="field-stack govern-field">
+            Filter (optional) e.g. sku=ABC or name~widget
+            <input
+              className="input input-lg"
+              value={dbPrefs.filter}
+              onChange={(e) =>
+                setDbPrefs({ ...dbPrefs, filter: e.target.value })
+              }
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn-primary print-go-btn"
+            disabled={erpBusy}
+            onClick={() => {
+              void (async () => {
+                setErpBusy(true)
+                try {
+                  const result = await runDbQuery(dbPrefs)
+                  onErpRows(result.rows)
+                  log('erp_fetch', `${result.rows.length} via ${result.source}`)
+                  onStatus(
+                    `Loaded ${result.rows.length} rows — open Data & Print`,
+                  )
+                } catch (e) {
+                  onStatus(e instanceof Error ? e.message : 'Query failed')
+                } finally {
+                  setErpBusy(false)
+                }
+              })()
+            }}
+          >
+            {erpBusy ? 'Loading…' : 'Run query → Data & Print'}
+          </button>
+          <details className="more-tools">
+            <summary>Legacy ERP URL (same as HTTP JSON)</summary>
+            <label className="field-stack govern-field">
+              URL
+              <input
+                className="input"
+                value={erpUrl}
+                onChange={(e) => setErpUrl(e.target.value)}
+              />
+            </label>
+            <label className="field-stack govern-field">
+              JSON path
+              <input
+                className="input"
+                value={erpPath}
+                onChange={(e) => setErpPath(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={erpBusy}
+              onClick={() => void handleErpFetch()}
+            >
+              Fetch (legacy)
+            </button>
+          </details>
+        </section>
+      )}
+
+      {view === 'compliance' && (
+        <section className="govern-card govern-card-flush">
+          <h3>Compliance helpers</h3>
+          <p className="section-lead">
+            Tools for medical UDI, chemical GHS labels, and a simple item
+            history. Optional — only if your labels need them.
+          </p>
+          <ComplianceTrackPanel
+            doc={doc}
+            previewRow={previewRow}
+            onDocChange={onDocChange}
+            onApplyBarcodeValue={onApplyBarcodeValue}
+            onStatus={onStatus}
+          />
+        </section>
+      )}
+
+      {view === 'advanced' && (
+        <section className="govern-card">
+          <h3>Advanced</h3>
+          <p className="section-lead">
+            Most shops can ignore this. For automation and multi-user later.
+          </p>
+
+          <h4 className="govern-subhead">Login (this PC)</h4>
+          {!ACCESS_LOGIN_ENABLED ? (
+            <div className="govern-note">
+              <strong>Login feature flag off</strong>
+              <p>Recompile with ACCESS_LOGIN_ENABLED to use PIN lock.</p>
+            </div>
+          ) : (
+            <>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={lockOn}
+                  onChange={(e) => {
+                    const on = e.target.checked
+                    setLockEnabled(on)
+                    setLockOn(on)
+                    if (!on) logout()
+                    onStatus(
+                      on
+                        ? 'PIN lock on — sign-in required next launch'
+                        : 'PIN lock off — open access',
+                    )
+                  }}
+                />
+                Require PIN sign-in
+              </label>
+              <p className="hint">
+                Default user Admin / PIN 0000. Session: {session.name} (
+                {session.role}).
+              </p>
+            </>
+          )}
+
+          <h4 className="govern-subhead">Shared audit sync</h4>
+          <p className="hint">
+            POST activity to your server (Bearer token optional). Last sync:{' '}
+            {getLastAuditSyncAt()
+              ? new Date(getLastAuditSyncAt()!).toLocaleString()
+              : 'never'}
+          </p>
+          <label className="field-stack govern-field">
+            Sync URL
+            <input
+              className="input"
+              value={syncUrl}
+              onChange={(e) => setSyncUrl(e.target.value)}
+              placeholder="https://your-server/audit"
+            />
+          </label>
+          <label className="field-stack govern-field">
+            Bearer token (optional)
+            <input
+              className="input"
+              value={syncToken}
+              onChange={(e) => setSyncToken(e.target.value)}
+            />
+          </label>
+          <div className="govern-actions">
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                setAuditSyncUrl(syncUrl)
+                setAuditSyncToken(syncToken)
+                onStatus('Audit sync settings saved')
+              }}
+            >
+              Save sync settings
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                void (async () => {
+                  try {
+                    setAuditSyncUrl(syncUrl)
+                    setAuditSyncToken(syncToken)
+                    const r = await syncAuditToServer()
+                    onStatus(`Synced ${r.sent} audit event(s)`)
+                  } catch (e) {
+                    onStatus(e instanceof Error ? e.message : 'Sync failed')
+                  }
+                })()
+              }}
+            >
+              Sync now
+            </button>
+          </div>
+
+          <h4 className="govern-subhead">SSO (browser IdP)</h4>
+          <p className="hint">
+            Opens your OIDC authorize URL. Full token exchange needs your host /
+            reverse proxy — this is the client kickoff.
+          </p>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={sso.enabled}
+              onChange={(e) => {
+                const next = { ...sso, enabled: e.target.checked }
+                setSso(next)
+                saveSsoConfig(next)
+              }}
+            />
+            Show SSO on login screen
+          </label>
+          <label className="field-stack govern-field">
+            Authorize URL
+            <input
+              className="input"
+              value={sso.authorizeUrl}
+              onChange={(e) => setSso({ ...sso, authorizeUrl: e.target.value })}
+              onBlur={() => saveSsoConfig(sso)}
+            />
+          </label>
+          <label className="field-stack govern-field">
+            Client ID
+            <input
+              className="input"
+              value={sso.clientId}
+              onChange={(e) => setSso({ ...sso, clientId: e.target.value })}
+              onBlur={() => saveSsoConfig(sso)}
+            />
+          </label>
+
+          <h4 className="govern-subhead">Automation rules</h4>
+          <p className="hint">Optional rules for watch folder / API / manual.</p>
+          {rules.map((r, i) => (
+            <div key={r.id} className="rule-card">
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={r.enabled}
+                  onChange={(e) => {
+                    const next = [...rules]
+                    next[i] = { ...r, enabled: e.target.checked }
+                    saveRules(next)
+                  }}
+                />
+                <input
+                  className="input"
+                  value={r.name}
+                  onChange={(e) => {
+                    const next = [...rules]
+                    next[i] = { ...r, name: e.target.value }
+                    saveRules(next)
+                  }}
+                />
+              </label>
+              <div className="add-row">
+                <select
+                  className="input"
+                  value={r.trigger}
+                  onChange={(e) => {
+                    const next = [...rules]
+                    next[i] = {
+                      ...r,
+                      trigger: e.target.value as AutomationRule['trigger'],
+                    }
+                    saveRules(next)
+                  }}
+                >
+                  <option value="manual">When I run manually</option>
+                  <option value="watch_drop">When a file drops</option>
+                  <option value="erp_poll">When ERP data loads</option>
+                  <option value="api_print">When Print API is used</option>
+                </select>
+                <select
+                  className="input"
+                  value={r.action}
+                  onChange={(e) => {
+                    const next = [...rules]
+                    next[i] = {
+                      ...r,
+                      action: e.target.value as AutomationRule['action'],
+                    }
+                    saveRules(next)
+                  }}
+                >
+                  <option value="print_tcp">Print over network</option>
+                  <option value="download_zpl">Download ZPL</option>
+                  <option value="log_only">Log only</option>
+                </select>
+              </div>
+            </div>
+          ))}
+          <div className="govern-actions">
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => saveRules([...rules, newRule()])}
+            >
+              + Add rule
+            </button>
+            <button
+              type="button"
+              className="btn btn-subtle"
+              onClick={runManualRules}
+            >
+              Run manual rules
+            </button>
+          </div>
+
+          <h4 className="govern-subhead">Retry queue</h4>
+          <p className="hint">
+            Waiting {stats.pending} · Failed {stats.failed} · Done {stats.done}
+          </p>
+          <div className="govern-actions">
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={enqueueCurrent}
+            >
+              Add placeholder job
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void drainQueue()}
+            >
+              Retry failed jobs
+            </button>
+            <button
+              type="button"
+              className="btn btn-subtle"
+              onClick={() => {
+                clearDoneJobs()
+                setQueue(loadQueue())
+              }}
+            >
+              Clear finished
+            </button>
+          </div>
+          <ul className="layer-list">
+            {queue.slice(0, 12).map((j) => (
+              <li key={j.id}>
+                <span className="layer-kind">{j.status}</span>{' '}
+                <span className="layer-label">
+                  {j.labelName} · try {j.attempts}/{j.maxAttempts}
+                  {j.lastError ? ` — ${j.lastError}` : ''}
+                </span>
+              </li>
+            ))}
+            {!queue.length && <li className="hint">Queue empty.</li>}
+          </ul>
+        </section>
+      )}
+    </div>
+  )
+}

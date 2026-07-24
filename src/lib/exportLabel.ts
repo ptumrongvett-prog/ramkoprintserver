@@ -2,6 +2,7 @@ import { PDFDocument } from 'pdf-lib'
 import type { DataRow, LabelDocument, LabelElement } from '../types/label'
 import { renderBarcodeDataUrl } from './barcode'
 import { resolveDateTime } from './datetime'
+import { documentForRow } from './intelligent'
 import { mmToDots } from './units'
 import { resolveTemplate } from './resolve'
 import { buildRowData } from './serial'
@@ -111,16 +112,17 @@ export async function renderLabelCanvas(
   dpi = doc.dpi,
 ): Promise<HTMLCanvasElement> {
   const row = data ?? buildRowData(doc, undefined, 0)
+  const filtered = documentForRow(doc, row)
   const canvas = document.createElement('canvas')
-  canvas.width = Math.round(mmToDots(doc.size.w, dpi))
-  canvas.height = Math.round(mmToDots(doc.size.h, dpi))
+  canvas.width = Math.round(mmToDots(filtered.size.w, dpi))
+  canvas.height = Math.round(mmToDots(filtered.size.h, dpi))
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Could not get canvas context')
 
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
 
-  for (const el of doc.elements) {
+  for (const el of filtered.elements) {
     await drawElement(ctx, el, row, dpi)
   }
   return canvas

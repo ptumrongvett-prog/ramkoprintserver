@@ -1,7 +1,17 @@
 import type { LabelDocument } from '../types/label'
-import { createDefaultDocument, createElement } from './defaults'
-import { applyStockSize } from './applyStock'
-import { newId } from './id'
+import { createDefaultDocument } from './defaults'
+import { fitDocumentLayout } from './reflowLabel'
+import {
+  fullBleedBorder,
+  layoutAveryAddressElements,
+  layoutGhsElements,
+  layoutGs1Elements,
+  layoutProductElements,
+  layoutShippingElements,
+} from './labelLayout'
+import { ghsPictogramSvgDataUrl, ghsToSampleData } from './ghs'
+import { udiSampleData } from './udi'
+import { findStockById, stockSizeMm } from './zebraStocks'
 
 export type LabelTemplate = {
   id: string
@@ -12,74 +22,51 @@ export type LabelTemplate = {
 }
 
 function blankOnStock(stockId: string, name: string): LabelDocument {
-  let doc = createDefaultDocument()
-  doc = applyStockSize(doc, stockId)
-  return {
-    ...doc,
+  const stock = findStockById(stockId)
+  const size = stock ? stockSizeMm(stock) : { w: 101.6, h: 50.8 }
+  return fitDocumentLayout({
+    ...createDefaultDocument(),
     name,
-    elements: [
-      {
-        id: newId('rect'),
-        type: 'rect',
-        x: 0,
-        y: 0,
-        w: doc.size.w,
-        h: doc.size.h,
-        fill: 'transparent',
-        stroke: '#0B1F1A',
-        strokeWidth: 0.3,
-      },
-    ],
-  }
+    stockId: stock?.id ?? 'custom',
+    size,
+    elements: [fullBleedBorder(size)],
+  })
+}
+
+/** Blank label at any width × height (mm). stockId is always "custom". */
+export function buildBlankCustomSize(
+  wMm: number,
+  hMm: number,
+  name?: string,
+): LabelDocument {
+  const w = Math.max(1, Math.round(wMm * 1000) / 1000)
+  const h = Math.max(1, Math.round(hMm * 1000) / 1000)
+  const size = { w, h }
+  const label =
+    name?.trim() ||
+    `Custom ${Number((w / 25.4).toFixed(3))}×${Number((h / 25.4).toFixed(3))}″`
+  return fitDocumentLayout({
+    ...createDefaultDocument(),
+    name: label,
+    stockId: 'custom',
+    size,
+    elements: [fullBleedBorder(size)],
+  })
 }
 
 function productBarcode(): LabelDocument {
-  return createDefaultDocument()
+  const doc = createDefaultDocument()
+  return fitDocumentLayout({
+    ...doc,
+    elements: layoutProductElements(doc.size),
+  })
 }
 
 function shipping4x6(): LabelDocument {
-  let doc = blankOnStock('4x6', 'Shipping 4×6')
-  const title = createElement('text', doc.size)
-  if (title.type === 'text') {
-    title.x = 6
-    title.y = 8
-    title.w = 90
-    title.h = 10
-    title.value = '{{product_name}}'
-    title.fontSize = 5
-    title.bold = true
-  }
-  const sku = createElement('text', doc.size)
-  if (sku.type === 'text') {
-    sku.x = 6
-    sku.y = 22
-    sku.w = 70
-    sku.h = 6
-    sku.value = 'SKU {{sku}}'
-    sku.fontSize = 3.2
-  }
-  const barcode = createElement('barcode', doc.size)
-  if (barcode.type === 'barcode') {
-    barcode.x = 6
-    barcode.y = 40
-    barcode.w = 70
-    barcode.h = 22
-    barcode.value = '{{sku}}-{{serial}}'
-    barcode.symbology = 'code128'
-    barcode.humanReadable = true
-  }
-  const qr = createElement('barcode', doc.size)
-  if (qr.type === 'barcode') {
-    qr.x = 82
-    qr.y = 40
-    qr.w = 28
-    qr.h = 28
-    qr.value = '{{sku}}'
-    qr.symbology = 'qrcode'
-    qr.humanReadable = false
-  }
-  return {
-    ...doc,
+  const stock = findStockById('4x6')!
+  const size = stockSizeMm(stock)
+  return fitDocumentLayout({
+    ...blankOnStock('4x6', 'Shipping 4×6'),
     sampleData: {
       product_name: 'Outbound Shipment',
       sku: 'SHIP-10042',
@@ -87,96 +74,50 @@ function shipping4x6(): LabelDocument {
       lot: 'LOT-1',
       gtin: '00012345678905',
     },
-    elements: [...doc.elements, title, sku, barcode, qr],
-  }
+    elements: layoutShippingElements(size),
+  })
 }
 
 function gs1Medical(): LabelDocument {
-  let doc = blankOnStock('4x2', 'GS1 / UDI style')
-  const title = createElement('text', doc.size)
-  if (title.type === 'text') {
-    title.x = 4
-    title.y = 3
-    title.w = 60
-    title.h = 6
-    title.value = '{{product_name}}'
-    title.fontSize = 3.5
-    title.bold = true
-  }
-  const lot = createElement('text', doc.size)
-  if (lot.type === 'text') {
-    lot.x = 4
-    lot.y = 11
-    lot.w = 55
-    lot.h = 5
-    lot.value = 'LOT {{lot}}  EXP {{expiry}}'
-    lot.fontSize = 2.6
-  }
-  const dm = createElement('barcode', doc.size)
-  if (dm.type === 'barcode') {
-    dm.x = 70
-    dm.y = 4
-    dm.w = 28
-    dm.h = 28
-    dm.value = '(01){{gtin}}(17){{expiry}}(10){{lot}}(21){{serial}}'
-    dm.symbology = 'gs1datamatrix'
-    dm.humanReadable = false
-  }
-  const hr = createElement('text', doc.size)
-  if (hr.type === 'text') {
-    hr.x = 4
-    hr.y = 36
-    hr.w = 92
-    hr.h = 10
-    hr.value = '(01){{gtin}}(17){{expiry}}(10){{lot}}(21){{serial}}'
-    hr.fontSize = 2.2
-  }
-  return {
-    ...doc,
-    sampleData: {
-      product_name: 'Sterile Device',
-      sku: 'SD-200',
-      lot: 'L77821',
-      expiry: '280101',
-      gtin: '00012345678905',
-      serial: '000001',
-    },
-    elements: [...doc.elements, title, lot, dm, hr],
-  }
+  const stock = findStockById('4x2')!
+  const size = stockSizeMm(stock)
+  return fitDocumentLayout({
+    ...blankOnStock('4x2', 'UDI / GS1 DataMatrix'),
+    sampleData: udiSampleData(),
+    elements: layoutGs1Elements(size),
+  })
+}
+
+function ghsChemical(): LabelDocument {
+  const stock = findStockById('4x2')!
+  const size = stockSizeMm(stock)
+  const sample = ghsToSampleData({
+    productName: 'Isopropanol 70%',
+    signal: 'Danger',
+    pictogramIds: ['GHS02', 'GHS07'],
+    hCodes: ['H225', 'H319'],
+    pCodes: ['P210', 'P280', 'P305+P351+P338'],
+    supplier: 'Ramko Chemicals',
+    cas: '67-63-0',
+  })
+  const elements = layoutGhsElements(size).map((el) => {
+    if (el.type === 'image' && el.name === 'GHS pictogram') {
+      return { ...el, src: ghsPictogramSvgDataUrl('GHS02') }
+    }
+    return el
+  })
+  return fitDocumentLayout({
+    ...blankOnStock('4x2', 'GHS Chemical'),
+    sampleData: sample,
+    elements,
+  })
 }
 
 function averyAddress(): LabelDocument {
-  let doc = blankOnStock('avery-5160', 'Avery 5160 Address')
-  const line1 = createElement('text', doc.size)
-  if (line1.type === 'text') {
-    line1.x = 3
-    line1.y = 4
-    line1.w = 60
-    line1.h = 5
-    line1.value = '{{product_name}}'
-    line1.fontSize = 3
-    line1.bold = true
-  }
-  const line2 = createElement('text', doc.size)
-  if (line2.type === 'text') {
-    line2.x = 3
-    line2.y = 10
-    line2.w = 60
-    line2.h = 5
-    line2.value = '{{sku}}'
-    line2.fontSize = 2.6
-  }
-  const line3 = createElement('text', doc.size)
-  if (line3.type === 'text') {
-    line3.x = 3
-    line3.y = 16
-    line3.w = 60
-    line3.h = 5
-    line3.value = 'Lot {{lot}}'
-    line3.fontSize = 2.6
-  }
-  return {
-    ...doc,
+  const stock = findStockById('avery-5160')!
+  const size = stockSizeMm(stock)
+  return fitDocumentLayout({
+    ...blankOnStock('avery-5160', 'Avery 5160 Address'),
     sampleData: {
       product_name: 'Jane Receiver',
       sku: '123 Warehouse Rd',
@@ -184,8 +125,8 @@ function averyAddress(): LabelDocument {
       gtin: '',
       serial: '',
     },
-    elements: [...doc.elements, line1, line2, line3],
-  }
+    elements: layoutAveryAddressElements(size),
+  })
 }
 
 export const LABEL_TEMPLATES: LabelTemplate[] = [
@@ -205,10 +146,17 @@ export const LABEL_TEMPLATES: LabelTemplate[] = [
   },
   {
     id: 'gs1-udi',
-    name: 'GS1 DataMatrix',
-    blurb: 'UDI-style (01)(17)(10)(21)',
+    name: 'UDI / GS1 DataMatrix',
+    blurb: 'FDA/EU DI+PI (01)(17)(10)(21)',
     stockId: '4x2',
     build: gs1Medical,
+  },
+  {
+    id: 'ghs-chemical',
+    name: 'GHS Chemical',
+    blurb: 'Signal word, H/P codes, pictogram',
+    stockId: '4x2',
+    build: ghsChemical,
   },
   {
     id: 'avery-5160',

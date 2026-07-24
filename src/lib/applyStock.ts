@@ -1,7 +1,13 @@
-import type { LabelDocument, LabelElement } from '../types/label'
+import type { LabelDocument } from '../types/label'
 import { findStockById, stockSizeMm } from './zebraStocks'
+import {
+  reflowDocumentSize,
+  reflowElementsForOrientationSwap,
+  reflowElementsForResize,
+  fitDocumentLayout,
+} from './reflowLabel'
 
-/** Apply a Zebra stock size; resize full-bleed border rect if present. */
+/** Apply a Zebra stock size; reflow objects to fit the new dimensions. */
 export function applyStockSize(
   doc: LabelDocument,
   stockId: string,
@@ -12,40 +18,31 @@ export function applyStockSize(
   }
 
   const size = stockSizeMm(stock)
-  const old = doc.size
+  if (size.w === doc.size.w && size.h === doc.size.h) {
+    return { ...doc, stockId: stock.id }
+  }
 
-  const elements = doc.elements.map((el) => {
-    if (el.type !== 'rect') return el
-    const isFullBleed =
-      Math.abs(el.x) < 0.5 &&
-      Math.abs(el.y) < 0.5 &&
-      Math.abs(el.w - old.w) < 0.5 &&
-      Math.abs(el.h - old.h) < 0.5
-    if (!isFullBleed) return el
-    return { ...el, x: 0, y: 0, w: size.w, h: size.h } as LabelElement
-  })
+  const elements = reflowElementsForResize(doc.elements, doc.size, size)
 
-  return {
+  return fitDocumentLayout({
     ...doc,
     stockId: stock.id,
     size,
     elements,
     name: doc.name.startsWith('Sample ') ? stock.name : doc.name,
-  }
+  })
 }
 
-/** Swap width/height (portrait ↔ landscape). */
+/** Swap width/height (portrait ↔ landscape) and rotate layout to match. */
 export function rotateLabelOrientation(doc: LabelDocument): LabelDocument {
-  const size = { w: doc.size.h, h: doc.size.w }
-  const elements = doc.elements.map((el) => {
-    if (el.type !== 'rect') return el
-    const isFullBleed =
-      Math.abs(el.x) < 0.5 &&
-      Math.abs(el.y) < 0.5 &&
-      Math.abs(el.w - doc.size.w) < 0.5 &&
-      Math.abs(el.h - doc.size.h) < 0.5
-    if (!isFullBleed) return el
-    return { ...el, w: size.w, h: size.h } as LabelElement
+  const newSize = { w: doc.size.h, h: doc.size.w }
+  const elements = reflowElementsForOrientationSwap(doc.elements, doc.size)
+  return fitDocumentLayout({
+    ...doc,
+    size: newSize,
+    stockId: 'custom',
+    elements,
   })
-  return { ...doc, size, stockId: 'custom', elements }
 }
+
+export { reflowDocumentSize }

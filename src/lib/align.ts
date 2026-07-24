@@ -19,20 +19,47 @@ export function alignElements(
   const selected = doc.elements.filter((e) => ids.includes(e.id))
   if (!selected.length) return doc
 
+  // 2+ selected → align relative to the selection box (BarTender-style).
+  // Single select → align to the label edges.
+  const bounds =
+    selected.length >= 2
+      ? {
+          left: Math.min(...selected.map((e) => e.x)),
+          right: Math.max(...selected.map((e) => e.x + e.w)),
+          top: Math.min(...selected.map((e) => e.y)),
+          bottom: Math.max(...selected.map((e) => e.y + e.h)),
+        }
+      : {
+          left: 0,
+          right: doc.size.w,
+          top: 0,
+          bottom: doc.size.h,
+        }
+
   const patch = (el: LabelElement): Partial<LabelElement> => {
     switch (mode) {
       case 'left':
-        return { x: 0 }
+        return { x: bounds.left }
       case 'right':
-        return { x: Math.max(0, doc.size.w - el.w) }
+        return { x: Math.max(bounds.left, bounds.right - el.w) }
       case 'center-h':
-        return { x: Math.max(0, (doc.size.w - el.w) / 2) }
+        return {
+          x: Math.max(
+            bounds.left,
+            bounds.left + (bounds.right - bounds.left - el.w) / 2,
+          ),
+        }
       case 'top':
-        return { y: 0 }
+        return { y: bounds.top }
       case 'bottom':
-        return { y: Math.max(0, doc.size.h - el.h) }
+        return { y: Math.max(bounds.top, bounds.bottom - el.h) }
       case 'middle':
-        return { y: Math.max(0, (doc.size.h - el.h) / 2) }
+        return {
+          y: Math.max(
+            bounds.top,
+            bounds.top + (bounds.bottom - bounds.top - el.h) / 2,
+          ),
+        }
     }
   }
 

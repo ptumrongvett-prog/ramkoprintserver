@@ -10,7 +10,38 @@ import {
   downloadText,
   exportBatchPdf,
 } from '../lib/exportLabel'
-import { isTauri, sendZplBrowserPrint, sendZplTcp } from '../lib/print'
+import {
+  isTauri,
+  listOsPrinters,
+  sendRawNamedPrinter,
+  sendRawTcp,
+  sendZplBrowserPrint,
+} from '../lib/print'
+import { dispatchPrint } from '../lib/printDispatch'
+import {
+  getOsPrinterName,
+  getPrinterConnection,
+  getPrinterLanguage,
+  getSerialBaud,
+  LANGUAGE_HINTS,
+  setOsPrinterName,
+  setPrinterConnection,
+  setPrinterLanguage,
+  setSerialBaud,
+  type PrinterConnection,
+  type PrinterLanguage,
+} from '../lib/printerProfile'
+import { AddDriverPanel } from './AddDriverPanel'
+import {
+  allPrinters,
+  emitterLanguage,
+  findPrinter,
+  getSelectedPrinterId,
+  popularPrinters,
+  setSelectedPrinterId,
+} from '../lib/thermalPrinters'
+import { registerFromPrintRows } from '../lib/trackTrace'
+import { isWebSerialSupported, printRawViaSerial } from '../lib/printSerial'
 import {
   appendPrintLog,
   clearPrintLog,
@@ -32,6 +63,14 @@ import {
   validateZplCmd,
 } from '../lib/automation'
 import { Gs1Helper } from './Gs1Helper'
+import {
+  initialFormValues,
+  loadPrintForm,
+  newFormField,
+  savePrintForm,
+  validateFormValues,
+  type PrintFormField,
+} from '../lib/printForms'
 
 type Props = {
   doc: LabelDocument
@@ -40,6 +79,10 @@ type Props = {
   onDocChange: (patch: Partial<LabelDocument>) => void
   onInsertField: (field: string) => void
   onApplyBarcodeValue: (value: string) => void
+  /** Rows pushed from ERP connector (Govern tab). */
+  externalRows?: DataRow[] | null
+  /** Who/what/when for Govern audit trail */
+  onAudit?: (action: 'print' | 'reprint', detail: string) => void
 }
 
 export function BatchPrintPanel({
@@ -49,6 +92,8 @@ export function BatchPrintPanel({
   onDocChange,
   onInsertField,
   onApplyBarcodeValue,
+  externalRows = null,
+  onAudit,
 }: Props) {
   const [headers, setHeaders] = useState<string[]>([])
   const [csvRows, setCsvRows] = useState<DataRow[]>([])
@@ -59,6 +104,13 @@ export function BatchPrintPanel({
   const [port, setPort] = useState(
     () => Number(localStorage.getItem('ramko-printer-port')) || 9100,
   )
+  const [printerLang, setPrinterLangState] = useState<PrinterLanguage>(() =>
+    getPrinterLanguage(),
+  )
+  const [printerConn, setPrinterConnState] = useState<PrinterConnection>(() =>
+    getPrinterConnection(),
+  )
+  const [serialBaud, setSerialBaudState] = useState(() => getSerialBaud())
   const [busy, setBusy] = useState(false)
   const [log, setLog] = useState<PrintLogEntry[]>(() => loadPrintLog())
   const [watchPath, setWatchPath] = useState(
@@ -71,12 +123,118 @@ export function BatchPrintPanel({
   const keepInPlaceRef = useRef(keepInPlace)
   const [apiPort, setApiPort] = useState(17890)
   const [apiOn, setApiOn] = useState(false)
-  const [operatorFields, setOperatorFields] = useState<Record<string, string>>(
-    () => ({ lot: '', qty: '1' }),
+  const [formFields, setFormFields] = useState<PrintFormField[]>(() =>
+    loadPrintForm(),
   )
-  const [newOpKey, setNewOpKey] = useState('')
-
+  const [operatorFields, setOperatorFields] = useState<Record<string, string>>(
+    () => initialFormValues(loadPrintForm()),
+  )
+  const [editForm, setEditForm] = useState(false)
+  const [printerId, setPrinterId] = useState(() => getSelectedPrinterId())
+  const [osPrinters, setOsPrinters] = useState<string[]>([])
+  const [osPrinterName, setOsPrinterNameState] = useState(() =>
+    getOsPrinterName(),
+  )
+  /** Simple print UI mode (maps onto connection + action). */
+  type EasyPrintMode = 'network' | 'driver' | 'browser' | 'pdf'
+  const [easyMode, setEasyMode] = useState<EasyPrintMode>(() => {
+    const c = getPrinterConnection()
+    if (c === 'os-driver') return 'driver'
+    if (c === 'browser-print') return 'browser'
+    return 'network'
+  })
+  const [showDriverSetup, setShowDriverSetup] = useState(false)
+  const [showAdvancedPrint, setShowAdvancedPrint] = useState(false)
   const opQty = operatorFields.qty ?? '1'
+  const selectedPrinter = findPrinter(printerId)
+
+  function setEasyPrintMode(mode: EasyPrintMode) {
+    setEasyMode(mode)
+    const conn: PrinterConnection =
+      mode === 'driver'
+        ? 'os-driver'
+        : mode === 'browser'
+          ? 'browser-print'
+          : mode === 'network'
+            ? 'network'
+            : getPrinterConnection() === 'auto'
+              ? 'auto'
+              : 'network'
+    if (mode !== 'pdf') {
+      setPrinterConnState(conn)
+      setPrinterConnection(conn)
+    }
+  }
+
+  function printReadiness(): { ok: boolean; detail: string } {
+    if (easyMode === 'pdf') {
+      return { ok: true, detail: 'Ready — saves a PDF you can print anywhere' }
+    }
+    if (easyMode === 'browser') {
+      return {
+        ok: true,
+        detail: 'Ready — needs Zebra Browser Print agent running',
+      }
+    }
+    if (easyMode === 'driver') {
+      if (!isTauri()) {
+        return {
+          ok: false,
+          detail: 'Need desktop app (npm run tauri:dev) for OS / Zebra drivers',
+        }
+      }
+      if (!osPrinterName.trim()) {
+        return {
+          ok: false,
+          detail: 'Pick an installed printer below (Refresh list)',
+        }
+      }
+      return {
+        ok: true,
+        detail: `Ready → ${osPrinterName}`,
+      }
+    }
+    // network
+    if (!isTauri()) {
+      return {
+        ok: false,
+        detail: 'Need desktop app for network print — or use PDF / Browser Print',
+      }
+    }
+    if (!host.trim()) {
+      return { ok: false, detail: 'Enter printer IP address' }
+    }
+    return {
+      ok: true,
+      detail: `Ready → ${host.trim()}:${port} (${printerLang.toUpperCase()})`,
+    }
+  }
+
+  async function printEasy() {
+    const formErr = validateFormValues(formFields, operatorFields)
+    if (formErr) {
+      onStatus(formErr)
+      return
+    }
+    const ready = printReadiness()
+    if (!ready.ok) {
+      onStatus(ready.detail)
+      return
+    }
+    if (easyMode === 'pdf') {
+      await exportPdfBatch()
+      return
+    }
+    if (easyMode === 'driver') {
+      await printViaOsDriver()
+      return
+    }
+    if (easyMode === 'browser') {
+      await printBrowserPrint()
+      return
+    }
+    await printTcp()
+  }
 
   useEffect(() => {
     keepInPlaceRef.current = keepInPlace
@@ -123,8 +281,8 @@ export function BatchPrintPanel({
       const leaveInPlace = keepInPlaceRef.current
       const afterOk = leaveInPlace ? 'kept in place' : '→ processed/'
       try {
-        if (payload.kind === 'zpl') {
-          await sendZplTcp(host, port, payload.contents)
+        if (payload.kind === 'zpl' || payload.kind === 'tspl') {
+          await sendRawTcp(host, port, payload.contents)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
           setLog(
             appendPrintLog({
@@ -137,7 +295,7 @@ export function BatchPrintPanel({
               note: payload.path,
             }),
           )
-          onStatus(`Watch: printed ZPL ${afterOk}`)
+          onStatus(`Watch: printed ${payload.kind.toUpperCase()} ${afterOk}`)
           return
         }
         if (payload.kind === 'csv') {
@@ -150,7 +308,7 @@ export function BatchPrintPanel({
           )
           const jobs = expandByQty(merged, opQty)
           const zpl = await batchToZpl(doc, jobs)
-          await sendZplTcp(host, port, zpl)
+          await sendRawTcp(host, port, zpl)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
           setLog(
             appendPrintLog({
@@ -177,7 +335,7 @@ export function BatchPrintPanel({
           )
           const jobs = expandByQty(merged, opQty)
           const zpl = await batchToZpl(doc, jobs)
-          await sendZplTcp(host, port, zpl)
+          await sendRawTcp(host, port, zpl)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
           setLog(
             appendPrintLog({
@@ -233,6 +391,29 @@ export function BatchPrintPanel({
     })
   }, [])
 
+  async function refreshOsPrinters() {
+    try {
+      const list = await listOsPrinters()
+      setOsPrinters(list)
+      if (!osPrinterName && list.length) {
+        const zebra =
+          list.find((n) => /zebra/i.test(n)) ??
+          list.find((n) => /zdesigner|zd\d|zt\d|gk\d|gc\d/i.test(n))
+        if (zebra) {
+          setOsPrinterNameState(zebra)
+          setOsPrinterName(zebra)
+        }
+      }
+      onStatus(
+        list.length
+          ? `Found ${list.length} OS printer(s)`
+          : 'No OS printers found — install Zebra Setup Utilities',
+      )
+    } catch (e) {
+      onStatus(e instanceof Error ? e.message : 'Could not list OS printers')
+    }
+  }
+
   function applyRows(h: string[], rows: DataRow[], label: string) {
     setHeaders(h)
     setCsvRows(rows)
@@ -243,6 +424,13 @@ export function BatchPrintPanel({
     )
     onStatus(`${label}: ${rows.length} rows`)
   }
+
+  useEffect(() => {
+    if (!externalRows?.length) return
+    const h = Object.keys(externalRows[0] ?? {})
+    applyRows(h, externalRows, 'ERP')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalRows])
 
   function loadDataFile(file: File) {
     const name = file.name.toLowerCase()
@@ -309,6 +497,15 @@ export function BatchPrintPanel({
         note,
       }),
     )
+    onAudit?.(
+      'print',
+      `${doc.name} · ${method} · ${copies} label(s)${note ? ` · ${note}` : ''}`,
+    )
+    try {
+      registerFromPrintRows(printRows(), { note: `print:${method}` })
+    } catch {
+      /* ledger optional */
+    }
   }
 
   function printRows(): DataRow[] {
@@ -365,13 +562,88 @@ export function BatchPrintPanel({
     try {
       setBusy(true)
       const rows = printRows()
-      const zpl = await batchToZpl(doc, rows)
-      await validateZplCmd(zpl)
-      await sendZplTcp(host.trim(), port, zpl)
-      logJob('tcp', zpl, rows.length)
-      onStatus(`Sent ${rows.length} labels to ${host}:${port}`)
+      const lang = printerLang
+      const payload =
+        lang === 'tspl'
+          ? await batchToTspl(doc, rows)
+          : await batchToZpl(doc, rows)
+      await sendRawTcp(host.trim(), port, payload)
+      logJob('tcp', payload, rows.length, `${lang.toUpperCase()} → ${host}:${port}`)
+      onStatus(`Sent ${rows.length} label(s) via TCP (${lang.toUpperCase()})`)
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'TCP print failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function printUsbSerial() {
+    try {
+      setBusy(true)
+      const rows = printRows()
+      const lang = printerLang
+      const payload =
+        lang === 'tspl'
+          ? await batchToTspl(doc, rows)
+          : await batchToZpl(doc, rows)
+      const detail = await printRawViaSerial(payload, serialBaud)
+      logJob('tcp', payload, rows.length, detail)
+      onStatus(`Sent ${rows.length} label(s) — ${detail}`)
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'USB serial print failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function printViaOsDriver() {
+    try {
+      setBusy(true)
+      if (!osPrinterName.trim()) {
+        onStatus('Select an OS / Zebra printer first (Refresh list)')
+        return
+      }
+      const rows = printRows()
+      const payload =
+        printerLang === 'tspl'
+          ? await batchToTspl(doc, rows)
+          : await batchToZpl(doc, rows)
+      await sendRawNamedPrinter(osPrinterName.trim(), payload)
+      logJob('tcp', payload, rows.length, `os-driver:${osPrinterName}`)
+      onStatus(
+        `Sent ${rows.length} label(s) via OS driver → ${osPrinterName}`,
+      )
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'OS driver print failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function printSmart() {
+    try {
+      setBusy(true)
+      const rows = printRows()
+      const result = await dispatchPrint({
+        doc,
+        rows,
+        host: host.trim(),
+        port,
+        lang: printerLang,
+        connection: printerConn,
+        osPrinterName,
+      })
+      logJob(
+        result.method === 'browser-print' ? 'browser-print' : 'tcp',
+        result.payload,
+        rows.length,
+        result.detail,
+      )
+      onStatus(
+        `Printed ${rows.length} label(s) via ${result.method} (${result.detail})`,
+      )
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Print failed')
     } finally {
       setBusy(false)
     }
@@ -424,8 +696,22 @@ export function BatchPrintPanel({
     try {
       setBusy(true)
       if (isTauri()) {
-        await sendZplTcp(entry.host || host, entry.port || port, entry.zpl)
-        logJob('tcp', entry.zpl, entry.copies, `reprint of ${entry.id}`)
+        await sendRawTcp(entry.host || host, entry.port || port, entry.zpl)
+        setLog(
+          appendPrintLog({
+            labelName: entry.labelName,
+            method: 'tcp',
+            copies: entry.copies,
+            host: entry.host || host,
+            port: entry.port || port,
+            zpl: entry.zpl,
+            note: `reprint of ${entry.id}`,
+          }),
+        )
+        onAudit?.(
+          'reprint',
+          `${entry.labelName} · reprint of ${entry.id} · ${entry.copies} label(s)`,
+        )
         onStatus(`Reprinted ${entry.copies} label(s)`)
       } else {
         downloadText(entry.zpl, `reprint-${entry.id}.zpl`)
@@ -483,12 +769,173 @@ export function BatchPrintPanel({
 
   const serial = doc.serial
   const jobCount = printRows().length
+  const ready = printReadiness()
 
   return (
     <div className="batch-embed">
-      <section>
-        <h2>Batch / CSV / Excel</h2>
-        <p className="hint">Load data → preview → PDF batch or ZPL print.</p>
+      <section className="print-control">
+        <header className="print-control-head">
+          <h2 className="print-control-title">Print</h2>
+          <p className="print-control-summary">
+            <span className="print-chip">{jobCount} label{jobCount === 1 ? '' : 's'}</span>
+            <span className="print-chip">
+              {csvRows.length ? 'CSV data' : 'Sample data'}
+            </span>
+            <span className="print-chip">{printerLang.toUpperCase()}</span>
+            {selectedPrinter && (
+              <span className="print-chip">
+                {selectedPrinter.brand} {selectedPrinter.model}
+              </span>
+            )}
+          </p>
+        </header>
+
+        <label className="field-stack print-field">
+          How to print
+          <select
+            className="input input-lg"
+            value={easyMode}
+            onChange={(e) =>
+              setEasyPrintMode(e.target.value as typeof easyMode)
+            }
+          >
+            <option value="network">Network — printer IP (port 9100)</option>
+            <option value="driver">Installed OS / Zebra driver</option>
+            <option value="browser">Zebra Browser Print</option>
+            <option value="pdf">Save PDF (print later)</option>
+          </select>
+        </label>
+
+        {easyMode === 'network' && (
+          <div className="print-field-stack">
+            <label className="field-stack print-field">
+              Printer IP
+              <input
+                className="input input-lg"
+                value={host}
+                placeholder="192.168.1.50"
+                onChange={(e) => setHost(e.target.value)}
+              />
+            </label>
+            <label className="field-stack print-field">
+              Port
+              <input
+                className="input input-lg"
+                type="number"
+                value={port}
+                onChange={(e) => setPort(Number(e.target.value) || 9100)}
+              />
+            </label>
+          </div>
+        )}
+
+        {easyMode === 'driver' && (
+          <div className="print-field-stack">
+            <label className="field-stack print-field">
+              Installed printer
+              <select
+                className="input input-lg"
+                value={osPrinterName}
+                onChange={(e) => {
+                  setOsPrinterNameState(e.target.value)
+                  setOsPrinterName(e.target.value)
+                }}
+              >
+                <option value="">— Select printer —</option>
+                {osPrinters.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="print-inline-actions">
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={!isTauri()}
+                onClick={() => void refreshOsPrinters()}
+              >
+                Refresh list
+              </button>
+              <button
+                type="button"
+                className="btn btn-subtle"
+                onClick={() => setShowDriverSetup((v) => !v)}
+              >
+                {showDriverSetup ? 'Hide setup' : 'Install driver…'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {easyMode === 'browser' && (
+          <p className="print-help">
+            Keep Zebra Browser Print running, then press Print.
+          </p>
+        )}
+
+        {easyMode === 'pdf' && (
+          <p className="print-help">
+            Saves a PDF you can open and print with any printer.
+          </p>
+        )}
+
+        <div className="print-field-stack print-field-stack-2">
+          <label className="field-stack print-field">
+            Copies
+            <input
+              className="input input-lg"
+              type="number"
+              min={1}
+              value={opQty}
+              onChange={(e) =>
+                setOperatorFields((prev) => ({
+                  ...prev,
+                  qty: e.target.value,
+                }))
+              }
+            />
+          </label>
+          <label className="field-stack print-field">
+            Language
+            <select
+              className="input input-lg"
+              value={printerLang}
+              onChange={(e) => {
+                const v = e.target.value as PrinterLanguage
+                setPrinterLangState(v)
+                setPrinterLanguage(v)
+              }}
+            >
+              <option value="zpl">ZPL (Zebra)</option>
+              <option value="tspl">TSPL (TSC/Godex)</option>
+            </select>
+          </label>
+        </div>
+
+        <p
+          className={`print-ready${ready.ok ? ' is-ok' : ' is-blocked'}`}
+          role="status"
+        >
+          {ready.detail}
+        </p>
+
+        <button
+          type="button"
+          className="btn btn-primary print-go-btn"
+          disabled={busy || !ready.ok}
+          onClick={() => void printEasy()}
+        >
+          {busy ? 'Printing…' : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
+        </button>
+      </section>
+
+      <section className="data-section">
+        <h2>Data</h2>
+        <p className="section-lead">
+          Load a spreadsheet, then print with the button above.
+        </p>
         <div className="stack-btns">
           <label className="btn btn-secondary file-btn wide">
             Load CSV / Excel
@@ -554,71 +1001,217 @@ export function BatchPrintPanel({
         </div>
       </section>
 
-      <section>
-        <h2>Operator form</h2>
-        <p className="hint">
-          Print-time prompts merged into every row (like BarTender data entry).
-          Qty controls copies.
+      <section className="data-section">
+        <h2>Print form</h2>
+        <p className="section-lead">
+          Fill these before printing — values merge into every label row.
         </p>
-        {Object.entries(operatorFields).map(([key, value]) => (
-          <label className="field-stack" key={key}>
-            {key === 'qty' ? 'Qty (copies)' : key}
-            <input
-              className="input"
-              type={key === 'qty' ? 'number' : 'text'}
-              min={key === 'qty' ? 1 : undefined}
-              value={value}
-              placeholder={key === 'lot' ? 'LOT-42' : key}
-              onChange={(e) =>
-                setOperatorFields((prev) => ({
-                  ...prev,
-                  [key]: e.target.value,
-                }))
-              }
-            />
-          </label>
-        ))}
-        <div className="row2">
-          <label className="field-stack">
-            Add prompt
-            <input
-              className="input"
-              value={newOpKey}
-              placeholder="operator_id"
-              onChange={(e) => setNewOpKey(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  const key = newOpKey.trim().replace(/\s+/g, '_')
-                  if (!key || key in operatorFields) {
-                    setNewOpKey('')
-                    return
+        {formFields.map((f) => {
+          const value = operatorFields[f.key] ?? ''
+          if (f.type === 'checkbox') {
+            return (
+              <label className="check" key={f.id}>
+                <input
+                  type="checkbox"
+                  checked={value === 'true'}
+                  onChange={(e) =>
+                    setOperatorFields((prev) => ({
+                      ...prev,
+                      [f.key]: e.target.checked ? 'true' : 'false',
+                    }))
                   }
-                  setOperatorFields((prev) => ({ ...prev, [key]: '' }))
-                  setNewOpKey('')
+                />
+                {f.label}
+                {f.required ? ' *' : ''}
+              </label>
+            )
+          }
+          if (f.type === 'select') {
+            const opts = (f.options ?? '')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+            return (
+              <label className="field-stack" key={f.id}>
+                {f.label}
+                {f.required ? ' *' : ''}
+                <select
+                  className="input"
+                  value={value}
+                  onChange={(e) =>
+                    setOperatorFields((prev) => ({
+                      ...prev,
+                      [f.key]: e.target.value,
+                    }))
+                  }
+                >
+                  <option value="">—</option>
+                  {opts.map((o) => (
+                    <option key={o} value={o}>
+                      {o}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )
+          }
+          if (f.type === 'textarea') {
+            return (
+              <label className="field-stack" key={f.id}>
+                {f.label}
+                {f.required ? ' *' : ''}
+                <textarea
+                  className="input"
+                  rows={3}
+                  value={value}
+                  placeholder={f.placeholder}
+                  onChange={(e) =>
+                    setOperatorFields((prev) => ({
+                      ...prev,
+                      [f.key]: e.target.value,
+                    }))
+                  }
+                />
+              </label>
+            )
+          }
+          return (
+            <label className="field-stack" key={f.id}>
+              {f.label}
+              {f.required ? ' *' : ''}
+              <input
+                className="input"
+                type={
+                  f.type === 'number'
+                    ? 'number'
+                    : f.type === 'date'
+                      ? 'date'
+                      : 'text'
                 }
-              }}
-            />
-          </label>
-          <div className="field-stack">
-            <span>&nbsp;</span>
+                value={value}
+                placeholder={f.placeholder}
+                onChange={(e) =>
+                  setOperatorFields((prev) => ({
+                    ...prev,
+                    [f.key]: e.target.value,
+                  }))
+                }
+              />
+            </label>
+          )
+        })}
+        <button
+          type="button"
+          className="btn btn-subtle btn-sm"
+          onClick={() => setEditForm((v) => !v)}
+        >
+          {editForm ? 'Done editing form' : 'Edit form fields…'}
+        </button>
+        {editForm && (
+          <div className="form-builder">
+            {formFields.map((f, i) => (
+              <div key={f.id} className="form-builder-row">
+                <input
+                  className="input"
+                  value={f.label}
+                  onChange={(e) => {
+                    const next = [...formFields]
+                    next[i] = { ...f, label: e.target.value }
+                    setFormFields(next)
+                    savePrintForm(next)
+                  }}
+                  placeholder="Label"
+                />
+                <input
+                  className="input"
+                  value={f.key}
+                  onChange={(e) => {
+                    const next = [...formFields]
+                    next[i] = {
+                      ...f,
+                      key: e.target.value.replace(/\s+/g, '_'),
+                    }
+                    setFormFields(next)
+                    savePrintForm(next)
+                  }}
+                  placeholder="field_key"
+                />
+                <select
+                  className="input"
+                  value={f.type}
+                  onChange={(e) => {
+                    const next = [...formFields]
+                    next[i] = {
+                      ...f,
+                      type: e.target.value as PrintFormField['type'],
+                    }
+                    setFormFields(next)
+                    savePrintForm(next)
+                  }}
+                >
+                  <option value="text">Text</option>
+                  <option value="number">Number</option>
+                  <option value="select">Select</option>
+                  <option value="checkbox">Checkbox</option>
+                  <option value="date">Date</option>
+                  <option value="textarea">Text area</option>
+                </select>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(f.required)}
+                    onChange={(e) => {
+                      const next = [...formFields]
+                      next[i] = { ...f, required: e.target.checked }
+                      setFormFields(next)
+                      savePrintForm(next)
+                    }}
+                  />
+                  Req
+                </label>
+                {f.type === 'select' && (
+                  <input
+                    className="input"
+                    value={f.options ?? ''}
+                    placeholder="opt1,opt2"
+                    onChange={(e) => {
+                      const next = [...formFields]
+                      next[i] = { ...f, options: e.target.value }
+                      setFormFields(next)
+                      savePrintForm(next)
+                    }}
+                  />
+                )}
+                <button
+                  type="button"
+                  className="btn btn-subtle btn-sm"
+                  onClick={() => {
+                    const next = formFields.filter((x) => x.id !== f.id)
+                    setFormFields(next)
+                    savePrintForm(next)
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
             <button
               type="button"
-              className="btn btn-outline btn-sm"
+              className="btn btn-outline"
               onClick={() => {
-                const key = newOpKey.trim().replace(/\s+/g, '_')
-                if (!key || key in operatorFields) {
-                  setNewOpKey('')
-                  return
-                }
-                setOperatorFields((prev) => ({ ...prev, [key]: '' }))
-                setNewOpKey('')
+                const next = [...formFields, newFormField()]
+                setFormFields(next)
+                savePrintForm(next)
+                setOperatorFields((prev) => ({
+                  ...prev,
+                  ...initialFormValues([next[next.length - 1]!]),
+                }))
               }}
             >
-              Add
+              + Add field
             </button>
           </div>
-        </div>
+        )}
       </section>
 
       <section>
@@ -679,188 +1272,170 @@ export function BatchPrintPanel({
       </section>
 
       <section>
-        <h2>Export / Print</h2>
-        <div className="stack-btns">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={busy}
-            onClick={exportPdfBatch}
-          >
-            Export PDF batch ({jobCount})
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline"
-            disabled={busy}
-            onClick={downloadZpl}
-          >
-            Download ZPL batch
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline"
-            disabled={busy}
-            onClick={downloadTspl}
-          >
-            Download TSPL batch
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline"
-            disabled={busy}
-            onClick={printBrowserPrint}
-          >
-            Zebra Browser Print
-          </button>
-        </div>
-      </section>
-
-      <section>
-        <h2>TCP :9100</h2>
-        <div className="row2">
-          <label className="field-stack">
-            Printer IP
-            <input
-              className="input"
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-            />
-          </label>
-          <label className="field-stack">
-            Port
-            <input
-              className="input"
-              type="number"
-              value={port}
-              onChange={(e) => setPort(Number(e.target.value) || 9100)}
-            />
-          </label>
-        </div>
-        <div className="stack-btns">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy || !isTauri()}
-            onClick={printTcp}
-          >
-            Send ZPL over TCP
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline"
-            disabled={busy}
-            onClick={() => proveZpl(false)}
-          >
-            Validate prove-out ZPL
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={busy || !isTauri()}
-            onClick={() => proveZpl(true)}
-          >
-            Prove: send test label
-          </button>
-        </div>
-        {!isTauri() && (
-          <p className="hint">
-            TCP / watch / API need <code>npm run tauri:dev</code>
-          </p>
-        )}
+        <h2>Printer model</h2>
         <p className="hint">
-          Prove sends a known-good Ramko Track label to {host}:{port} (4×2″ @
-          203 DPI).
+          Sets language + DPI. Use <strong>Print</strong> at the top to send jobs.
         </p>
-      </section>
-
-      <section>
-        <h2>Watch folder</h2>
         <label className="field-stack">
-          Folder path
-          <input
+          Model
+          <select
             className="input"
-            value={watchPath}
-            placeholder="/Users/you/Labels/in"
-            onChange={(e) => setWatchPath(e.target.value)}
-            disabled={!isTauri()}
-          />
-        </label>
-        <div className="stack-btns">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={!isTauri()}
-            onClick={toggleWatch}
+            value={printerId}
+            onChange={(e) => {
+              const id = e.target.value
+              setPrinterId(id)
+              setSelectedPrinterId(id)
+              const p = findPrinter(id)
+              if (!p) return
+              const lang = emitterLanguage(p.language)
+              setPrinterLangState(lang)
+              setPrinterLanguage(lang)
+              setPort(p.port)
+              onDocChange({ dpi: p.dpi })
+              onStatus(
+                `${p.brand} ${p.model} → ${lang.toUpperCase()} @ ${p.dpi} DPI — ${p.notes}`,
+              )
+            }}
           >
-            {watching ? 'Stop watching' : 'Start watching'}
-          </button>
-        </div>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={keepInPlace}
-            onChange={(e) => setKeepInPlace(e.target.checked)}
-            disabled={!isTauri()}
-          />
-          Keep files in place (don’t move to processed/failed)
-        </label>
-        <p className="hint">
-          Drop .csv / .json / .zpl → TCP print.
-          {keepInPlace ? (
-            <> Files stay in the watch folder.</>
-          ) : (
-            <>
-              {' '}
-              Moves to <code>processed/</code> only on success; failures go to{' '}
-              <code>failed/</code>.
-            </>
+            <optgroup label="Most popular">
+              {popularPrinters().map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.brand} {p.model} ({p.language}, {p.dpi} DPI)
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="All catalog">
+              {allPrinters().map((p) => (
+                <option key={`all-${p.id}`} value={p.id}>
+                  {p.brand} {p.model}
+                  {p.custom ? ' · mine' : ''}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+          {selectedPrinter && (
+            <span className="hint">{selectedPrinter.notes}</span>
           )}
-        </p>
-      </section>
-
-      <Gs1Helper
-        sampleData={doc.sampleData}
-        onApplyToBarcode={onApplyBarcodeValue}
-        onStatus={onStatus}
-      />
-
-      <section>
-        <h2>REST print API</h2>
-        <label className="field-stack">
-          Listen port
-          <input
-            className="input"
-            type="number"
-            value={apiPort}
-            onChange={(e) => setApiPort(Number(e.target.value) || 17890)}
-            disabled={!isTauri() || apiOn}
-          />
         </label>
-        <div className="stack-btns">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={!isTauri()}
-            onClick={toggleApi}
-          >
-            {apiOn ? 'Stop API' : 'Start API'}
-          </button>
-        </div>
-        <p className="hint">
-          Headless POST http://127.0.0.1:{apiPort}/v1/print
-          <br />
-          Raw: {`{"zpl":"^XA...^XZ"}`}
-          <br />
-          Rows: {`{"rows":[{"sku":"A"}],"template":{…}}`} — merged + printed in
-          Rust (UI not required).
-          <br />
-          Or register current template, then {`{"rows":[…]}`} only.
-        </p>
+
+        {(showDriverSetup || easyMode === 'driver') && (
+          <div className="zebra-driver-box">
+            <AddDriverPanel
+              selectedId={printerId}
+              onSelectPrinter={(p) => {
+                setPrinterId(p.id)
+                setSelectedPrinterId(p.id)
+                const lang = emitterLanguage(p.language)
+                setPrinterLangState(lang)
+                setPrinterLanguage(lang)
+                setPort(p.port)
+                onDocChange({ dpi: p.dpi })
+                setEasyPrintMode('driver')
+              }}
+              osPrinters={osPrinters}
+              osPrinterName={osPrinterName}
+              onOsPrinterName={(name) => {
+                setOsPrinterNameState(name)
+                setOsPrinterName(name)
+                if (name) setEasyPrintMode('driver')
+              }}
+              onRefreshOsPrinters={() => void refreshOsPrinters()}
+              onStatus={onStatus}
+            />
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="btn btn-subtle btn-sm"
+          onClick={() => setShowAdvancedPrint((v) => !v)}
+        >
+          {showAdvancedPrint ? 'Hide advanced print' : 'Advanced print options'}
+        </button>
+
+        {showAdvancedPrint && (
+          <div className="advanced-print">
+            <p className="hint">{LANGUAGE_HINTS[printerLang]}</p>
+            <label className="field-stack">
+              Connection (auto-dispatch)
+              <select
+                className="input"
+                value={printerConn}
+                onChange={(e) => {
+                  const v = e.target.value as PrinterConnection
+                  setPrinterConnState(v)
+                  setPrinterConnection(v)
+                  if (v === 'os-driver') setEasyMode('driver')
+                  else if (v === 'browser-print') setEasyMode('browser')
+                  else if (v === 'network' || v === 'auto') setEasyMode('network')
+                }}
+              >
+                <option value="auto">
+                  Auto (OS driver → TCP → USB → Browser Print)
+                </option>
+                <option value="os-driver">OS / Zebra driver</option>
+                <option value="network">Network IP only</option>
+                <option value="usb-serial">USB serial only</option>
+                <option value="browser-print">Browser Print only</option>
+              </select>
+            </label>
+            {isWebSerialSupported() && (
+              <label className="field-stack">
+                USB serial baud
+                <input
+                  className="input"
+                  type="number"
+                  value={serialBaud}
+                  onChange={(e) => {
+                    const b = Number(e.target.value) || 9600
+                    setSerialBaudState(b)
+                    setSerialBaud(b)
+                  }}
+                />
+              </label>
+            )}
+            <div className="stack-btns">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => void printSmart()}
+              >
+                Auto-dispatch print ({jobCount})
+              </button>
+              {isWebSerialSupported() && (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={busy}
+                  onClick={() => void printUsbSerial()}
+                >
+                  USB serial
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={busy}
+                onClick={() => void downloadZpl()}
+              >
+                Download ZPL
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={busy}
+                onClick={() => void downloadTspl()}
+              >
+                Download TSPL
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       <section>
-        <h2>Print log / reprint</h2>
+        <h2>Recent prints</h2>
         {!log.length && <p className="hint">No jobs yet.</p>}
         <ul className="log-list">
           {log.slice(0, 12).map((e) => (
@@ -897,6 +1472,98 @@ export function BatchPrintPanel({
           </button>
         )}
       </section>
+
+      <details className="more-tools">
+        <summary>More tools — GS1, watch folder, API, test print</summary>
+
+        <Gs1Helper
+          sampleData={doc.sampleData}
+          onApplyToBarcode={onApplyBarcodeValue}
+          onStatus={onStatus}
+        />
+
+        <div className="more-tools-block">
+          <h3>Test print</h3>
+          <div className="stack-btns">
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={busy}
+              onClick={() => proveZpl(false)}
+            >
+              Validate ZPL
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy || !isTauri()}
+              onClick={() => proveZpl(true)}
+            >
+              Send test label (TCP)
+            </button>
+          </div>
+        </div>
+
+        <div className="more-tools-block">
+          <h3>Watch folder</h3>
+          <label className="field-stack">
+            Folder path
+            <input
+              className="input"
+              value={watchPath}
+              placeholder="/Users/you/Labels/in"
+              onChange={(e) => setWatchPath(e.target.value)}
+              disabled={!isTauri()}
+            />
+          </label>
+          <div className="stack-btns">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={!isTauri()}
+              onClick={toggleWatch}
+            >
+              {watching ? 'Stop watching' : 'Start watching'}
+            </button>
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={keepInPlace}
+              onChange={(e) => setKeepInPlace(e.target.checked)}
+              disabled={!isTauri()}
+            />
+            Keep files in place
+          </label>
+        </div>
+
+        <div className="more-tools-block">
+          <h3>REST print API</h3>
+          <label className="field-stack">
+            Listen port
+            <input
+              className="input"
+              type="number"
+              value={apiPort}
+              onChange={(e) => setApiPort(Number(e.target.value) || 17890)}
+              disabled={!isTauri() || apiOn}
+            />
+          </label>
+          <div className="stack-btns">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={!isTauri()}
+              onClick={toggleApi}
+            >
+              {apiOn ? 'Stop API' : 'Start API'}
+            </button>
+          </div>
+          <p className="hint">
+            POST http://127.0.0.1:{apiPort}/v1/print
+          </p>
+        </div>
+      </details>
     </div>
   )
 }

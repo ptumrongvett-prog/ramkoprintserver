@@ -11,6 +11,7 @@
 | Change log | `CHANGELOG.md` |
 | Date of this note | **2026-07-23** |
 | Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors |
+| Accountability | Local audit + optional **HTTP audit sync**. PIN login available (lock off by default). SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
 
 ---
 
@@ -177,6 +178,8 @@ npm run build
 
 ## 7. What’s NOT done (backlog)
 
+**Full BarTender gap list:** see **[BARTENDER-GAP.md](./BARTENDER-GAP.md)** (Starter → Automation → Enterprise).
+
 ### P0 — Production gates
 1. **Test on a real Zebra** (ZPL coords/DPI)
 2. **Windows** `tauri:build` smoke test
@@ -186,16 +189,19 @@ npm run build
 4. SQL/ODBC / Google Sheets connectors
 5. EPL emitter; serial/USB / WebBluetooth paths
 6. TSPL images / richer font sizing
+7. Richer print-time forms (vs BarTender form designer)
 
 ### P2 — Designer polish
-7. Multi-select + align to selection
-8. Table element; text auto-fit
-9. `.ramko` zip package
-10. Wire or remove unused **DesignRibbon**
+8. ~~Multi-select + align to selection~~ **Done** (Shift+click, ⌘A, multi-drag, align toolbar)
+9. Table element; text auto-fit
+10. `.ramko` zip package
+11. Wire or remove unused **DesignRibbon**
+12. Intelligent-Template–lite (conditional objects / rules)
 
 ### P3 — Enterprise / Track
-11. Template versioning + approvals, SSO, audit
-12. Full UDI / GHS packs, RFID
+13. ~~Local library + audit + intelligent rules + ERP HTTP + automation + print queue~~ **Done (Govern)**
+14. ~~UDI / GHS packs + local Track & Trace ledger + popular thermal printer catalog~~ **Done** — still missing SSO, shared SQL, Print Portal, RFID, official GHS UN artwork, FDA GUDID API submit
+15. Cloud/SSO Print Portal + hosted inventory T&T (only if buyers need)
 
 ---
 
@@ -208,7 +214,10 @@ npm run build
 | White screen / theme.js | Clear `node_modules/.vite` |
 | Node engine | Node 20.18; Vite **5.4** |
 | TCP/watch/API in browser only | Need Tauri |
-| No real printer verified | ZPL/TSPL generated, not hardware-validated |
+| No real printer verified | ZPL/TSPL generated, not hardware-validated — do not demo live print until TCP/OS driver works on your Zebra |
+| Zebra `.exe` drivers | EULA-gated on zebra.com — app links to official pages only; run `./scripts/check-zebra-links.sh` |
+| Login disabled | `ACCESS_LOGIN_ENABLED = false` — audit user shows local session (admin), not named operators |
+| Accountability scope | Print/reprint now write Govern audit; data is **localStorage only** (clears with browser profile) |
 | Some symbologies → ZPL fallback | Unsupported natives may emit ^BC Code128 of resolved text |
 | Italic/underline in ZPL | Preview/PNG/PDF only |
 | Date/time in Rust ZPL | UTC when no source field |

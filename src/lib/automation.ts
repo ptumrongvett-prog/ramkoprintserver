@@ -5,7 +5,7 @@ import { isTauri } from './print'
 export type WatchDropPayload = {
   path: string
   contents: string
-  kind: 'csv' | 'json' | 'zpl' | 'other'
+  kind: 'csv' | 'json' | 'zpl' | 'tspl' | 'other'
 }
 
 export type WatchErrorPayload = {

@@ -1,10 +1,12 @@
 import { canRedo, canUndo, type DocHistory } from '../lib/history'
+import type { AlignMode } from '../lib/align'
 import type { ElementType } from '../types/label'
 
 type Props = {
   history: DocHistory
   hasClipboard: boolean
   hasSelection: boolean
+  multiSelect?: boolean
   selectionLabel?: string
   zoomPct: number
   zoomMin: boolean
@@ -18,9 +20,12 @@ type Props = {
   onZoomReset: () => void
   onAddBarcode: () => void
   onAdd: (type: ElementType) => void
+  /** Open symbology picker (optional — barcode still adds like text/box). */
+  onPickBarcodeType?: () => void
   onDuplicate: () => void
   onPaste: () => void
   onDelete: () => void
+  onAlign?: (mode: AlignMode) => void
   onToggleSnap: () => void
   onToggleGrid: () => void
 }
@@ -30,6 +35,7 @@ export function CanvasToolbar({
   history,
   hasClipboard,
   hasSelection,
+  multiSelect = false,
   selectionLabel,
   zoomPct,
   zoomMin,
@@ -43,9 +49,11 @@ export function CanvasToolbar({
   onZoomReset,
   onAddBarcode,
   onAdd,
+  onPickBarcodeType,
   onDuplicate,
   onPaste,
   onDelete,
+  onAlign,
   onToggleSnap,
   onToggleGrid,
 }: Props) {
@@ -56,6 +64,7 @@ export function CanvasToolbar({
           type="button"
           className="mini-btn mini-btn-primary"
           onClick={onAddBarcode}
+          title="Add Code 128 barcode (same as text/box)"
         >
           + Barcode
         </button>
@@ -72,6 +81,22 @@ export function CanvasToolbar({
         >
           + Image
         </button>
+        <button type="button" className="mini-btn" onClick={() => onAdd('table')}>
+          + Table
+        </button>
+        <button type="button" className="mini-btn" onClick={() => onAdd('rfid')}>
+          + RFID
+        </button>
+        {onPickBarcodeType && (
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={onPickBarcodeType}
+            title="Choose barcode / QR symbology"
+          >
+            Barcode type…
+          </button>
+        )}
       </div>
 
       <div className="toolbar-cluster">
@@ -139,13 +164,40 @@ export function CanvasToolbar({
         </button>
       </div>
 
+      {multiSelect && onAlign && (
+        <div className="toolbar-cluster" aria-label="Align selection">
+          {(
+            [
+              ['left', 'L', 'Align left'],
+              ['center-h', 'C', 'Align centers'],
+              ['right', 'R', 'Align right'],
+              ['top', 'T', 'Align top'],
+              ['middle', 'M', 'Align middle'],
+              ['bottom', 'B', 'Align bottom'],
+            ] as const
+          ).map(([mode, label, title]) => (
+            <button
+              key={mode}
+              type="button"
+              className="mini-btn"
+              onClick={() => onAlign(mode)}
+              title={title}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="toolbar-cluster toolbar-end">
         {selectionLabel ? (
-          <span className="selection-pill" title="Selected object">
+          <span className="selection-pill" title="Selected object(s)">
             {selectionLabel}
           </span>
         ) : (
-          <span className="selection-pill muted">Click any object to edit</span>
+          <span className="selection-pill muted">
+            Click · Shift+click multi
+          </span>
         )}
         <button
           type="button"

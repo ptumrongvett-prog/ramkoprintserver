@@ -38,6 +38,13 @@ export type BarcodeSymbology =
   | 'hibccode128'
   | 'hibcdatamatrix'
 
+/** Intelligent Templates lite — show/hide object from row data. */
+export type VisibilityRule = {
+  field: string
+  op: 'eq' | 'neq' | 'contains' | 'empty' | 'notEmpty'
+  value?: string
+}
+
 export type LabelElementBase = {
   id: string
   x: number
@@ -45,6 +52,8 @@ export type LabelElementBase = {
   w: number
   h: number
   rotation?: number
+  /** When set, object is printed/exported only if the rule matches the data row. */
+  visibleWhen?: VisibilityRule
 }
 
 export type TextElement = LabelElementBase & {
@@ -57,6 +66,10 @@ export type TextElement = LabelElementBase & {
   underline?: boolean
   color?: string
   align?: 'left' | 'center' | 'right'
+  /** Shrink font to fit box width/height at preview & print. */
+  autoFit?: boolean
+  /** Floor font size (mm) when autoFit is on. */
+  minFontSize?: number
 }
 
 export type RectElement = LabelElementBase & {
@@ -99,6 +112,33 @@ export type DateTimeElement = LabelElementBase & {
   align?: 'left' | 'center' | 'right'
   /** If set, parse this data field as a date; otherwise use wall clock at print/preview. */
   sourceField?: string
+  autoFit?: boolean
+  minFontSize?: number
+}
+
+/** Simple data table (columns + row templates from {{fields}} / CSV). */
+export type TableElement = LabelElementBase & {
+  type: 'table'
+  /** Comma-separated header labels */
+  columns: string
+  /** Comma-separated field keys (or literals) per column */
+  columnFields: string
+  rows: number
+  fontSize: number
+  headerFontSize?: number
+  stroke?: string
+  strokeWidth?: number
+  showHeader?: boolean
+}
+
+/** RFID encode block (ZPL ^RF / ^RS) — requires RFID-capable printer. */
+export type RfidElement = LabelElementBase & {
+  type: 'rfid'
+  /** EPC / data payload — may use {{fields}} */
+  value: string
+  /** Memory bank: E = EPC, U = user, etc. */
+  bank?: 'E' | 'U' | 'T' | 'K'
+  format?: 'H' | 'A'
 }
 
 export type LabelElement =
@@ -108,6 +148,8 @@ export type LabelElement =
   | BarcodeElement
   | ImageElement
   | DateTimeElement
+  | TableElement
+  | RfidElement
 
 export type SerialConfig = {
   field: string

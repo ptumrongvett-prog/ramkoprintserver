@@ -10,22 +10,34 @@ type Props = {
 /** Ported from control-cabinet-studio ContextMenu — click-outside + Esc to close. */
 export function ContextMenu({ x, y, onClose, children }: Props) {
   const ref = useRef<HTMLDivElement>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose()
+    const close = () => onCloseRef.current()
+
+    const onDown = (e: Event) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) close()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') close()
     }
-    const t = setTimeout(() => window.addEventListener('mousedown', onDown), 0)
+
+    // Defer so the opening contextmenu / pointer sequence does not immediately dismiss.
+    // Capture phase so Konva / stopPropagation cannot swallow the outside click.
+    const t = window.setTimeout(() => {
+      document.addEventListener('pointerdown', onDown, true)
+      document.addEventListener('mousedown', onDown, true)
+    }, 0)
     window.addEventListener('keydown', onKey)
+
     return () => {
-      clearTimeout(t)
-      window.removeEventListener('mousedown', onDown)
+      window.clearTimeout(t)
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('mousedown', onDown, true)
       window.removeEventListener('keydown', onKey)
     }
-  }, [onClose])
+  }, [])
 
   const left = Math.min(x, window.innerWidth - 240)
   const top = Math.min(y, window.innerHeight - 280)

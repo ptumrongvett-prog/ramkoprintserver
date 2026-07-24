@@ -3,8 +3,8 @@ import { labelForSymbology } from '../lib/barcodeCatalog'
 
 type Props = {
   elements: LabelElement[]
-  selectedId: string | null
-  onSelect: (id: string) => void
+  selectedIds: string[]
+  onSelect: (id: string, opts?: { additive?: boolean }) => void
   onAddBarcode: () => void
   onAdd: (type: ElementType) => void
 }
@@ -23,6 +23,10 @@ function layerLabel(el: LabelElement): string {
       return 'Box'
     case 'line':
       return 'Line'
+    case 'table':
+      return `Table · ${el.columns.slice(0, 24)}`
+    case 'rfid':
+      return `RFID · ${el.value.slice(0, 20)}`
   }
 }
 
@@ -39,31 +43,33 @@ function layerKind(el: LabelElement): string {
   }
 }
 
-/** Click any object on the label to select & edit it. */
+/** Click any object on the label to select & edit it. Shift+click adds to selection. */
 export function LayersPanel({
   elements,
-  selectedId,
+  selectedIds,
   onSelect,
   onAddBarcode,
   onAdd,
 }: Props) {
   const ordered = [...elements].reverse()
+  const selectedSet = new Set(selectedIds)
 
   return (
     <section className="layers-panel">
       <h2>On this label</h2>
-      <p className="hint">Click a row to select it — edit on the right.</p>
+      <p className="hint">
+        Click to select · Shift+click to multi-select · edit on the right.
+      </p>
 
-      <div className="stack-btns">
+      <div className="add-row">
         <button
           type="button"
-          className="btn btn-primary"
+          className="mini-btn mini-btn-primary"
           onClick={onAddBarcode}
+          title="Add Code 128 barcode on the label"
         >
-          + Add barcode
+          Barcode
         </button>
-      </div>
-      <div className="add-row">
         <button type="button" className="mini-btn" onClick={() => onAdd('text')}>
           Text
         </button>
@@ -98,8 +104,10 @@ export function LayersPanel({
           <li key={el.id}>
             <button
               type="button"
-              className={`layer-item${selectedId === el.id ? ' is-active' : ''}`}
-              onClick={() => onSelect(el.id)}
+              className={`layer-item${selectedSet.has(el.id) ? ' is-active' : ''}`}
+              onClick={(e) =>
+                onSelect(el.id, { additive: e.shiftKey })
+              }
             >
               <span className="layer-kind">{layerKind(el)}</span>
               <span className="layer-label">{layerLabel(el)}</span>

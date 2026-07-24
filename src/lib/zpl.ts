@@ -6,7 +6,9 @@ import type {
   LabelElement,
 } from '../types/label'
 import { resolveDateTime } from './datetime'
+import { documentForRow } from './intelligent'
 import { resolveTemplate } from './resolve'
+import { autoFitFontSize } from './textAutoFit'
 import { mmToDots } from './units'
 import { imageElementToZpl } from './zplImage'
 
@@ -31,16 +33,89 @@ async function zplForElement(
 
   if (el.type === 'text') {
     const text = resolveTemplate(el.value, data)
-    const fontH = Math.max(10, dots(el.fontSize, dpi))
+    const sizeMm = el.autoFit
+      ? autoFitFontSize({
+          text,
+          maxW: el.w,
+          maxH: el.h,
+          preferred: el.fontSize,
+          minSize: el.minFontSize ?? 1.2,
+          bold: el.bold,
+        })
+      : el.fontSize
+    const fontH = Math.max(10, dots(sizeMm, dpi))
     const fontW = Math.round(fontH * 0.6)
     return `^FO${x},${y}^A0N,${fontH},${fontW}^FD${fd(text)}^FS`
   }
 
   if (el.type === 'datetime') {
     const text = resolveDateTime(el, data)
-    const fontH = Math.max(10, dots(el.fontSize, dpi))
+    const sizeMm = el.autoFit
+      ? autoFitFontSize({
+          text,
+          maxW: el.w,
+          maxH: el.h,
+          preferred: el.fontSize,
+          minSize: el.minFontSize ?? 1.2,
+          bold: el.bold,
+        })
+      : el.fontSize
+    const fontH = Math.max(10, dots(sizeMm, dpi))
     const fontW = Math.round(fontH * 0.6)
     return `^FO${x},${y}^A0N,${fontH},${fontW}^FD${fd(text)}^FS`
+  }
+
+  if (el.type === 'table') {
+    const cols = el.columns.split(',').map((s) => s.trim()).filter(Boolean)
+    const fields = el.columnFields.split(',').map((s) => s.trim())
+    const nCols = Math.max(1, cols.length)
+    const colW = Math.max(1, Math.floor(w / nCols))
+    const headerOn = el.showHeader !== false
+    const dataRows = Math.max(1, el.rows)
+    const totalRows = dataRows + (headerOn ? 1 : 0)
+    const rowH = Math.max(8, Math.floor(h / totalRows))
+    const th = Math.max(1, dots(el.strokeWidth ?? 0.25, dpi))
+    const parts: string[] = [
+      `^FO${x},${y}^GB${Math.max(1, w)},${Math.max(1, h)},${th}^FS`,
+    ]
+    for (let c = 1; c < nCols; c++) {
+      parts.push(
+        `^FO${x + c * colW},${y}^GB${th},${Math.max(1, h)},${th}^FS`,
+      )
+    }
+    for (let r = 1; r < totalRows; r++) {
+      parts.push(
+        `^FO${x},${y + r * rowH}^GB${Math.max(1, w)},${th},${th}^FS`,
+      )
+    }
+    const fontH = Math.max(8, dots(el.fontSize, dpi))
+    const headH = Math.max(8, dots(el.headerFontSize ?? el.fontSize, dpi))
+    for (let r = 0; r < totalRows; r++) {
+      for (let c = 0; c < nCols; c++) {
+        const cell =
+          headerOn && r === 0
+            ? cols[c] ?? ''
+            : resolveTemplate(fields[c] ?? '', data)
+        const fh = headerOn && r === 0 ? headH : fontH
+        const fw = Math.round(fh * 0.55)
+        const cx = x + c * colW + 2
+        const cy = y + r * rowH + 2
+        parts.push(`^FO${cx},${cy}^A0N,${fh},${fw}^FD${fd(cell)}^FS`)
+      }
+    }
+    return parts.join('\n')
+  }
+
+  if (el.type === 'rfid') {
+    const payload = fd(resolveTemplate(el.value, data))
+    const bank = el.bank ?? 'E'
+    const fmt = el.format ?? 'H'
+    // ^RF write + comment box so layout shows something on non-RFID printers
+    return [
+      `^FO${x},${y}^GB${Math.max(1, w)},${Math.max(1, h)},2^FS`,
+      `^FO${x + 2},${y + 2}^A0N,18,12^FDRFID^FS`,
+      `^RFW,${fmt},${bank}^FD${payload}^FS`,
+    ].join('\n')
   }
 
   if (el.type === 'rect') {
@@ -151,12 +226,13 @@ export async function documentToZpl(
   doc: LabelDocument,
   data: DataRow,
 ): Promise<string> {
-  const dpi = doc.dpi === 600 ? 600 : doc.dpi === 300 ? 300 : 203
-  const pw = dots(doc.size.w, dpi)
-  const ll = dots(doc.size.h, dpi)
+  const filtered = documentForRow(doc, data)
+  const dpi = filtered.dpi === 600 ? 600 : filtered.dpi === 300 ? 300 : 203
+  const pw = dots(filtered.size.w, dpi)
+  const ll = dots(filtered.size.h, dpi)
 
   const parts = await Promise.all(
-    doc.elements.map((el) => zplForElement(el, data, dpi)),
+    filtered.elements.map((el) => zplForElement(el, data, dpi)),
   )
   const body = parts.filter(Boolean).join('\n')
 

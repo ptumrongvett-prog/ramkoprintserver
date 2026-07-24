@@ -396,3 +396,20 @@ pub fn validate_zpl(zpl: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::validate_zpl;
+
+    #[test]
+    fn validate_zpl_accepts_minimal_job() {
+        assert!(validate_zpl("^XA\n^FO10,10^FDHi^FS\n^XZ").is_ok());
+    }
+
+    #[test]
+    fn validate_zpl_rejects_empty_and_incomplete() {
+        assert!(validate_zpl("").is_err());
+        assert!(validate_zpl("^FO1^FDx^FS").is_err());
+        assert!(validate_zpl("^XA only start").is_err());
+    }
+}

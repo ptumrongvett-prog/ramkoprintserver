@@ -1,0 +1,184 @@
+/**
+ * Headless smoke tests (no browser, no printer). Run: npm run smoke
+ */
+import { applyStockSize, rotateLabelOrientation } from '../src/lib/applyStock.ts'
+import { createDefaultDocument } from '../src/lib/defaults.ts'
+import { importLabelFromText } from '../src/lib/import/index.ts'
+import { runPreflight } from '../src/lib/preflight.ts'
+import { reflowDocumentSize } from '../src/lib/reflowLabel.ts'
+import { buildPrintPayload } from '../src/lib/printDispatch.ts'
+import {
+  buildBlankCustomSize,
+  LABEL_TEMPLATES,
+} from '../src/lib/templates.ts'
+import { driverPageForPrinter } from '../src/lib/driverLinks.ts'
+import { ZEBRA_MODEL_DRIVER_PAGES, ZEBRA_SOFTWARE_LINKS } from '../src/lib/zebraSetup.ts'
+import { parseCsv } from '../src/lib/csv.ts'
+import { collectLayoutValidationErrors } from '../src/lib/validateLayout.ts'
+
+let passed = 0
+let failed = 0
+
+function ok(name: string, cond: boolean, detail?: string) {
+  if (cond) {
+    passed++
+    console.log(`  ✓ ${name}`)
+  } else {
+    failed++
+    console.error(`  ✗ ${name}${detail ? `: ${detail}` : ''}`)
+  }
+}
+
+function assert(name: string, fn: () => void) {
+  try {
+    fn()
+    passed++
+    console.log(`  ✓ ${name}`)
+  } catch (e) {
+    failed++
+    console.error(`  ✗ ${name}:`, e instanceof Error ? e.message : e)
+  }
+}
+
+console.log('Smoke: layout validation')
+ok('layout matrix', collectLayoutValidationErrors().length === 0)
+
+console.log('\nSmoke: reflow / stock')
+const base = createDefaultDocument()
+const on6x4 = applyStockSize(base, '4x6')
+assert('4×6 reflow fits', () => {
+  for (const el of on6x4.elements) {
+    if (el.x + el.w > on6x4.size.w + 0.6) throw new Error(`overflow x ${el.id}`)
+    if (el.y + el.h > on6x4.size.h + 0.6) throw new Error(`overflow y ${el.id}`)
+  }
+})
+const swapped = rotateLabelOrientation(on6x4)
+ok('swap W↔H keeps positive size', swapped.size.w > 0 && swapped.size.h > 0)
+const custom = reflowDocumentSize(base, { w: 50, h: 25 })
+ok('custom shrink reflow', custom.size.w === 50 && custom.size.h === 25)
+
+console.log('\nSmoke: ZPL import')
+const sampleZpl = `^XA
+^MD30
+^PW812
+^LL406
+^FO50,50^BQN,2,4^FDQA,TEST-SKU^FS
+^FO50,200^A0N,30,30^FDHello Ramko^FS
+^XZ`
+const zplImp = importLabelFromText(sampleZpl, 'test.zpl')
+ok('ZPL import doc', zplImp.doc.elements.length >= 1)
+ok('ZPL import name', zplImp.doc.name.length > 0)
+
+console.log('\nSmoke: Ramko JSON round-trip')
+const json = JSON.stringify(createDefaultDocument())
+const jsonImp = importLabelFromText(json, 'x.ramko.json')
+ok('JSON import version', jsonImp.doc.version === 1)
+ok('JSON element count', jsonImp.doc.elements.length === base.elements.length)
+
+console.log('\nSmoke: print payload generation')
+;(async () => {
+  const row = base.sampleData
+  const zpl = await buildPrintPayload(base, [row], 'zpl')
+  ok('ZPL has ^XA/^XZ', zpl.includes('^XA') && zpl.includes('^XZ'))
+  const tspl = await buildPrintPayload(base, [row], 'tspl')
+  ok('TSPL non-empty', tspl.trim().length > 10)
+  ok('TSPL not ZPL', !tspl.includes('^XA'))
+
+  console.log('\nSmoke: preflight')
+  const issues = runPreflight(base, row)
+  ok('preflight runs', Array.isArray(issues))
+
+  console.log('\nSmoke: CSV batch sample')
+  const csv = `product_name,sku,lot\nWidget,W-1,L-1\n`
+  const { rows } = parseCsv(csv)
+  ok('CSV rows', rows.length === 1 && rows[0]?.sku === 'W-1')
+
+  console.log('\nSmoke: all templates build')
+  for (const t of LABEL_TEMPLATES) {
+    const doc = t.build()
+    ok(`template ${t.id}`, doc.elements.length >= 1 && doc.size.w > 0)
+  }
+
+  console.log('\nSmoke: template × stock spot check (shipping 4×6 on 4×2)')
+  const ship = LABEL_TEMPLATES.find((t) => t.id === 'shipping-4x6')
+  if (ship) {
+    const d = applyStockSize(ship.build(), '4x2')
+    ok('shipping on 4×2 no crash', d.size.w > 0)
+  }
+
+  console.log('\nSmoke: custom-size blank template')
+  const customDoc = buildBlankCustomSize(76.2, 25.4, 'Custom 3×1')
+  ok('custom size mm', customDoc.size.w === 76.2 && customDoc.size.h === 25.4)
+  ok('custom stockId', customDoc.stockId === 'custom')
+  ok('custom has border', customDoc.elements.some((e) => e.type === 'rect'))
+
+  console.log('\nSmoke: Zebra link inventory (shape)')
+  ok(
+    'software links present',
+    ZEBRA_SOFTWARE_LINKS.length >= 5 &&
+      ZEBRA_SOFTWARE_LINKS.every((l) => l.href.startsWith('https://')),
+  )
+  ok(
+    'model pages present',
+    ZEBRA_MODEL_DRIVER_PAGES.length >= 10 &&
+      ZEBRA_MODEL_DRIVER_PAGES.every((m) => m.href.includes('zebra.com')),
+  )
+  ok(
+    'no known-dead slugs',
+    !ZEBRA_MODEL_DRIVER_PAGES.some(
+      (m) =>
+        m.href.endsWith('/zd620.html') || m.href.endsWith('/zq620.html'),
+    ),
+  )
+
+  console.log('\nSmoke: driver page resolver')
+  const zt = driverPageForPrinter({ brand: 'Zebra', model: 'ZT411' })
+  ok('ZT411 resolves', zt.href.includes('zt411'))
+  const zd = driverPageForPrinter({ brand: 'Zebra', model: 'ZD620' })
+  ok('ZD620 resolves', zd.href.includes('zd620'))
+  const tsc = driverPageForPrinter({ brand: 'TSC', model: 'TE210' })
+  ok('TSC hub resolves', tsc.href.includes('tscprinters'))
+
+  console.log('\nSmoke: new elements + forms + autofit')
+  const { createElement } = await import('../src/lib/defaults.ts')
+  const { autoFitFontSize } = await import('../src/lib/textAutoFit.ts')
+  const { validateFormValues, defaultPrintForm } = await import(
+    '../src/lib/printForms.ts'
+  )
+  const table = createElement('table', { w: 100, h: 50 })
+  const rfid = createElement('rfid', { w: 100, h: 50 })
+  ok('table element', table.type === 'table')
+  ok('rfid element', rfid.type === 'rfid')
+  ok(
+    'autofit shrinks',
+    autoFitFontSize({
+      text: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+      maxW: 20,
+      maxH: 8,
+      preferred: 8,
+    }) < 8,
+  )
+  ok(
+    'form required',
+    validateFormValues(defaultPrintForm().map((f) => ({ ...f, required: true })), {
+      lot: '',
+      qty: '',
+    }) !== null,
+  )
+  const zplTbl = await buildPrintPayload(
+    {
+      ...base,
+      elements: [table],
+    },
+    [base.sampleData],
+    'zpl',
+  )
+  ok('table emits ZPL', zplTbl.includes('^GB') && zplTbl.includes('^FD'))
+
+  console.log(`\n${'—'.repeat(40)}`)
+  console.log(`Passed: ${passed}, Failed: ${failed}`)
+  process.exit(failed > 0 ? 1 : 0)
+})().catch((e) => {
+  console.error(e)
+  process.exit(1)
+})

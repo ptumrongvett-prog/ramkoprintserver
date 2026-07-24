@@ -8,6 +8,10 @@
 | **[CHANGELOG.md](./CHANGELOG.md)** | What shipped by date |
 | **[PLAN.md](./PLAN.md)** | Research & long-term roadmap |
 | **[RAMKO-UI-DEFAULTS.md](./RAMKO-UI-DEFAULTS.md)** | Dark / Light / Brand UI standard |
+| **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)** | Migrate BarTender `.btw`, BTXML, ZPL |
+| **[BARTENDER-GAP.md](./BARTENDER-GAP.md)** | What’s missing vs BarTender (honest gap list) |
+| **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF printing |
+| **Govern tab** (in app) | Roles, library versions, audit, ERP HTTP, automation rules, print queue |
 
 **Repo:** [github.com/JohnCavazos1/Ramko-Track](https://github.com/JohnCavazos1/Ramko-Track)
 
@@ -63,7 +67,8 @@ npm run build
 - **Barcode pre-flight** · **GS1 AI builder**
 - **Zebra Browser Print** (web, if agent installed)
 - **TCP :9100**, watch folder (**processed/** or **keep-in-place**), REST print API (Tauri)
-- Print log / reprint · Save/load **`.ramko.json`**
+- Save/load **`.ramko.json`**
+- **Import BarTender** — `.btw` (best-effort), **BTXML `.xml`**, **`.zpl`**, Ramko JSON (see **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)**)
 
 ---
 

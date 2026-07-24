@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Image as KonvaImage } from 'react-konva'
 import type { BarcodeElement } from '../types/label'
-import { renderBarcodeDataUrl } from '../lib/barcode'
+import {
+  isSquareBarcodeSymbology,
+  renderBarcodeDataUrl,
+  squareBarcodeSize,
+} from '../lib/barcode'
 import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
 import { resolveTemplate } from '../lib/resolve'
 import { tokenColor } from '../lib/theme'
@@ -10,12 +14,14 @@ type Props = {
   element: BarcodeElement
   data: Record<string, string>
   selected: boolean
+  opacity?: number
   draggable?: boolean
-  onSelect: () => void
+  onSelect: (additive?: boolean) => void
   /** Click (not drag) — focus the inspector value field. */
   onEditFocus?: () => void
   onActivate?: () => void
   onChange: (patch: Partial<BarcodeElement>) => void
+  onDragStartExtra?: () => void
   onContextMenu?: (e: {
     evt: { clientX: number; clientY: number; preventDefault: () => void }
   }) => void
@@ -25,17 +31,29 @@ export function BarcodeImage({
   element,
   data,
   selected,
+  opacity = 1,
   draggable = true,
   onSelect,
   onEditFocus,
   onActivate,
   onChange,
+  onDragStartExtra,
   onContextMenu,
 }: Props) {
   const [image, setImage] = useState<HTMLImageElement | null>(null)
   const text = resolveTemplate(element.value, data)
-  const w = mmToPx(element.w)
-  const h = mmToPx(element.h)
+  const square = isSquareBarcodeSymbology(element.symbology)
+  const sized = squareBarcodeSize(element.symbology, element.w, element.h)
+  const w = mmToPx(sized.w)
+  const h = mmToPx(sized.h)
+
+  // If a QR/DataMatrix was created with a wide linear box, snap it square once.
+  useEffect(() => {
+    if (!square) return
+    if (Math.abs(element.w - element.h) < 0.05) return
+    onChange(squareBarcodeSize(element.symbology, element.w, element.h))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when size mismatch
+  }, [square, element.symbology, element.w, element.h])
 
   useEffect(() => {
     let alive = true
@@ -67,23 +85,27 @@ export function BarcodeImage({
       width={w}
       height={h}
       rotation={element.rotation || 0}
+      opacity={opacity}
       draggable={draggable}
       stroke={selected ? tokenColor('--color-accent', '#D0D0D0') : undefined}
       strokeWidth={selected ? 2 : 0}
       onMouseDown={(e) => {
         e.cancelBubble = true
-        onSelect()
+        onSelect(e.evt.shiftKey)
       }}
       onClick={() => onEditFocus?.()}
       onTap={() => {
-        onSelect()
+        onSelect(false)
         onEditFocus?.()
       }}
       onDblClick={() => onActivate?.()}
-      onDragStart={() => onSelect()}
+      onDragStart={() => {
+        onDragStartExtra?.()
+      }}
       onContextMenu={(e) => {
         e.evt.preventDefault()
-        onSelect()
+        e.cancelBubble = true
+        onSelect(false)
         onContextMenu?.({ evt: e.evt })
       }}
       onDragEnd={(e) => {
@@ -98,11 +120,18 @@ export function BarcodeImage({
         const scaleY = node.scaleY()
         node.scaleX(1)
         node.scaleY(1)
+        let nextW = Math.max(4, (node.width() * scaleX) / SCREEN_PX_PER_MM)
+        let nextH = Math.max(4, (node.height() * scaleY) / SCREEN_PX_PER_MM)
+        if (square) {
+          const side = Math.max(nextW, nextH)
+          nextW = side
+          nextH = side
+        }
         onChange({
           x: node.x() / SCREEN_PX_PER_MM,
           y: node.y() / SCREEN_PX_PER_MM,
-          w: Math.max(4, (node.width() * scaleX) / SCREEN_PX_PER_MM),
-          h: Math.max(4, (node.height() * scaleY) / SCREEN_PX_PER_MM),
+          w: nextW,
+          h: nextH,
           rotation: node.rotation(),
         })
       }}

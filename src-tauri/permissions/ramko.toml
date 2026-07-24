@@ -3,6 +3,8 @@ identifier = "allow-ramko-commands"
 description = "Ramko Track printer/automation commands"
 commands.allow = [
   "send_raw_tcp",
+  "list_os_printers",
+  "send_raw_named_printer",
   "validate_zpl_cmd",
   "prove_zpl_print",
   "set_print_template",

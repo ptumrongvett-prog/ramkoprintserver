@@ -1,4 +1,6 @@
 mod zpl;
+mod print_api;
+mod os_printer;
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
@@ -72,10 +74,55 @@ fn send_tcp(host: &str, port: u16, data: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Send raw bytes to a network thermal printer (port 9100 class).
+/// Validates ZPL when payload looks like ZPL (^XA); TSPL/EPL/raw pass through.
+fn send_raw_printer(host: &str, port: u16, data: &str) -> Result<(), String> {
+    validate_before_send(data)?;
+    send_tcp(host, port, data)
+}
+
+fn validate_before_send(data: &str) -> Result<(), String> {
+    let t = data.trim();
+    if t.is_empty() {
+        return Err("Print data is empty".into());
+    }
+    if t.contains("^XA") {
+        return zpl::validate_zpl(data);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod send_validation_tests {
+    use super::validate_before_send;
+
+    #[test]
+    fn tspl_passes_without_zpl_markers() {
+        let tspl = "SIZE 4,2\nGAP 2 mm\nCLS\nPRINT 1\n";
+        assert!(validate_before_send(tspl).is_ok());
+    }
+
+    #[test]
+    fn zpl_must_have_xz() {
+        assert!(validate_before_send("^XA\n^FO0,0^FDx^FS").is_err());
+        assert!(validate_before_send("^XA\n^XZ").is_ok());
+    }
+}
+
 #[tauri::command]
 fn send_raw_tcp(host: String, port: u16, data: String) -> Result<(), String> {
-    zpl::validate_zpl(&data)?;
-    send_tcp(&host, port, &data)
+    send_raw_printer(&host, port, &data)
+}
+
+#[tauri::command]
+fn list_os_printers() -> Result<Vec<String>, String> {
+    os_printer::list_os_printers()
+}
+
+#[tauri::command]
+fn send_raw_named_printer(printer_name: String, data: String) -> Result<(), String> {
+    validate_before_send(&data)?;
+    os_printer::send_raw_named_printer(&printer_name, &data)
 }
 
 #[tauri::command]
@@ -155,6 +202,7 @@ fn file_kind(path: &Path) -> &'static str {
         "csv" => "csv",
         "json" => "json",
         "zpl" | "txt" => "zpl",
+        "tspl" => "tspl",
         _ => "other",
     }
 }
@@ -314,49 +362,6 @@ fn stop_watch_folder(state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
-struct PrintRequest {
-    zpl: String,
-    host: String,
-    port: u16,
-    template: Option<String>,
-    rows: Option<Vec<serde_json::Value>>,
-}
-
-fn parse_print_body(data: &str, default_host: &str, default_port: u16) -> PrintRequest {
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
-        let zpl = v
-            .get("zpl")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string();
-        let host = v
-            .get("host")
-            .and_then(|x| x.as_str())
-            .unwrap_or(default_host)
-            .to_string();
-        let port = v
-            .get("port")
-            .and_then(|x| x.as_u64())
-            .map(|p| p as u16)
-            .unwrap_or(default_port);
-        let template = v.get("template").map(|t| t.to_string());
-        let rows = v.get("rows").and_then(|r| r.as_array()).cloned();
-        return PrintRequest {
-            zpl,
-            host,
-            port,
-            template,
-            rows,
-        };
-    }
-    PrintRequest {
-        zpl: data.to_string(),
-        host: default_host.to_string(),
-        port: default_port,
-        template: None,
-        rows: None,
-    }
-}
 
 fn headless_print_rows(
     template_json: &str,
@@ -368,7 +373,7 @@ fn headless_print_rows(
         .map_err(|e| format!("Invalid template JSON: {e}"))?;
     let zpl = zpl::batch_to_zpl(&doc, rows)?;
     zpl::validate_zpl(&zpl)?;
-    send_tcp(host, port, &zpl)?;
+    send_raw_printer(host, port, &zpl)?;
     Ok(rows.len())
 }
 
@@ -397,141 +402,20 @@ fn start_print_api(
     let status_host = printer_host.clone();
     let template = state.print_template.clone();
 
-    thread::spawn(move || {
-        let server = match tiny_http::Server::http(format!("127.0.0.1:{listen_port}")) {
-            Ok(s) => s,
-            Err(e) => {
-                log::error!("Print API bind failed: {e}");
-                return;
-            }
-        };
-        log::info!("Ramko Track print API on http://127.0.0.1:{listen_port}");
-
-        while !stop.load(Ordering::SeqCst) {
-            let mut req = match server.recv_timeout(Duration::from_millis(400)) {
-                Ok(Some(r)) => r,
-                Ok(None) => continue,
-                Err(_) => continue,
-            };
-
-            let url = req.url().to_string();
-            let method = req.method().clone();
-
-            if method == tiny_http::Method::Get && (url == "/v1/health" || url == "/health") {
-                let body = r#"{"ok":true,"service":"ramko-track","headless":true}"#;
-                let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(200));
-                continue;
-            }
-
-            if method == tiny_http::Method::Post && (url == "/v1/print" || url == "/print") {
-                let mut data = String::new();
-                {
-                    let reader = req.as_reader();
-                    if std::io::Read::read_to_string(reader, &mut data).is_err() {
-                        let _ = req.respond(
-                            tiny_http::Response::from_string(
-                                r#"{"ok":false,"error":"read body"}"#,
-                            )
-                            .with_status_code(400),
-                        );
-                        continue;
-                    }
-                }
-
-                let parsed = parse_print_body(&data, &status_host, printer_port);
-
-                // Path A: raw ZPL
-                if !parsed.zpl.trim().is_empty() {
-                    match zpl::validate_zpl(&parsed.zpl)
-                        .and_then(|_| send_tcp(&parsed.host, parsed.port, &parsed.zpl))
-                    {
-                        Ok(()) => {
-                            let _ = req.respond(
-                                tiny_http::Response::from_string(r#"{"ok":true,"mode":"zpl"}"#)
-                                    .with_status_code(200),
-                            );
-                        }
-                        Err(e) => {
-                            let body = serde_json::json!({"ok": false, "error": e}).to_string();
-                            let _ = req.respond(
-                                tiny_http::Response::from_string(body).with_status_code(502),
-                            );
-                        }
-                    }
-                    continue;
-                }
-
-                // Path B: rows + template — fully headless in Rust
-                if let Some(rows) = parsed.rows {
-                    let template_json = parsed
-                        .template
-                        .or_else(|| template.lock().clone());
-                    match template_json {
-                        Some(template_json) if !rows.is_empty() => {
-                            match headless_print_rows(
-                                &template_json,
-                                &rows,
-                                &parsed.host,
-                                parsed.port,
-                            ) {
-                                Ok(n) => {
-                                    let body = serde_json::json!({
-                                        "ok": true,
-                                        "mode": "rows+template",
-                                        "headless": true,
-                                        "labels": n
-                                    })
-                                    .to_string();
-                                    let _ = req.respond(
-                                        tiny_http::Response::from_string(body).with_status_code(200),
-                                    );
-                                }
-                                Err(e) => {
-                                    let body =
-                                        serde_json::json!({"ok": false, "error": e}).to_string();
-                                    let _ = req.respond(
-                                        tiny_http::Response::from_string(body).with_status_code(502),
-                                    );
-                                }
-                            }
-                        }
-                        Some(_) => {
-                            let _ = req.respond(
-                                tiny_http::Response::from_string(
-                                    r#"{"ok":false,"error":"rows array is empty"}"#,
-                                )
-                                .with_status_code(400),
-                            );
-                        }
-                        None => {
-                            let _ = req.respond(
-                                tiny_http::Response::from_string(
-                                    r#"{"ok":false,"error":"missing template — send {\"template\":{...},\"rows\":[...]} or register via set_print_template"}"#,
-                                )
-                                .with_status_code(400),
-                            );
-                        }
-                    }
-                    continue;
-                }
-
-                let _ = req.respond(
-                    tiny_http::Response::from_string(
-                        r#"{"ok":false,"error":"send {\"zpl\":\"^XA...^XZ\"} or {\"rows\":[...],\"template\":{...}}"}"#,
-                    )
-                    .with_status_code(400),
-                );
-                continue;
-            }
-
-            let _ = req.respond(
-                tiny_http::Response::from_string(
-                    r#"{"ok":false,"error":"use GET /v1/health or POST /v1/print"}"#,
-                )
-                .with_status_code(404),
-            );
-        }
-    });
+    print_api::run_print_api_server(
+        listen_port,
+        status_host,
+        printer_port,
+        stop,
+        template,
+        |host, port, data| {
+            validate_before_send(data)?;
+            send_raw_printer(host, port, data)
+        },
+        |template_json, rows, host, port| {
+            headless_print_rows(template_json, rows, host, port)
+        },
+    );
 
     Ok(())
 }
@@ -583,6 +467,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             send_raw_tcp,
+            list_os_printers,
+            send_raw_named_printer,
             validate_zpl_cmd,
             prove_zpl_print,
             set_print_template,

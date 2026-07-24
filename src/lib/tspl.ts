@@ -6,6 +6,7 @@ import type {
   LabelElement,
 } from '../types/label'
 import { resolveDateTime } from './datetime'
+import { documentForRow } from './intelligent'
 import { resolveTemplate } from './resolve'
 import { mmToDots } from './units'
 
@@ -146,12 +147,13 @@ export function documentToTspl(
   doc: LabelDocument,
   data: DataRow,
 ): string {
-  const dpi = doc.dpi === 600 ? 600 : doc.dpi === 300 ? 300 : 203
+  const filtered = documentForRow(doc, data)
+  const dpi = filtered.dpi === 600 ? 600 : filtered.dpi === 300 ? 300 : 203
   // TSPL SIZE is in inches (or mm with unit) — use mm for precision
-  const wMm = Math.round(doc.size.w * 100) / 100
-  const hMm = Math.round(doc.size.h * 100) / 100
+  const wMm = Math.round(filtered.size.w * 100) / 100
+  const hMm = Math.round(filtered.size.h * 100) / 100
 
-  const body = doc.elements
+  const body = filtered.elements
     .map((el) => tsplForElement(el, data, dpi))
     .filter(Boolean)
     .join('\n')

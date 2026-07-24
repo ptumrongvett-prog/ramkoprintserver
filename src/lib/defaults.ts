@@ -1,12 +1,15 @@
 import type { LabelDocument, LabelElement } from '../types/label'
+import { layoutProductElements } from './labelLayout'
+import { fitDocumentLayout } from './reflowLabel'
 import { newId } from './id'
 
 export function createDefaultDocument(): LabelDocument {
-  return {
+  const size = { w: 101.6, h: 50.8 }
+  return fitDocumentLayout({
     version: 1,
     name: 'Sample 4×2 Label',
     unit: 'mm',
-    size: { w: 101.6, h: 50.8 },
+    size,
     stockId: '4x2',
     dpi: 203,
     sampleData: {
@@ -23,93 +26,8 @@ export function createDefaultDocument(): LabelDocument {
       step: 1,
       pad: 6,
     },
-    elements: [
-      {
-        id: newId('rect'),
-        type: 'rect',
-        x: 0,
-        y: 0,
-        w: 101.6,
-        h: 50.8,
-        fill: 'transparent',
-        stroke: '#0B1F1A',
-        strokeWidth: 0.3,
-      },
-      {
-        id: newId('text'),
-        type: 'text',
-        x: 4,
-        y: 4,
-        w: 70,
-        h: 8,
-        value: '{{product_name}}',
-        fontSize: 4.2,
-        fontFamily: 'Inter, SF Pro Text, system-ui, sans-serif',
-        bold: true,
-        color: '#0B1F1A',
-      },
-      {
-        id: newId('text'),
-        type: 'text',
-        x: 4,
-        y: 13,
-        w: 50,
-        h: 5,
-        value: 'SKU: {{sku}}',
-        fontSize: 2.8,
-        fontFamily: 'Inter, SF Pro Text, system-ui, sans-serif',
-        color: '#1F3D34',
-      },
-      {
-        id: newId('text'),
-        type: 'text',
-        x: 4,
-        y: 19,
-        w: 50,
-        h: 5,
-        value: 'LOT: {{lot}}  SN: {{serial}}',
-        fontSize: 2.8,
-        fontFamily: 'Inter, SF Pro Text, system-ui, sans-serif',
-        color: '#1F3D34',
-      },
-      {
-        id: newId('barcode'),
-        type: 'barcode',
-        x: 4,
-        y: 28,
-        w: 55,
-        h: 18,
-        value: '{{sku}}-{{serial}}',
-        symbology: 'code128',
-        humanReadable: true,
-      },
-      {
-        id: newId('barcode'),
-        type: 'barcode',
-        x: 72,
-        y: 10,
-        w: 24,
-        h: 24,
-        value: '{{sku}}',
-        symbology: 'qrcode',
-        humanReadable: false,
-      },
-      {
-        id: newId('text'),
-        type: 'text',
-        x: 72,
-        y: 36,
-        w: 26,
-        h: 10,
-        value: 'Ramko Track',
-        fontSize: 2.4,
-        fontFamily: 'Inter, SF Pro Text, system-ui, sans-serif',
-        bold: true,
-        color: '#3D8B6E',
-        align: 'center',
-      },
-    ],
-  }
+    elements: layoutProductElements(size),
+  })
 }
 
 export function createElement(
@@ -189,6 +107,35 @@ export function createElement(
         fontSize: 2.8,
         fontFamily: 'Inter, SF Pro Text, system-ui, sans-serif',
         color: '#0B1F1A',
+      }
+    case 'table':
+      return {
+        id,
+        type: 'table',
+        x: 4,
+        y: 4,
+        w: Math.min(90, size.w - 8),
+        h: Math.min(28, size.h - 8),
+        columns: 'SKU,Lot,Qty',
+        columnFields: '{{sku}},{{lot}},1',
+        rows: 3,
+        fontSize: 2.2,
+        headerFontSize: 2.4,
+        stroke: '#0B1F1A',
+        strokeWidth: 0.25,
+        showHeader: true,
+      }
+    case 'rfid':
+      return {
+        id,
+        type: 'rfid',
+        x: 4,
+        y: 4,
+        w: 24,
+        h: 10,
+        value: '{{gtin}}{{serial}}',
+        bank: 'E',
+        format: 'H',
       }
   }
 }

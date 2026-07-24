@@ -31,3 +31,12 @@ dist-ssr
 # Tauri / Rust
 src-tauri/target/
 **/*.rs.bk
+
+# Zebra proprietary driver binaries + large cached manuals (see vendor/zebra-drivers/README.md)
+vendor/zebra-drivers/windows/
+vendor/zebra-drivers/macos/
+vendor/zebra-drivers/docs/
+*.exe
+*.msi
+*.dmg
+*.pkg

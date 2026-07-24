@@ -9,12 +9,13 @@ import type {
   RectElement,
   TextElement,
 } from '../types/label'
-import { applyStockSize, rotateLabelOrientation } from '../lib/applyStock'
+import { applyStockSize, reflowDocumentSize, rotateLabelOrientation } from '../lib/applyStock'
 import {
   FONT_FAMILIES,
   FONT_FAMILY_LABELS,
   labelForSymbology,
 } from '../lib/barcodeCatalog'
+import { isSquareBarcodeSymbology } from '../lib/barcode'
 import { DATETIME_FORMAT_PRESETS } from '../lib/datetime'
 import { issuesForElement, runPreflight } from '../lib/preflight'
 import {
@@ -79,10 +80,9 @@ export function Inspector({
   }, [editFocusKey])
 
   function setCustomSize(w: number, h: number) {
-    onDocChange({
-      size: { w: Math.max(1, w), h: Math.max(1, h) },
-      stockId: 'custom',
-    })
+    const nextW = Math.max(1, w)
+    const nextH = Math.max(1, h)
+    onReplaceDoc(reflowDocumentSize(doc, { w: nextW, h: nextH }))
   }
 
   function patchSelected(patch: Partial<LabelElement>) {
@@ -118,6 +118,89 @@ export function Inspector({
           <p className="edit-kind">
             Editing <strong>{typeTitle(selected)}</strong>
           </p>
+        )}
+
+        {selected && (
+          <div className="edit-block">
+            <h3 className="subhead">Intelligent rule</h3>
+            <p className="hint">
+              Show this object only when sample/batch data matches (print &amp;
+              export honor the rule).
+            </p>
+            <label className="field-stack">
+              Field
+              <select
+                className="input"
+                value={selected.visibleWhen?.field ?? ''}
+                onChange={(e) => {
+                  const field = e.target.value
+                  if (!field) {
+                    patchSelected({ visibleWhen: undefined })
+                    return
+                  }
+                  patchSelected({
+                    visibleWhen: {
+                      field,
+                      op: selected.visibleWhen?.op ?? 'eq',
+                      value: selected.visibleWhen?.value ?? '',
+                    },
+                  })
+                }}
+              >
+                <option value="">Always visible</option>
+                {Object.keys(doc.sampleData).map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selected.visibleWhen?.field && (
+              <>
+                <label className="field-stack">
+                  Condition
+                  <select
+                    className="input"
+                    value={selected.visibleWhen.op}
+                    onChange={(e) =>
+                      patchSelected({
+                        visibleWhen: {
+                          ...selected.visibleWhen!,
+                          op: e.target.value as NonNullable<
+                            typeof selected.visibleWhen
+                          >['op'],
+                        },
+                      })
+                    }
+                  >
+                    <option value="eq">equals</option>
+                    <option value="neq">not equals</option>
+                    <option value="contains">contains</option>
+                    <option value="empty">is empty</option>
+                    <option value="notEmpty">is not empty</option>
+                  </select>
+                </label>
+                {selected.visibleWhen.op !== 'empty' &&
+                  selected.visibleWhen.op !== 'notEmpty' && (
+                    <label className="field-stack">
+                      Value
+                      <input
+                        className="input"
+                        value={selected.visibleWhen.value ?? ''}
+                        onChange={(e) =>
+                          patchSelected({
+                            visibleWhen: {
+                              ...selected.visibleWhen!,
+                              value: e.target.value,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  )}
+              </>
+            )}
+          </div>
         )}
 
         {selected?.type === 'barcode' && (
@@ -250,6 +333,103 @@ export function Inspector({
                 Italic
               </label>
             </div>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={Boolean((selected as TextElement).autoFit)}
+                onChange={(e) =>
+                  onElementChange(selected.id, { autoFit: e.target.checked })
+                }
+              />
+              Auto-fit text to box
+            </label>
+          </div>
+        )}
+
+        {selected?.type === 'table' && (
+          <div className="edit-block">
+            <label className="field-stack">
+              Column headers (comma)
+              <input
+                className="input"
+                value={selected.columns}
+                onChange={(e) =>
+                  onElementChange(selected.id, { columns: e.target.value })
+                }
+              />
+            </label>
+            <label className="field-stack">
+              Column values (comma, use {'{{fields}}'})
+              <input
+                className="input"
+                value={selected.columnFields}
+                onChange={(e) =>
+                  onElementChange(selected.id, {
+                    columnFields: e.target.value,
+                  })
+                }
+              />
+            </label>
+            <label className="field-stack">
+              Data rows
+              <input
+                className="input"
+                type="number"
+                min={1}
+                max={40}
+                value={selected.rows}
+                onChange={(e) =>
+                  onElementChange(selected.id, {
+                    rows: Math.max(1, Number(e.target.value) || 1),
+                  })
+                }
+              />
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={selected.showHeader !== false}
+                onChange={(e) =>
+                  onElementChange(selected.id, {
+                    showHeader: e.target.checked,
+                  })
+                }
+              />
+              Show header
+            </label>
+          </div>
+        )}
+
+        {selected?.type === 'rfid' && (
+          <div className="edit-block">
+            <label className="field-stack">
+              RFID data
+              <input
+                className="input"
+                value={selected.value}
+                onChange={(e) =>
+                  onElementChange(selected.id, { value: e.target.value })
+                }
+              />
+            </label>
+            <label className="field-stack">
+              Bank
+              <select
+                className="input"
+                value={selected.bank ?? 'E'}
+                onChange={(e) =>
+                  onElementChange(selected.id, {
+                    bank: e.target.value as 'E' | 'U' | 'T' | 'K',
+                  })
+                }
+              >
+                <option value="E">EPC</option>
+                <option value="U">User</option>
+                <option value="T">TID</option>
+                <option value="K">Kill</option>
+              </select>
+            </label>
+            <p className="hint">Needs an RFID-capable Zebra (ZPL ^RF).</p>
           </div>
         )}
 
@@ -454,11 +634,17 @@ export function Inspector({
                   step="0.1"
                   min={0.5}
                   value={round1(selected.w)}
-                  onChange={(e) =>
-                    patchSelected({
-                      w: Math.max(0.5, Number(e.target.value) || 0.5),
-                    })
-                  }
+                  onChange={(e) => {
+                    const side = Math.max(0.5, Number(e.target.value) || 0.5)
+                    if (
+                      selected.type === 'barcode' &&
+                      isSquareBarcodeSymbology(selected.symbology)
+                    ) {
+                      patchSelected({ w: side, h: side })
+                      return
+                    }
+                    patchSelected({ w: side })
+                  }}
                 />
               </label>
               <label className="field-stack">
@@ -469,11 +655,17 @@ export function Inspector({
                   step="0.1"
                   min={0.5}
                   value={round1(selected.h)}
-                  onChange={(e) =>
-                    patchSelected({
-                      h: Math.max(0.5, Number(e.target.value) || 0.5),
-                    })
-                  }
+                  onChange={(e) => {
+                    const side = Math.max(0.5, Number(e.target.value) || 0.5)
+                    if (
+                      selected.type === 'barcode' &&
+                      isSquareBarcodeSymbology(selected.symbology)
+                    ) {
+                      patchSelected({ w: side, h: side })
+                      return
+                    }
+                    patchSelected({ h: side })
+                  }}
                 />
               </label>
             </div>
