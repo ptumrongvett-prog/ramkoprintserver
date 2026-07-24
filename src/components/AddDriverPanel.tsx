@@ -41,7 +41,12 @@ export function AddDriverPanel({
   const printers = useMemo(() => allPrinters(), [showAdd, selectedId, listTick])
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return printers.slice(0, 24)
+    if (!q) {
+      // Surface popular first (ZT510 leads the catalog) then fill to 24.
+      const popular = printers.filter((p) => p.popular || p.custom)
+      const rest = printers.filter((p) => !p.popular && !p.custom)
+      return [...popular, ...rest].slice(0, 24)
+    }
     return printers.filter(
       (p) =>
         p.brand.toLowerCase().includes(q) ||
@@ -138,7 +143,7 @@ export function AddDriverPanel({
               <input
                 className="input"
                 type="search"
-                placeholder="ZD421, ZT411, TE210…"
+                placeholder="ZT510, ZT411, ZD421…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -238,7 +243,7 @@ export function AddDriverPanel({
                       className="input"
                       value={model}
                       onChange={(e) => setModel(e.target.value)}
-                      placeholder="ZT411"
+                      placeholder="ZT510"
                     />
                   </label>
                 </div>
@@ -278,7 +283,7 @@ export function AddDriverPanel({
                     type="url"
                     value={driverUrl}
                     onChange={(e) => setDriverUrl(e.target.value)}
-                    placeholder="https://www.zebra.com/…/zt411.html"
+                    placeholder="https://www.zebra.com/…/zt510.html"
                   />
                 </label>
                 <p className="hint">
@@ -316,16 +321,33 @@ export function AddDriverPanel({
           <div>
             <strong>Use installed OS / Zebra printer</strong>
             <p className="hint">
-              After the vendor installer finishes, refresh and pick the queue name.
-              Desktop app required ({isTauri() ? 'ready' : 'run npm run tauri:dev'}).
+              After the vendor installer finishes, add the printer in the OS, then
+              Refresh and pick the queue name (ZT510 / ZDesigner_ZT510 / Zebra
+              ZT510). Desktop app required (
+              {isTauri() ? 'ready' : 'run npm run tauri:dev — browser cannot list OS printers'}
+              ).
             </p>
+            {!isTauri() && (
+              <p className="hint" role="status">
+                OS printer requires the desktop app. A normal browser cannot talk
+                to installed drivers — launch <code>npm run tauri:dev</code> or
+                the built .app.
+              </p>
+            )}
             <div className="row2">
               <select
                 className="input"
                 value={osPrinterName}
+                disabled={!isTauri()}
                 onChange={(e) => onOsPrinterName(e.target.value)}
               >
                 <option value="">— Select printer —</option>
+                {osPrinterName &&
+                  !osPrinters.includes(osPrinterName) && (
+                    <option value={osPrinterName}>
+                      {osPrinterName} (not in list)
+                    </option>
+                  )}
                 {osPrinters.map((n) => (
                   <option key={n} value={n}>
                     {n}
@@ -338,12 +360,13 @@ export function AddDriverPanel({
                 disabled={!isTauri()}
                 onClick={onRefreshOsPrinters}
               >
-                Refresh list
+                Refresh OS printers
               </button>
             </div>
             {osPrinters.length === 0 && isTauri() && (
               <p className="hint">
-                No OS printers yet — install Nucleus / ZDesigner, then Refresh.
+                No OS printers yet — install Nucleus / ZDesigner, add ZT510 in
+                System Settings (Mac) or Printers (Windows), then Refresh.
               </p>
             )}
           </div>

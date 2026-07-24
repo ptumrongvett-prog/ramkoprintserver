@@ -162,6 +162,134 @@ console.log('\nSmoke: print payload generation')
   ok('custom stockId', customDoc.stockId === 'custom')
   ok('custom has border', customDoc.elements.some((e) => e.type === 'rect'))
 
+  console.log('\nSmoke: durable serial allocator')
+  const {
+    allocatePrintSerials,
+    buildRowData,
+    formatSerialValue,
+    peekDocNextSerial,
+    setDocNextSerial,
+  } = await import('../src/lib/serial.ts')
+  const {
+    clearSerialCounters,
+    SERIAL_COUNTERS_STORAGE_KEY,
+  } = await import('../src/lib/serialCounters.ts')
+  clearSerialCounters()
+  const serialDoc = {
+    ...base,
+    name: 'Smoke Serial Label',
+    serial: {
+      field: 'serial',
+      kind: 'numeric' as const,
+      start: 100,
+      step: 1,
+      pad: 6,
+      prefix: 'SN',
+    },
+  }
+  ok(
+    'format pad+prefix',
+    formatSerialValue(serialDoc.serial, 100) === 'SN000100',
+  )
+  ok('peek starts at seed', peekDocNextSerial(serialDoc) === 100)
+  const batch1 = allocatePrintSerials(serialDoc, [
+    { sku: 'A' },
+    { sku: 'B' },
+    { sku: 'C' },
+  ])
+  ok(
+    'allocate 3 consecutive',
+    batch1.values.join(',') === '100,101,102' &&
+      batch1.rows[0]?.serial === 'SN000100' &&
+      batch1.rows[2]?.serial === 'SN000102',
+  )
+  ok('next after batch is 103', batch1.nextAfter === 103)
+  ok('peek after allocate', peekDocNextSerial(serialDoc) === 103)
+  const preview = buildRowData(serialDoc, undefined, 0)
+  ok('preview uses durable next', preview.serial === 'SN000103')
+  const synced = setDocNextSerial(serialDoc, 500)
+  ok('set next seed', synced?.start === 500 && peekDocNextSerial(serialDoc) === 500)
+  const batch2 = allocatePrintSerials(
+    { ...serialDoc, serial: synced! },
+    [{ sku: 'D' }],
+  )
+  ok('continue after seed', batch2.values[0] === 500 && batch2.nextAfter === 501)
+  ok(
+    'storage key constant',
+    SERIAL_COUNTERS_STORAGE_KEY === 'ramko-track-serial-counters-v1',
+  )
+
+  console.log('\nSmoke: no master URL → local-first still works (solo/dev)')
+  const { allocateJobSerials, allocatePrintSerials: allocLocal } = await import(
+    '../src/lib/serial.ts'
+  )
+  const {
+    isCentralSerialMode,
+    isMasterBound,
+    isRelayPrintEnabled,
+    saveRelayConfig,
+    loadRelayConfig,
+  } = await import('../src/lib/relay.ts')
+  const priorRelay = loadRelayConfig()
+  saveRelayConfig({
+    ...priorRelay,
+    url: '',
+    centralSerials: false,
+    masterLocked: false,
+  })
+  ok('master unbound by default (cleared)', isMasterBound() === false)
+  ok('central mode off when unbound', isCentralSerialMode() === false)
+  ok('relay print off when unbound', isRelayPrintEnabled() === false)
+  const offline = await allocateJobSerials({ ...serialDoc, serial: synced! }, [
+    { sku: 'E' },
+  ])
+  ok(
+    'uses local counter when unbound',
+    offline.source === 'local' && offline.values[0] === 501,
+  )
+
+  console.log('\nSmoke: master required → local allocate forbidden + offline blocks')
+  saveRelayConfig({
+    ...loadRelayConfig(),
+    url: 'http://127.0.0.1:1',
+    centralSerials: false, // must be forced ON by save
+    masterLocked: true,
+  })
+  const boundCfg = loadRelayConfig()
+  ok('master bound when URL set', isMasterBound(boundCfg) === true)
+  ok('central forced ON when master bound', boundCfg.centralSerials === true)
+  ok('master lock persisted', boundCfg.masterLocked === true)
+  let localForbidden = false
+  try {
+    allocLocal({ ...serialDoc, serial: synced! }, [{ sku: 'X' }], boundCfg)
+  } catch (e) {
+    localForbidden =
+      e instanceof Error && /local serial allocation is forbidden/i.test(e.message)
+  }
+  ok('local allocate throws when master bound', localForbidden)
+  let blocked = false
+  let blockMsg = ''
+  try {
+    await allocateJobSerials({ ...serialDoc, serial: synced! }, [{ sku: 'F' }])
+  } catch (e) {
+    blocked = true
+    blockMsg = e instanceof Error ? e.message : String(e)
+  }
+  ok('master offline blocks job allocate', blocked, blockMsg)
+  ok(
+    'block message mentions master/unreachable',
+    /master|unreachable|timed out|refused/i.test(blockMsg),
+    blockMsg,
+  )
+  // Restore unbound for any later checks
+  saveRelayConfig({
+    ...priorRelay,
+    url: '',
+    centralSerials: false,
+    masterLocked: false,
+  })
+  clearSerialCounters()
+
   console.log('\nSmoke: Zebra link inventory (shape)')
   ok(
     'software links present',
@@ -224,6 +352,99 @@ console.log('\nSmoke: print payload generation')
     'zpl',
   )
   ok('table emits ZPL', zplTbl.includes('^GB') && zplTbl.includes('^FD'))
+
+  console.log('\nSmoke: BarTender zip → Ramko templates')
+  const store = new Map<string, string>()
+  ;(globalThis as { localStorage?: Storage }).localStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, String(v))
+    },
+    removeItem: (k) => {
+      store.delete(k)
+    },
+    clear: () => store.clear(),
+    key: () => null,
+    get length() {
+      return store.size
+    },
+  } as Storage
+
+  const fs = await import('node:fs/promises')
+  const path = await import('node:path')
+  const os = await import('node:os')
+  const {
+    listLabelFilesFromZip,
+    importLabelFromBytes,
+    importAllAsLibraryTemplates,
+  } = await import('../src/lib/import/index.ts')
+  const {
+    libraryIdFromImportPath,
+    loadLibrary,
+  } = await import('../src/lib/templateLibrary.ts')
+
+  const idA = libraryIdFromImportPath('Bartender1/4x2/ATTENTION_EN.btw')
+  const idB = libraryIdFromImportPath('Bartender1/4x2/ATTENTION_EN.btw')
+  const idC = libraryIdFromImportPath('Bartender1/4x2/ATTENTION_ES.btw')
+  ok('stable import ids', idA === idB && idA !== idC && idA.startsWith('import_'))
+
+  const zipPath = path.join(os.homedir(), 'Downloads', 'Bartender1.zip')
+  let zipOk = false
+  try {
+    await fs.access(zipPath)
+    zipOk = true
+  } catch {
+    /* optional local fixture */
+  }
+  if (zipOk) {
+    const buf = await fs.readFile(zipPath)
+    const entries = listLabelFilesFromZip(
+      buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+    )
+    ok('Bartender1.zip has ~29 labels', entries.length >= 28 && entries.length <= 35)
+    const byPath = new Map(entries.map((e) => [e.path, e]))
+    const items = entries.map((e) => ({
+      path: e.path,
+      name: e.fileName,
+      format: 'btw',
+    }))
+    const load = async (p: string) => {
+      const entry = byPath.get(p)!
+      return importLabelFromBytes(entry.data, entry.fileName, entry.path)
+    }
+    const first = await importAllAsLibraryTemplates(items, load, {
+      author: 'smoke',
+      packName: 'Bartender1.zip',
+    })
+    ok(
+      'pack import saves all',
+      first.saved + first.updated === entries.length && first.failed.length === 0,
+      `${first.saved}+${first.updated}/${entries.length} fail=${first.failed.length}`,
+    )
+    const lib = loadLibrary()
+    ok(
+      'library lists imported templates',
+      lib.filter((e) => e.id.startsWith('import_')).length === entries.length,
+    )
+    const second = await importAllAsLibraryTemplates(items, load, {
+      author: 'smoke',
+      packName: 'Bartender1.zip',
+    })
+    ok(
+      're-import upserts (no duplicates)',
+      second.updated === entries.length &&
+        second.saved === 0 &&
+        loadLibrary().filter((e) => e.id.startsWith('import_')).length ===
+          entries.length,
+    )
+    const sample = lib[0]?.versions[0]?.doc
+    ok(
+      'imported doc has size + elements',
+      !!sample && sample.size.w > 0 && sample.elements.length >= 1,
+    )
+  } else {
+    ok('Bartender1.zip optional (skipped)', true)
+  }
 
   console.log(`\n${'—'.repeat(40)}`)
   console.log(`Passed: ${passed}, Failed: ${failed}`)

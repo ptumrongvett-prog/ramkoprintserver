@@ -108,10 +108,13 @@ export async function isPrintBridgeAvailable(): Promise<boolean> {
   }
 }
 
+const OS_DRIVER_DESKTOP_HINT =
+  'OS / Zebra driver printing requires the Ramko Track desktop app (npm run tauri:dev, or the built .app). A normal browser at localhost:1420 or a Cloudflare URL cannot see installed printers.'
+
 /** List printers installed in the OS (Zebra ZDesigner, CUPS, etc.). Desktop only. */
 export async function listOsPrinters(): Promise<string[]> {
   if (!isTauri()) {
-    throw new Error('OS printer list requires the desktop app (npm run tauri:dev)')
+    throw new Error(OS_DRIVER_DESKTOP_HINT)
   }
   return invoke<string[]>('list_os_printers')
 }
@@ -122,11 +125,18 @@ export async function sendRawNamedPrinter(
   data: string,
 ): Promise<void> {
   if (!isTauri()) {
-    throw new Error(
-      'OS driver print requires the desktop app. Install Zebra Browser Print for web, or use tauri:dev.',
-    )
+    throw new Error(OS_DRIVER_DESKTOP_HINT)
   }
-  await invoke('send_raw_named_printer', { printerName, data })
+  const name = printerName.trim()
+  if (!name) {
+    throw new Error('Pick an installed OS printer first (Refresh list)')
+  }
+  try {
+    await invoke('send_raw_named_printer', { printerName: name, data })
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    throw new Error(msg || `OS driver print failed for “${name}”`)
+  }
 }
 
 function browserPrint(): NonNullable<typeof window.BrowserPrint> {

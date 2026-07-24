@@ -58,6 +58,7 @@ import {
   deleteLibraryEntry,
   isImportedLibraryEntry,
   loadLibrary,
+  pullSharedTemplates,
   type LibraryEntry,
 } from '../lib/templateLibrary'
 import {
@@ -65,6 +66,19 @@ import {
   importAllAsLibraryTemplates,
   prepareImport,
 } from '../lib/import'
+import {
+  builtInMasterUrl,
+  checkRelayHealth,
+  detectLocalRelay,
+  isMasterBound,
+  isMasterLocked,
+  isRelayConfigured,
+  loadRelayConfig,
+  LOCAL_RELAY_URL,
+  masterStatusLabel,
+  saveRelayConfig,
+  type RelayConfig,
+} from '../lib/relay'
 import {
   clearDoneJobs,
   enqueuePrint,
@@ -157,6 +171,11 @@ export function EnterprisePanel({
   const [view, setView] = useState<GovernView>('activity')
   const [audit, setAudit] = useState<AuditEntry[]>(() => loadAuditLog())
   const [library, setLibrary] = useState<LibraryEntry[]>(() => loadLibrary())
+  const [relayCfg, setRelayCfg] = useState<RelayConfig>(() => loadRelayConfig())
+  const relayShared = isRelayConfigured(relayCfg)
+  const [masterKind, setMasterKind] = useState<'linked' | 'offline' | 'unlinked'>(
+    () => (isMasterBound(relayCfg) ? 'linked' : 'unlinked'),
+  )
   const [rules, setRules] = useState<AutomationRule[]>(() =>
     loadAutomationRules(),
   )
@@ -182,7 +201,35 @@ export function EnterprisePanel({
   const activeView = VIEWS.find((v) => v.id === view)!
 
   useEffect(() => {
-    void ensureSeedUsers().then(() => setUsers(loadUsers()))
+    void ensureSeedUsers().then(setUsers)
+    let cancelled = false
+    async function bootMaster() {
+      let cfg = loadRelayConfig()
+      if (!cfg.url) {
+        const found = await detectLocalRelay(cfg)
+        if (cancelled) return
+        if (found) {
+          cfg = found
+          setRelayCfg(found)
+        } else {
+          setRelayCfg(cfg)
+          setMasterKind('unlinked')
+          return
+        }
+      } else {
+        setRelayCfg(cfg)
+      }
+      try {
+        await checkRelayHealth(cfg)
+        if (!cancelled) setMasterKind('linked')
+      } catch {
+        if (!cancelled) setMasterKind('offline')
+      }
+    }
+    void bootMaster()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   useEffect(() => {
@@ -190,60 +237,6 @@ export function EnterprisePanel({
     window.addEventListener('ramko-library-changed', onChange)
     return () => window.removeEventListener('ramko-library-changed', onChange)
   }, [])
-
-  async function handleImportPackAsTemplates(file: File) {
-    if (!can(session, 'govern') && !can(session, 'design')) {
-      onStatus('No permission to save to library')
-      return
-    }
-    try {
-      setPackBusy(true)
-      const prepared = await prepareImport(file)
-      const items =
-        prepared.kind === 'pick'
-          ? prepared.items
-          : [
-              {
-                path: file.name,
-                name: file.name,
-                format: prepared.result.format,
-              },
-            ]
-      const load =
-        prepared.kind === 'pick'
-          ? prepared.load
-          : async () => prepared.result
-      const { saved, updated, failed, total } = await importAllAsLibraryTemplates(
-        items,
-        load,
-        {
-          author: session.name,
-          packName: file.name,
-          onProgress: (done, count, path) => {
-            if (done < count && path) {
-              onStatus(`Saving templates… ${done + 1}/${count}`)
-            }
-          },
-        },
-      )
-      setLibrary(loadLibrary())
-      const failNote = failed.length > 0 ? ` · ${failed.length} failed` : ''
-      log(
-        'import',
-        `pack→templates: ${file.name} (+${saved} ~${updated}${failNote})`,
-      )
-      onStatus(
-        `Saved ${saved + updated} of ${total} labels as Ramko templates` +
-          (updated ? ` (${updated} updated)` : '') +
-          failNote +
-          ' — also listed under Build → Templates → From Bartender pack',
-      )
-    } catch (err) {
-      onStatus(err instanceof Error ? err.message : 'Could not import zip')
-    } finally {
-      setPackBusy(false)
-    }
-  }
 
   function refreshAll() {
     setAudit(loadAuditLog())
@@ -289,6 +282,51 @@ export function EnterprisePanel({
     setLibrary(loadLibrary())
     log('library_checkout', id)
     onStatus('Opened saved label — edit it, then Save again when done')
+  }
+
+  async function handleImportPackAsTemplates(file: File) {
+    if (!can(session, 'govern')) {
+      onStatus('No permission to save to library')
+      return
+    }
+    try {
+      setPackBusy(true)
+      const prepared = await prepareImport(file)
+      const items =
+        prepared.kind === 'pick'
+          ? prepared.items
+          : [
+              {
+                path: file.name,
+                name: file.name,
+                format: prepared.result.format,
+              },
+            ]
+      const load =
+        prepared.kind === 'pick'
+          ? prepared.load
+          : async () => prepared.result
+      const { saved, updated, failed, total } = await importAllAsLibraryTemplates(
+        items,
+        load,
+        { author: session.name, packName: file.name },
+      )
+      setLibrary(loadLibrary())
+      const failNote = failed.length ? ` · ${failed.length} failed` : ''
+      log(
+        'import',
+        `pack→templates: ${file.name} (+${saved} ~${updated}${failNote})`,
+      )
+      onStatus(
+        `Saved ${saved + updated} of ${total} labels as Ramko templates` +
+          (updated ? ` (${updated} updated)` : '') +
+          failNote,
+      )
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Pack import failed')
+    } finally {
+      setPackBusy(false)
+    }
   }
 
   async function handleErpFetch() {
@@ -339,7 +377,7 @@ export function EnterprisePanel({
       labelName: doc.name,
       payload: '',
       lang: 'zpl',
-      host: '10.6.0.22',
+      host: '192.168.1.50',
       port: 9100,
       maxAttempts: 5,
     })
@@ -386,6 +424,25 @@ export function EnterprisePanel({
         <p className="govern-hero-lead">
           Records and shop controls. Design in <strong>Build</strong>, print in{' '}
           <strong>Data &amp; Print</strong>.
+        </p>
+        <p
+          className={`print-ready ${
+            masterKind === 'linked'
+              ? 'is-ok'
+              : masterKind === 'offline'
+                ? 'is-blocked'
+                : ''
+          }`}
+          role="status"
+        >
+          {masterStatusLabel(
+            masterKind === 'linked'
+              ? 'linked'
+              : masterKind === 'offline'
+                ? 'offline'
+                : 'unlinked',
+            relayCfg,
+          )}
         </p>
       </header>
 
@@ -462,30 +519,10 @@ export function EnterprisePanel({
         <section className="govern-card">
           <h3>Saved labels</h3>
           <p className="section-lead">
-            Keep versions of the current label here (stored on this PC only).
-          </p>
-          <label
-            className={`btn btn-primary print-go-btn file-btn wide imported-zip-cta${packBusy ? ' is-disabled' : ''}`}
-          >
-            {packBusy
-              ? 'Importing pack…'
-              : 'Import your Bartender zip (e.g. Bartender1.zip from Downloads)'}
-            <input
-              type="file"
-              accept=".zip,application/zip,application/x-zip-compressed"
-              hidden
-              disabled={packBusy}
-              onChange={(e) => {
-                const file = e.target.files?.[0]
-                if (file) void handleImportPackAsTemplates(file)
-                e.target.value = ''
-              }}
-            />
-          </label>
-          <p className="hint">
-            Zip packs become durable templates here and under Build → Templates →
-            From Bartender pack ({library.filter(isImportedLibraryEntry).length}{' '}
-            imported).
+            Keep versions of the current label here.{' '}
+            {relayShared
+              ? 'Check-ins are also mirrored to the central server.'
+              : 'Stored on this PC only.'}
           </p>
           <label className="field-stack govern-field">
             Note (optional)
@@ -503,6 +540,55 @@ export function EnterprisePanel({
           >
             Save current label here
           </button>
+          <label className={`btn btn-outline${packBusy ? ' is-disabled' : ''}`}>
+            {packBusy
+              ? 'Importing pack…'
+              : 'Import BarTender zip → Ramko templates'}
+            <input
+              type="file"
+              accept=".zip,application/zip,application/x-zip-compressed"
+              hidden
+              disabled={packBusy}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void handleImportPackAsTemplates(file)
+              }}
+            />
+          </label>
+          {relayShared && (
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                void pullSharedTemplates()
+                  .then(({ added, updated }) => {
+                    setLibrary(loadLibrary())
+                    if (added || updated) {
+                      onStatus(
+                        `Shared library: ${added} added` +
+                          (updated ? `, ${updated} updated` : ''),
+                      )
+                    } else {
+                      onStatus('Shared library already up to date')
+                    }
+                  })
+                  .catch((err: unknown) =>
+                    onStatus(
+                      err instanceof Error ? err.message : 'Shared library unavailable',
+                    ),
+                  )
+              }}
+            >
+              Pull shared labels
+            </button>
+          )}
+          <p className="hint">
+            Zip packs become durable templates here and under Build → Templates →
+            From Bartender pack ({library.filter(isImportedLibraryEntry).length}{' '}
+            imported). With a central relay they are published for other browsers
+            too.
+          </p>
           <h4 className="govern-subhead">
             From Bartender pack
             <span className="imported-count-badge govern-imported-badge">
@@ -776,7 +862,108 @@ export function EnterprisePanel({
             Most shops can ignore this. For automation and multi-user later.
           </p>
 
-          <h4 className="govern-subhead">Login (this PC)</h4>
+          <h4 className="govern-subhead">Master server</h4>
+          <p
+            className={`print-ready ${
+              masterKind === 'linked'
+                ? 'is-ok'
+                : masterKind === 'offline'
+                  ? 'is-blocked'
+                  : ''
+            }`}
+            role="status"
+          >
+            {masterStatusLabel(
+              masterKind === 'linked'
+                ? 'linked'
+                : masterKind === 'offline'
+                  ? 'offline'
+                  : 'unlinked',
+              relayCfg,
+            )}
+          </p>
+          <label className="field-stack govern-field">
+            Master server URL
+            <input
+              className="input"
+              value={relayCfg.url}
+              disabled={isMasterLocked(relayCfg) && !can(session, 'manageUsers')}
+              placeholder={builtInMasterUrl() || LOCAL_RELAY_URL}
+              onChange={(e) => setRelayCfg({ ...relayCfg, url: e.target.value })}
+              onBlur={() => {
+                const next = saveRelayConfig(relayCfg)
+                setRelayCfg(next)
+                if (!next.url) {
+                  setMasterKind('unlinked')
+                  return
+                }
+                void checkRelayHealth(next)
+                  .then(() => {
+                    setMasterKind('linked')
+                    onStatus(`Master linked — ${next.url}`)
+                  })
+                  .catch((err: unknown) => {
+                    setMasterKind('offline')
+                    onStatus(
+                      err instanceof Error ? err.message : 'Master offline',
+                    )
+                  })
+              }}
+            />
+          </label>
+          {!relayCfg.url && builtInMasterUrl() ? (
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                const next = saveRelayConfig({
+                  ...relayCfg,
+                  url: builtInMasterUrl(),
+                })
+                setRelayCfg(next)
+                void checkRelayHealth(next)
+                  .then(() => {
+                    setMasterKind('linked')
+                    onStatus(`Master linked — ${next.url}`)
+                  })
+                  .catch((err: unknown) => {
+                    setMasterKind('offline')
+                    onStatus(
+                      err instanceof Error ? err.message : 'Master offline',
+                    )
+                  })
+              }}
+            >
+              Use Ramko master
+            </button>
+          ) : null}
+          {can(session, 'manageUsers') && relayCfg.url && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={Boolean(relayCfg.masterLocked)}
+                onChange={(e) => {
+                  const next = saveRelayConfig({
+                    ...relayCfg,
+                    masterLocked: e.target.checked,
+                  })
+                  setRelayCfg(next)
+                  onStatus(
+                    e.target.checked
+                      ? 'Master URL locked'
+                      : 'Master URL unlocked',
+                  )
+                }}
+              />
+              Lock master URL (non-admins cannot change it)
+            </label>
+          )}
+          <p className="hint">
+            With master linked, shared serials are forced on. Offline master
+            blocks any print that needs a serial.
+          </p>
+
+          <h4 className="govern-subhead">Login (this station)</h4>
           {!ACCESS_LOGIN_ENABLED ? (
             <div className="govern-note">
               <strong>Login feature flag off</strong>
@@ -799,12 +986,12 @@ export function EnterprisePanel({
                     if (!on) logout()
                     onStatus(
                       on
-                        ? 'PIN lock on — sign-in required next launch'
-                        : 'PIN lock off — open access',
+                        ? 'PIN lock on — sign-in required'
+                        : 'PIN lock off — open access (not for multi-station)',
                     )
                   }}
                 />
-                Require PIN sign-in
+                Require PIN sign-in (recommended ON for multi-station)
               </label>
               <p className="hint">
                 Session: {session.name} ({session.role}). Seeded users:{' '}

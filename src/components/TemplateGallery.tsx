@@ -389,7 +389,10 @@ export function TemplateGallery({
               Refresh
             </button>
           </div>
-          <p className="hint">Labels you saved from the canvas (not from a zip pack).</p>
+          <p className="hint">
+            Labels you saved from the canvas (not from a zip pack). Synced to the
+            central relay when connected.
+          </p>
           <div className="template-grid">
             {otherSaved.map((entry) => {
               const latest = entry.versions[0]

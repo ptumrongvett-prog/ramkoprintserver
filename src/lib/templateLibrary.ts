@@ -1,8 +1,16 @@
 import type { LabelDocument } from '../types/label'
+import {
+  isRelayConfigured,
+  listRelayTemplates,
+  saveRelayTemplate,
+} from './relay'
 
 /**
- * Template library with check-in versions (local).
- * Browser builds persist via localStorage (`ramko-track-library-v1`).
+ * Template library with check-in versions. Local by default; when a central
+ * relay is configured, check-ins are mirrored there and `pullSharedTemplates`
+ * brings other stations' labels in.
+ *
+ * Browser web builds persist here via localStorage (`ramko-track-library-v1`).
  */
 
 export type LibraryVersion = {
@@ -42,6 +50,7 @@ export function libraryIdFromImportPath(path: string): string {
 export function isImportedLibraryEntry(entry: LibraryEntry): boolean {
   return entry.id.startsWith('import_')
 }
+
 
 export function loadLibrary(): LibraryEntry[] {
   try {
@@ -89,6 +98,7 @@ export function checkInTemplate(
       }
       lib[idx] = next
       saveLibrary(lib)
+      mirrorToRelay(next)
       return next
     }
     // Caller supplied a stable id (e.g. import path) — create with that id.
@@ -106,6 +116,8 @@ export function checkInTemplate(
       ],
     }
     saveLibrary([entry, ...lib])
+    mirrorToRelay(entry)
+
     return entry
   }
   const entry: LibraryEntry = {
@@ -122,6 +134,7 @@ export function checkInTemplate(
     ],
   }
   saveLibrary([entry, ...lib])
+  mirrorToRelay(entry)
   return entry
 }
 
@@ -161,4 +174,74 @@ export function getLatest(id: string): LibraryVersion | null {
 
 export function deleteLibraryEntry(id: string) {
   saveLibrary(loadLibrary().filter((e) => e.id !== id))
+}
+
+/** Best-effort push so other stations see this check-in. Never blocks saving. */
+function mirrorToRelay(entry: LibraryEntry) {
+  if (!isRelayConfigured()) return
+  const latest = entry.versions[0]
+  if (!latest) return
+  void saveRelayTemplate(entry.id, entry.name, latest.doc).catch(() => {
+    /* the local check-in already succeeded */
+  })
+}
+
+/**
+ * Merge templates from the central server into this library.
+ * New ids are added. Existing ids refresh when the remote revision is newer
+ * and the entry is not checked out locally (never clobber in-progress edits).
+ */
+export async function pullSharedTemplates(): Promise<{
+  added: number
+  updated: number
+  total: number
+}> {
+  const shared = await listRelayTemplates()
+  const lib = loadLibrary()
+  const next = [...lib]
+  let added = 0
+  let updated = 0
+
+  for (const t of shared) {
+    const idx = next.findIndex((e) => e.id === t.id)
+    if (idx < 0) {
+      next.unshift({
+        id: t.id,
+        name: t.name,
+        versions: [
+          {
+            version: t.revision,
+            at: t.savedAt,
+            author: 'central server',
+            note: 'Pulled from shared library',
+            doc: t.doc,
+          },
+        ],
+      })
+      added++
+      continue
+    }
+    const existing = next[idx]!
+    if (existing.checkedOutBy) continue
+    const localVer = existing.versions[0]?.version ?? 0
+    if (t.revision <= localVer) continue
+    next[idx] = {
+      ...existing,
+      name: t.name,
+      versions: [
+        {
+          version: t.revision,
+          at: t.savedAt,
+          author: 'central server',
+          note: 'Updated from shared library',
+          doc: t.doc,
+        },
+        ...existing.versions,
+      ].slice(0, 50),
+    }
+    updated++
+  }
+
+  if (added || updated) saveLibrary(next)
+  return { added, updated, total: next.length }
 }

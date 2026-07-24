@@ -11,13 +11,16 @@
 | **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)** | Migrate BarTender `.btw`, BTXML, ZPL |
 | **[BARTENDER-GAP.md](./BARTENDER-GAP.md)** | What’s missing vs BarTender (honest gap list) |
 | **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF + browser print bridge |
-| **Govern tab** (in app) | Roles, library versions, audit, ERP HTTP, automation rules, print queue |
+| **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF printing |
+| **[server/README.md](./server/README.md)** | Optional LAN relay — browser printing + shared serial counters || **Govern tab** (in app) | Roles, library versions, audit, ERP HTTP, automation rules, print queue |
 
 **Repo:** [github.com/JohnCavazos1/Ramko-Track](https://github.com/JohnCavazos1/Ramko-Track)
 
 ---
 
 ## Run (web)
+
+Day-to-day design and templates work in the browser — no Tauri required.
 
 ```bash
 cd ~/Documents/GitHub/Ramko-Track
@@ -27,11 +30,35 @@ npm run dev
 
 Open **http://localhost:1420** (if the UI looks stale, stop whatever is on port 1420 and run `npm run dev` again).
 
+**Public live link** (Cloudflare tunnel → Vite HMR — updates on every save):
+
+```bash
+npm run web:tunnel
+```
+
+Templates and saved labels persist in the browser (`localStorage`). Import a BarTender
+`.zip` pack → **Save all as Ramko templates** (or Govern → Saved labels →
+**Import BarTender zip → Ramko templates**) so labels show under **Build → Templates**.
+
 ## Run (desktop — TCP, watch folder, REST API)
 
 ```bash
 npm run tauri:dev
 ```
+
+Desktop **How to print** defaults to **Installed OS / Zebra driver** (auto-refresh + soft-select ZT510 when present). Browser sessions default to **Network** via the central relay when available.
+
+## Run (shared relay — browser printing + one serial counter for everyone)
+
+```bash
+npm run relay
+```
+
+Optional for multi-user web setups. In a second terminal keep `npm run dev` running,
+then point the app at the printed URL under **Data & Print → Central server**.
+Browsers on the LAN can print to :9100, share serial counters, and sync the
+template library (`/templates`) without the desktop app. With no relay the app
+stays fully local-first. See **[server/README.md](./server/README.md)**.
 
 ## Build
 

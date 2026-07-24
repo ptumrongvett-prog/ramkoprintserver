@@ -28,6 +28,10 @@ dist-ssr
 *.sln
 *.sw?
 
+# Relay: central state file + per-site printer config (see server/README.md)
+server/data/
+server/relay.config.json
+
 # Tauri / Rust
 src-tauri/target/
 **/*.rs.bk
