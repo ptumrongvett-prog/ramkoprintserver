@@ -31,6 +31,8 @@ Sign-in lock defaults **ON**. Session required before print/design when lock is 
 
 **Admin changes anyone's password** under **Govern → Advanced → Login (this station) → Set a password**: pick the user (including yourself), type the new password twice, **Save password**. The account's current password is never required, and the change is written to the audit log. Changing your own password does not sign you out — use the new one at the next sign-in.
 
+Everyone with a signed-in account, admins included, can also self-serve under **Change my password** in the same section — that form does ask for the current password.
+
 **Locked out?** The sign-in screen has **Forgot password — restore default accounts**: it wipes the stored users and reseeds the table above (locally added accounts are lost; templates and print history are untouched). Admins get the same action as **Govern → Advanced → Reset users to defaults**. No console commands needed.
 
 Users live in `localStorage` under `ramko-track-users-v2`. The key was bumped from `v1` on 2026-07-24 so stations holding pre-`1134` admin records reseed themselves on the next page load.

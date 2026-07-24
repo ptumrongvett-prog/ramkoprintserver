@@ -499,6 +499,22 @@ console.log('\nSmoke: print payload generation')
     (await loginWithPin('admin', '1134')) !== null,
   )
 
+  // Govern's "Change my password" form — open to admins too, and it still
+  // insists on the current password.
+  await assertRejects('a wrong current password is refused', () =>
+    changeUserPin(adminId, 'somethingelse', { currentPin: 'nope' }),
+  )
+  await changeUserPin(adminId, 'Ramko Admin 24', { currentPin: '1134' })
+  ok(
+    'admin changes its own password with the current one',
+    (await loginWithPin('admin', 'Ramko Admin 24')) !== null,
+  )
+  await changeUserPin(adminId, '1134', { currentPin: 'Ramko Admin 24' })
+  ok(
+    'admin / 1134 signs in after all of it',
+    (await loginWithPin('admin', '1134')) !== null,
+  )
+
   store.delete('ramko-track-users-v2')
   store.delete('ramko-track-session-v1')
 

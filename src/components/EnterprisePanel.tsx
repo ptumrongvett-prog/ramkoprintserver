@@ -1175,12 +1175,14 @@ export function EnterprisePanel({
                 </>
               )}
 
-              {!can(session, 'manageUsers') && (
+              {users.some((u) => u.id === session.userId) && (
                 <>
                   <h4 className="govern-subhead">Change my password</h4>
                   <p className="hint">
-                    Signed in as {session.name}. {PASSWORD_RULE}. Ask an admin
-                    if you have forgotten your current one.
+                    Signed in as {session.name}. {PASSWORD_RULE}. This asks for
+                    your current password — admins who have forgotten it can use{' '}
+                    <strong>Set a password</strong> above instead; everyone else
+                    should ask an admin.
                   </p>
                   <label className="field-stack govern-field">
                     Current password
