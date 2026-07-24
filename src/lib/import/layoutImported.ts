@@ -45,6 +45,15 @@ export function layoutImportedObjects(
   const els: LabelElement[] = [border]
   const innerW = size.w - m * 2
 
+  // Share the label between every object instead of laying them out at a fixed
+  // height and dropping whatever runs past the bottom edge.
+  const gap = 1.2
+  const weightOf = (o: ImportedObject) =>
+    o.kind === 'barcode' ? 2.4 : o.kind === 'image' ? 2 : o.kind === 'line' ? 0.4 : 1
+  const totalWeight = usable.reduce((sum, o) => sum + weightOf(o), 0) || 1
+  const available = Math.max(0, size.h - m * 2 - gap * Math.max(0, usable.length - 1))
+  const unit = available / totalWeight
+
   for (const o of usable) {
     if (o.kind === 'line') {
       const h = 0.5
@@ -63,13 +72,13 @@ export function layoutImportedObjects(
           size,
         ),
       )
-      y += 2
+      y += h + gap
       continue
     }
 
     if (o.kind === 'barcode') {
-      const h = Math.min(22, (size.h - y - m) * 0.35, 28)
-      const w = Math.min(innerW, o.kind === 'barcode' ? innerW * 0.85 : innerW)
+      const h = Math.max(6, Math.min(22, unit * weightOf(o)))
+      const w = innerW * 0.85
       els.push(
         clampElementToLabel(
           {
@@ -86,13 +95,13 @@ export function layoutImportedObjects(
           size,
         ),
       )
-      y += h + 3
+      y += h + gap
       continue
     }
 
     if (o.kind === 'image') {
-      const side = Math.min(24, innerW * 0.4, size.h - y - m)
-      if (side < 6) continue
+      const side = Math.min(24, innerW * 0.4, unit * weightOf(o))
+      if (side < 3) continue
       els.push(
         clampElementToLabel(
           {
@@ -108,12 +117,12 @@ export function layoutImportedObjects(
           size,
         ),
       )
-      y += side + 3
+      y += side + gap
       continue
     }
 
-    const lineH = Math.min(8, Math.max(4, (size.h - y - m) / 4))
-    const fontSize = o.fontSize ?? Math.min(4, lineH * 0.55)
+    const lineH = Math.max(1.8, Math.min(8, unit * weightOf(o)))
+    const fontSize = o.fontSize ?? Math.max(1.4, Math.min(4, lineH * 0.62))
     els.push(
       clampElementToLabel(
         {
@@ -132,8 +141,7 @@ export function layoutImportedObjects(
         size,
       ),
     )
-    y += lineH + 2
-    if (y > size.h - m - 4) break
+    y += lineH + gap
   }
 
   return els
