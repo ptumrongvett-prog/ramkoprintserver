@@ -370,6 +370,62 @@ console.log('\nSmoke: print payload generation')
     },
   } as Storage
 
+  console.log('\nSmoke: access control seeds + v1 → v2 recovery')
+  const {
+    ensureSeedUsers,
+    getSession,
+    loginWithPin,
+    resetUsersToDefaults,
+    SEED_USERS,
+  } = await import('../src/lib/accessControl.ts')
+
+  ok(
+    'admin seeds 1134 without a forced change',
+    SEED_USERS.some(
+      (u) => u.name === 'admin' && u.pin === '1134' && !u.mustChangePin,
+    ),
+  )
+  ok(
+    'designers still must change their default',
+    SEED_USERS.filter((u) => u.name !== 'admin').every((u) => u.mustChangePin),
+  )
+
+  // A station stranded on the old store with a session for a user that the
+  // reseed will not recreate — the exact lockout this bump fixes.
+  store.set(
+    'ramko-track-users-v1',
+    JSON.stringify([{ id: 'u_stale', name: 'admin', pinHash: 'x', role: 'admin' }]),
+  )
+  store.set(
+    'ramko-track-session-v1',
+    JSON.stringify({ userId: 'u_stale', name: 'admin', role: 'admin', since: '' }),
+  )
+  await ensureSeedUsers()
+  ok('legacy users store is dropped', !store.has('ramko-track-users-v1'))
+  ok('stale session does not survive the reseed', getSession() === null)
+
+  const adminSession = await loginWithPin('admin', '1134')
+  ok('admin / 1134 signs in after refresh', adminSession !== null)
+  ok(
+    'admin is not asked to change its PIN',
+    adminSession !== null && !adminSession.mustChangePin,
+  )
+  ok('old admin PIN no longer works', (await loginWithPin('admin', '4826')) === null)
+  const peterSession = await loginWithPin('peter', '7391')
+  ok(
+    'peter still must change the default PIN',
+    peterSession !== null && peterSession.mustChangePin === true,
+  )
+
+  await resetUsersToDefaults()
+  ok('reset to defaults clears the session', getSession() === null)
+  ok(
+    'reset to defaults restores admin / 1134',
+    (await loginWithPin('admin', '1134')) !== null,
+  )
+  store.delete('ramko-track-users-v2')
+  store.delete('ramko-track-session-v1')
+
   const fs = await import('node:fs/promises')
   const path = await import('node:path')
   const os = await import('node:os')

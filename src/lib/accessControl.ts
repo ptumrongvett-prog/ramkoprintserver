@@ -2,10 +2,10 @@
  * Local multi-user access control (PIN + roles).
  * Not SSO — on-device foundation until cloud/OIDC lands.
  *
- * Seeded team accounts (default PINs — change on first sign-in):
- *   admin / 4826  — full permissions
- *   peter / 7391  — designer + print
- *   pear  / 8642  — designer + print
+ * Seeded team accounts:
+ *   admin / 1134  — full permissions, PIN stays as-is (no forced change)
+ *   peter / 7391  — designer + print, must change on first sign-in
+ *   pear  / 8642  — designer + print, must change on first sign-in
  * Documented for the team in STATUS.md (not the public README).
  */
 
@@ -29,9 +29,31 @@ export type AccessSession = {
   mustChangePin?: boolean
 }
 
-const USERS_KEY = 'ramko-track-users-v1'
+const USERS_KEY = 'ramko-track-users-v2'
+/** Stores from before the 1134 admin PIN — dropped on first load, never read. */
+const LEGACY_USERS_KEYS = ['ramko-track-users-v1']
 const SESSION_KEY = 'ramko-track-session-v1'
 const LOCK_KEY = 'ramko-track-lock-enabled'
+
+let migrated = false
+
+/**
+ * v1 → v2 store bump. Stations were stranded on stale admin records that only
+ * a console command could clear, so the old store (and any session it backed)
+ * is discarded once and reseeded from SEED_USERS on the next read.
+ */
+function ensureStorageMigrated(): void {
+  if (migrated) return
+  migrated = true
+  if (typeof localStorage === 'undefined') return
+  let hadLegacy = false
+  for (const key of LEGACY_USERS_KEYS) {
+    if (localStorage.getItem(key) === null) continue
+    localStorage.removeItem(key)
+    hadLegacy = true
+  }
+  if (hadLegacy) localStorage.removeItem(SESSION_KEY)
+}
 
 /** PIN / multi-user login available. Multi-station installs default lock ON. */
 export const ACCESS_LOGIN_ENABLED = true
@@ -42,10 +64,30 @@ export const SEED_USERS: ReadonlyArray<{
   name: string
   pin: string
   role: Role
+  /** Force a change on first sign-in. Off for admin so 1134 keeps working. */
+  mustChangePin: boolean
 }> = [
-  { id: 'u_admin', name: 'admin', pin: '4826', role: 'admin' },
-  { id: 'u_peter', name: 'peter', pin: '7391', role: 'designer' },
-  { id: 'u_pear', name: 'pear', pin: '8642', role: 'designer' },
+  {
+    id: 'u_admin',
+    name: 'admin',
+    pin: '1134',
+    role: 'admin',
+    mustChangePin: false,
+  },
+  {
+    id: 'u_peter',
+    name: 'peter',
+    pin: '7391',
+    role: 'designer',
+    mustChangePin: true,
+  },
+  {
+    id: 'u_pear',
+    name: 'pear',
+    pin: '8642',
+    role: 'designer',
+    mustChangePin: true,
+  },
 ]
 
 export const ROLE_PERMS: Record<
@@ -119,6 +161,7 @@ export function ensureLockDefault(): void {
 }
 
 export function loadUsers(): AccessUser[] {
+  ensureStorageMigrated()
   try {
     const raw = localStorage.getItem(USERS_KEY)
     if (!raw) return []
@@ -145,11 +188,24 @@ async function seedFreshInstall(): Promise<AccessUser[]> {
       name: seed.name,
       pinHash: await sha256Hex(seed.pin),
       role: seed.role,
-      mustChangePin: true,
+      mustChangePin: seed.mustChangePin,
     })
   }
   saveUsers(users)
   return users
+}
+
+/**
+ * Recovery: wipe stored users + session and reseed the team defaults.
+ * Used by Govern → Advanced and the sign-in screen when a PIN is lost.
+ * Any locally added accounts are destroyed.
+ */
+export async function resetUsersToDefaults(): Promise<AccessUser[]> {
+  ensureStorageMigrated()
+  localStorage.removeItem(USERS_KEY)
+  for (const key of LEGACY_USERS_KEYS) localStorage.removeItem(key)
+  localStorage.removeItem(SESSION_KEY)
+  return seedFreshInstall()
 }
 
 /**
@@ -171,7 +227,7 @@ export async function ensureSeedUsers(): Promise<AccessUser[]> {
     return { ...u, name: 'admin', mustChangePin: u.mustChangePin ?? true }
   })
 
-  // One-time: legacy Admin/0000 → admin/4826 (still must-change). Skip if user
+  // One-time: legacy Admin/0000 → the admin seed PIN. Skip if the user
   // already chose a PIN (mustChangePin === false), including a deliberate 0000.
   const weakHash = await sha256Hex('0000')
   const adminSeed = SEED_USERS.find((s) => s.name === 'admin')!
@@ -188,7 +244,7 @@ export async function ensureSeedUsers(): Promise<AccessUser[]> {
         name: 'admin',
         pinHash: await sha256Hex(adminSeed.pin),
         role: 'admin',
-        mustChangePin: true,
+        mustChangePin: adminSeed.mustChangePin,
       })
     } else {
       nextUsers.push(u)
@@ -206,7 +262,7 @@ export async function ensureSeedUsers(): Promise<AccessUser[]> {
         name: seed.name,
         pinHash: await sha256Hex(seed.pin),
         role: seed.role,
-        mustChangePin: true,
+        mustChangePin: seed.mustChangePin,
       },
     ]
     byName.add(normalizeName(seed.name))
@@ -223,11 +279,25 @@ export async function ensureDefaultAdmin(): Promise<AccessUser[]> {
 }
 
 export function getSession(): AccessSession | null {
+  ensureStorageMigrated()
   try {
     const raw = localStorage.getItem(SESSION_KEY)
     if (!raw) return null
-    return JSON.parse(raw) as AccessSession
+    const session = JSON.parse(raw) as AccessSession
+    if (!session?.userId) {
+      localStorage.removeItem(SESSION_KEY)
+      return null
+    }
+    // A session left over from a reseed points at an account that no longer
+    // exists — show the sign-in screen instead of a half-broken session.
+    const users = loadUsers()
+    if (users.length && !users.some((u) => u.id === session.userId)) {
+      localStorage.removeItem(SESSION_KEY)
+      return null
+    }
+    return session
   } catch {
+    localStorage.removeItem(SESSION_KEY)
     return null
   }
 }
@@ -309,7 +379,10 @@ export async function changeUserPin(
   }
   if (!opts?.adminOverride) {
     for (const seed of SEED_USERS) {
+      // Only defaults the team is required to move off are off-limits; the
+      // admin PIN is a deliberate standing credential.
       if (
+        seed.mustChangePin &&
         normalizeName(seed.name) === normalizeName(user.name) &&
         newPin === seed.pin
       ) {

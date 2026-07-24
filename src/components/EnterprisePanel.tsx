@@ -9,6 +9,7 @@ import {
   isLockEnabled,
   loadUsers,
   logout,
+  resetUsersToDefaults,
   SEED_USERS,
   setLockEnabled,
   type AccessSession,
@@ -197,6 +198,7 @@ export function EnterprisePanel({
   const [lockOn, setLockOn] = useState(() => isLockEnabled())
   const [users, setUsers] = useState<AccessUser[]>(() => loadUsers())
   const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({})
+  const [confirmUserReset, setConfirmUserReset] = useState(false)
   const stats = queueStats()
   const activeView = VIEWS.find((v) => v.id === view)!
 
@@ -996,8 +998,9 @@ export function EnterprisePanel({
               <p className="hint">
                 Session: {session.name} ({session.role}). Seeded users:{' '}
                 {SEED_USERS.map((u) => u.name).join(', ')}. Default PINs are in{' '}
-                <strong>STATUS.md</strong> (team only) — first sign-in forces a
-                change; your chosen PIN is stored on this PC only.
+                <strong>STATUS.md</strong> (team only). The admin PIN is a
+                standing credential; designers are asked to pick their own on
+                first sign-in. PINs are stored on this PC only.
               </p>
               <ul className="layer-list">
                 {users.map((u) => (
@@ -1052,6 +1055,59 @@ export function EnterprisePanel({
                   </li>
                 ))}
               </ul>
+              {can(session, 'manageUsers') && (
+                <div className="govern-note">
+                  <strong>Reset users to defaults</strong>
+                  <p>
+                    Restores {SEED_USERS.map((u) => u.name).join(', ')} with the
+                    PINs listed in STATUS.md. Any accounts added on this station
+                    are permanently removed and everyone is signed out.
+                  </p>
+                  <div className="govern-actions" style={{ marginTop: 8 }}>
+                    {confirmUserReset ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            void resetUsersToDefaults()
+                              .then(() => {
+                                onStatus(
+                                  'Users reset to defaults — signing out',
+                                )
+                                window.location.reload()
+                              })
+                              .catch((err: unknown) =>
+                                onStatus(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Reset failed',
+                                ),
+                              )
+                          }}
+                        >
+                          Yes, reset users
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-subtle"
+                          onClick={() => setConfirmUserReset(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => setConfirmUserReset(true)}
+                      >
+                        Reset users to defaults…
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </>
           )}
 

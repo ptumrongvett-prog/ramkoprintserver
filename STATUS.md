@@ -17,15 +17,19 @@
 
 ## Team credentials (private — not in public README)
 
-Default PINs for a fresh station (SHA-256 hashed in browser storage). **First sign-in forces a PIN change.**
+PINs for a fresh station (SHA-256 hashed in browser storage). **Admin is a standing credential — it is not force-changed.** Designers are asked to pick their own PIN on first sign-in.
 
-| User | Role | Default PIN |
-|---|---|---|
-| `admin` | full (design, print, govern, manage users) | `4826` |
-| `peter` | designer + print | `7391` |
-| `pear` | designer + print | `8642` |
+| User | Role | PIN | First sign-in |
+|---|---|---|---|
+| `admin` | full (design, print, govern, manage users) | `1134` | signs straight in |
+| `peter` | designer + print | `7391` | must set a new PIN |
+| `pear` | designer + print | `8642` | must set a new PIN |
 
-PIN lock defaults **ON**. Session required before print/design when lock is on. Admin can reset PINs under **Govern → Advanced**.
+PIN lock defaults **ON**. Session required before print/design when lock is on. Admin can reset any PIN under **Govern → Advanced → Login (this station)**.
+
+**Locked out?** The sign-in screen has **Forgot PIN — restore default accounts**: it wipes the stored users and reseeds the table above (locally added accounts are lost; templates and print history are untouched). Admins get the same action as **Govern → Advanced → Reset users to defaults**. No console commands needed.
+
+Users live in `localStorage` under `ramko-track-users-v2`. The key was bumped from `v1` on 2026-07-24 so stations holding pre-`1134` admin records reseed themselves on the next page load.
 
 ### Master relay (John) — required for multi-station
 
@@ -201,7 +205,8 @@ npm run test:relay   # boots a relay, proves 50 parallel allocations never dupli
 | TCP / watch / API missing | Use **`npm run tauri:dev`**, or run **`npm run relay`** for browser network print |
 | Relay won't start: "already owns" | Another relay holds the state file — stop it, or `npm run relay -- --force` if it crashed |
 | Print blocked on serial numbers | Master is linked and unreachable — by design; never use local counters when master is set |
-| Login asks to change PIN | Seeded default PIN — set a new 4–8 digit PIN (not the team default) |
+| Login asks to change PIN | A designer seed (peter/pear) — set a new 4–8 digit PIN. `admin` never gets this prompt |
+| “Wrong name or PIN” for admin | Refresh once (the `users-v2` bump reseeds), then `admin` / `1134`. Still stuck → **Forgot PIN — restore default accounts** on the sign-in screen |
 
 ---
 
@@ -306,7 +311,7 @@ npm run test:relay   # boots a relay, proves 50 parallel allocations never dupli
 | TCP/watch/API in browser only | Need Tauri |
 | No real printer verified | ZPL/TSPL generated, not hardware-validated — do not demo live print until TCP/OS driver works on your Zebra |
 | Zebra `.exe` drivers | EULA-gated on zebra.com — app links to official pages only; run `./scripts/check-zebra-links.sh` |
-| Login / lock | Lock defaults ON; seeded `admin` / `peter` / `pear` (PINs in § Team credentials above) |
+| Login / lock | Lock defaults ON; seeded `admin` / `peter` / `pear` (PINs in § Team credentials above). Lost PIN → sign-in screen has **Forgot PIN — restore default accounts** |
 | Accountability scope | Print/reprint write Govern audit; serials when master-linked live in `ramko-state.json` on the relay |
 | Some symbologies → ZPL fallback | Unsupported natives may emit ^BC Code128 of resolved text |
 | Italic/underline in ZPL | Preview/PNG/PDF only |

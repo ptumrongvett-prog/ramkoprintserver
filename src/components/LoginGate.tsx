@@ -4,6 +4,7 @@ import {
   ensureSeedUsers,
   getSession,
   loginWithPin,
+  resetUsersToDefaults,
   SEED_USERS,
   type AccessSession,
 } from '../lib/accessControl'
@@ -21,6 +22,8 @@ export function LoginGate({ onLoggedIn }: Props) {
   const [pending, setPending] = useState<AccessSession | null>(null)
   const [newPin, setNewPin] = useState('')
   const [confirmPin, setConfirmPin] = useState('')
+  const [confirmReset, setConfirmReset] = useState(false)
+  const [notice, setNotice] = useState('')
   const sso = loadSsoConfig()
 
   useEffect(() => {
@@ -154,9 +157,9 @@ export function LoginGate({ onLoggedIn }: Props) {
         />
         <h1>Sign in</h1>
         <p className="login-lead">
-          Enter your PIN to use Ramko Track on this station. Default team PINs
-          are listed for admins in <strong>STATUS.md</strong> — you will be asked
-          to change them on first sign-in.
+          Enter your PIN to use Ramko Track on this station. Team PINs are
+          listed for admins in <strong>STATUS.md</strong> — designers are asked
+          to pick their own on first sign-in.
         </p>
         <label className="field-stack">
           User
@@ -185,9 +188,65 @@ export function LoginGate({ onLoggedIn }: Props) {
           />
         </label>
         {error && <p className="login-error">{error}</p>}
+        {notice && <p className="login-lead">{notice}</p>}
         <button type="submit" className="btn btn-primary print-go-btn">
           Continue
         </button>
+        {confirmReset ? (
+          <div className="govern-note">
+            <strong>Restore the default accounts?</strong>
+            <p>
+              Recreates {SEED_USERS.map((u) => u.name).join(', ')} with the team
+              PINs from STATUS.md. Accounts added on this station are
+              permanently removed. Templates, labels and print history are not
+              touched.
+            </p>
+            <div className="govern-actions" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  void resetUsersToDefaults()
+                    .then((list) => {
+                      setUsers(list.map((u) => u.name))
+                      setName(list[0]?.name ?? 'admin')
+                      setPin('')
+                      setError('')
+                      setConfirmReset(false)
+                      setNotice(
+                        'Default accounts restored — sign in with your team PIN.',
+                      )
+                    })
+                    .catch((err: unknown) =>
+                      setError(
+                        err instanceof Error ? err.message : 'Reset failed',
+                      ),
+                    )
+                }}
+              >
+                Yes, restore defaults
+              </button>
+              <button
+                type="button"
+                className="btn btn-subtle"
+                onClick={() => setConfirmReset(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-subtle"
+            onClick={() => {
+              setNotice('')
+              setConfirmReset(true)
+            }}
+          >
+            Forgot PIN — restore default accounts
+          </button>
+        )}
         {sso.enabled && sso.authorizeUrl && (
           <button
             type="button"
