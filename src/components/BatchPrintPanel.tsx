@@ -196,18 +196,13 @@ export function BatchPrintPanel({
       }
     }
     // network
-    if (!isTauri()) {
-      return {
-        ok: false,
-        detail: 'Need desktop app for network print — or use PDF / Browser Print',
-      }
-    }
     if (!host.trim()) {
       return { ok: false, detail: 'Enter printer IP address' }
     }
+    const via = isTauri() ? '' : ' via local bridge'
     return {
       ok: true,
-      detail: `Ready → ${host.trim()}:${port} (${printerLang.toUpperCase()})`,
+      detail: `Ready → ${host.trim()}:${port} (${printerLang.toUpperCase()})${via}`,
     }
   }
 
@@ -568,9 +563,15 @@ export function BatchPrintPanel({
         lang === 'tspl'
           ? await batchToTspl(doc, rows)
           : await batchToZpl(doc, rows)
-      await sendRawTcp(host.trim(), port, payload)
-      logJob('tcp', payload, rows.length, `${lang.toUpperCase()} → ${host}:${port}`)
-      onStatus(`Sent ${rows.length} label(s) via TCP (${lang.toUpperCase()})`)
+      // Browsers have no raw sockets, so fall back to the local Node bridge.
+      let detail = `${host.trim()}:${port}`
+      if (isTauri()) {
+        await sendRawTcp(host.trim(), port, payload)
+      } else {
+        detail = await sendRawViaBridge(host.trim(), port, payload)
+      }
+      logJob('tcp', payload, rows.length, `${lang.toUpperCase()} → ${detail}`)
+      onStatus(`Sent ${rows.length} label(s) to ${detail} (${lang.toUpperCase()})`)
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'TCP print failed')
     } finally {
@@ -949,13 +950,14 @@ export function BatchPrintPanel({
           {busy ? 'Printing…' : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
         </button>
 
-        {!isTauri() && (
+        {/* Escape hatch: the main button already uses the bridge in network mode. */}
+        {!isTauri() && host.trim() && (!ready.ok || easyMode !== 'network') && (
           <button
             type="button"
             className="btn print-go-btn"
             disabled={busy}
             onClick={() => void printViaBridge()}
-            title={`Send raw ZPL/TSPL to ${host}:${port} through the local print bridge`}
+            title={`Send raw ZPL/TSPL straight to ${host}:${port} through the local print bridge`}
           >
             {busy ? 'Printing…' : `Print to ${host}:${port} (local bridge)`}
           </button>
