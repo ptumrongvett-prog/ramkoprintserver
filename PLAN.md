@@ -286,13 +286,15 @@ The product **is** the anti-BarTender licensing story:
 
 ## 11. Immediate next steps
 
-1. **Confirm name/brand** → Ramko Track (done) + one-line tagline.
-2. **Lock v1 printer targets** for real testing (which thermal printers do you have? Zebra? Godex? TSC? SATO? Brother?). This decides ZPL vs TSPL priority.
-3. **Scaffold Phase 0** (Tauri v2 + React + Vite + Konva + bwip-js + pdf-lib) in this repo; render + export a real label.
-4. `git init` + GitHub repo (private) + push.
-5. Build Phase 1 MVP designer → dogfood on one of your existing lines.
+**As of 2026-07-23** — Phase 0–1 designer and most Phase 2 automation are in the repo. See **`STATUS.md`** and **`CHANGELOG.md`** for the live checklist.
 
-> Tell me your **printer models** and whether you want me to **scaffold Phase 0 now**, and I'll start building.
+1. **Real printer validation** — Zebra (ZPL over TCP/Browser Print) and Godex/TSC (TSPL v1 download).
+2. **Windows desktop** — `npm run tauri:build` smoke test on primary target OS.
+3. **Lock v1 printer matrix** — document tested models/DPI; fix emitter quirks from hardware.
+4. **Phase 2 remainder** — SQL/ODBC or Google Sheets connector; EPL if needed for legacy printers.
+5. **Phase 4 depth** — expand UDI/GHS template packs beyond GS1 AI builder + pre-flight.
+
+> Repo: [github.com/JohnCavazos1/Ramko-Track](https://github.com/JohnCavazos1/Ramko-Track). Dogfood on one internal label line before enterprise features.
 
 ---
 

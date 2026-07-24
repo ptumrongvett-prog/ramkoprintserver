@@ -5,10 +5,12 @@
 | App | **Ramko Track** |
 | Goal | Better alternative to **BarTender (Seagull Scientific)** — label design, barcodes, batch print, automation, traceability |
 | Local path | `~/Documents/GitHub/Ramko-Track` |
+| GitHub | `https://github.com/JohnCavazos1/Ramko-Track` |
 | UI standard | `RAMKO-UI-DEFAULTS.md` (kit copied into `src/styles/` + logo) |
 | Full research plan | `PLAN.md` |
+| Change log | `CHANGELOG.md` |
 | Date of this note | **2026-07-23** |
-| Leaving off | BarTender-parity UI landed; app committed + on GitHub; Windows Tauri / real Zebra print still unverified on hardware |
+| Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors |
 
 ---
 
@@ -35,7 +37,7 @@ See **`PLAN.md`** for editions/pricing, architecture thesis, and phased roadmap.
 | Name | **Ramko Track** (not Ramkk) |
 | Platforms | **Web + Windows desktop** (Tauri v2 shell) |
 | Stack | React + TypeScript + Vite 5 · Konva · bwip-js · pdf-lib · xlsx · Tauri (Rust) |
-| Printer language (v1) | **ZPL** (Zebra-class); DPI default **203** |
+| Printer language (v1) | **ZPL** (Zebra-class); **TSPL** v1 (Godex/TSC); DPI default **203** |
 | UI | Must follow **RAMKO-UI-DEFAULTS** — Dark / Light / Brand, tokens only, official logo |
 | Licensing story | No printer-based lock; templates = open JSON |
 
@@ -47,7 +49,8 @@ See **`PLAN.md`** for editions/pricing, architecture thesis, and phased roadmap.
 ~/Documents/GitHub/Ramko-Track/
 ├── PLAN.md                 # Deep research + original roadmap
 ├── STATUS.md               # THIS FILE — progress + handoff
-├── README.md               # How to run
+├── CHANGELOG.md            # Session-level what shipped
+├── README.md               # How to run + feature summary
 ├── RAMKO-UI-DEFAULTS.md    # UI standard (copied from ramko-ui kit)
 ├── package.json
 ├── index.html
@@ -58,15 +61,26 @@ See **`PLAN.md`** for editions/pricing, architecture thesis, and phased roadmap.
 ├── src/
 │   ├── App.tsx / App.css / main.tsx / index.css
 │   ├── styles/             # tokens.css, base.css, components.css (from kit)
-│   ├── types/label.ts      # Label document model
+│   ├── types/label.ts      # Label document model (incl. datetime)
 │   ├── components/
-│   │   ├── LabelCanvas.tsx
+│   │   ├── LabelCanvas.tsx     # Konva stage, transformer, inline editor
 │   │   ├── BarcodeImage.tsx
 │   │   ├── BarcodePicker.tsx   # Categorized symbology modal + live preview
-│   │   ├── Inspector.tsx
-│   │   └── BatchPrintPanel.tsx
-│   └── lib/                # csv, excel, zpl, barcodeCatalog, print, printLog…
-└── src-tauri/              # Desktop: TCP print, watch folder, REST print API
+│   │   ├── Inspector.tsx       # Edit selected first; pre-flight + GS1 hooks
+│   │   ├── BatchPrintPanel.tsx # CSV/Excel, ZPL/TSPL/PDF batch, watch, TCP
+│   │   ├── TemplateGallery.tsx # Starter templates
+│   │   ├── LayersPanel.tsx     # Layer list + z-order
+│   │   ├── CanvasToolbar.tsx   # Add tools, undo, zoom, snap/grid
+│   │   ├── ContextMenu.tsx     # Right-click add/paste/duplicate
+│   │   ├── Gs1Helper.tsx       # GS1 AI builder
+│   │   └── DesignRibbon.tsx    # (unused in main layout; optional future)
+│   └── lib/
+│       ├── barcodeCatalog.ts, barcode.ts, zpl.ts, zplImage.ts, tspl.ts
+│       ├── csv.ts, excel.ts, exportLabel.ts, print.ts, printLog.ts
+│       ├── datetime.ts, gs1.ts, preflight.ts, templates.ts
+│       ├── defaults.ts, applyStock.ts, zebraStocks.ts, history.ts, align.ts
+│       └── theme.ts, units.ts, resolve.ts, serial.ts, automation.ts
+└── src-tauri/              # Desktop: TCP print, watch folder, REST print API, Rust ZPL
 ```
 
 ---
@@ -85,9 +99,19 @@ Desktop (TCP print / watch folder / REST API):
 npm run tauri:dev
 ```
 
-If the browser shows a **white screen**: clear Vite cache and restart  
-`rm -rf node_modules/.vite && npm run dev`  
-(This happened once after deleting a conflicting `theme.js`.)
+Production build check:
+
+```bash
+npm run build
+```
+
+### Dev gotchas
+
+| Symptom | Fix |
+|---|---|
+| White screen after theme work | `rm -rf node_modules/.vite && npm run dev` |
+| UI changes not visible | Port **1420** may be an old process — kill it and restart dev server |
+| TCP / watch / API missing | Use **`npm run tauri:dev`**, not browser-only |
 
 ---
 
@@ -104,76 +128,74 @@ If the browser shows a **white screen**: clear Vite cache and restart
 - [x] Tauri v2 shell (`com.ramko.track`) with larger default window
 - [x] Label JSON document model (`version: 1`)
 - [x] mm-precise Konva WYSIWYG canvas (drag / resize / rotate)
-- [x] **Zebra stock size presets** + custom mm/in + swap W↔H
-- [x] Elements: **text, rect, line, barcode, image**
-- [x] Barcodes via **bwip-js** + categorized **Select Bar Code** picker (Common / GS1 / Health Care / Postal) with live preview
-- [x] Expanded symbologies (Code39/93, ITF-14, EAN-8, UPC-E, DataBar, Aztec, MaxiCode, HIBC, postal, …) mapped in TS + Rust ZPL
-- [x] `{{field}}` variable resolution + sample data editor + **Data fields** click-to-insert panel
-- [x] **Serialization** (`{{serial}}` auto-increment, start/pad)
-- [x] Export **PNG** + exact-size **PDF** (single)
+- [x] **Zebra + Avery/sheet stock presets** + custom mm/in + swap W↔H
+- [x] Elements: **text, rect, line, barcode, image, datetime**
+- [x] Barcodes via **bwip-js** + categorized **Select Bar Code** picker
+- [x] Expanded symbologies + corrected ZPL mapping (TS + Rust)
+- [x] `{{field}}` variables + sample data + **Data fields** insert panel
+- [x] **Serialization** (`{{serial}}` auto-increment)
+- [x] **Date/time** element (format tokens + optional source field)
+- [x] Export **PNG** + exact-size **PDF** (single + batch)
 - [x] **CSV** + **Excel** batch load + row preview
-- [x] **PDF batch** (one page per row)
-- [x] **ZPL emitter** + download single/batch `.zpl`
-- [x] **Image → ZPL ^GFA** graphic field (1-bit hex)
-- [x] Zebra **Browser Print** hook (web, if agent installed)
-- [x] **TCP :9100** raw ZPL send (Tauri command `send_raw_tcp`)
-- [x] **Watch folder** (Tauri) — debounce 500ms, drop CSV/JSON/ZPL → TCP print → move to `processed/`
-- [x] **Local REST print API** — raw ZPL **or** `{ rows, template }` (queued to UI for merge/ZPL)
-- [x] **Print-time operator form** — lot / qty plus **custom prompt fields**
+- [x] **ZPL** download (incl. image ^GFA) single/batch
+- [x] **TSPL** download batch (Godex/TSC v1)
+- [x] Zebra **Browser Print** hook (web)
+- [x] **TCP :9100**, **watch folder** (processed/ or **keep-in-place**), **REST print API** (Tauri)
+- [x] Print-time operator form + custom prompts
 - [x] **Print log + reprint** (localStorage)
 - [x] Save/load `.ramko.json` templates
-- [x] **Undo / redo** (⌘Z / ⌘⇧Z) + history stack
-- [x] **Align** to label edges (L/C/R/T/M/B) via `align.ts`
-- [x] **Rotate 90°** toolbar action
-- [x] **Z-order** (Back / Fwd / Bottom / Top)
-- [x] **Snap 1 mm** + **grid** + **mm rulers** toggles
-- [x] **Zoom** 50–400% (Stage scale)
-- [x] Text **bold / italic / underline** + font-family picker
+- [x] **Undo / redo**, align, rotate 90°, z-order, snap/grid/rulers, zoom 50–400%
+- [x] Text bold/italic/underline + font picker
+- [x] **Barcode pre-flight** + **GS1 AI builder**
 - [x] Sample CSV at `/sample-batch.csv`
 
-### 5.3 Ramko UI integration
-- [x] Copied kit `tokens.css` / `components.css` / logo / `RAMKO-UI-DEFAULTS.md`
-- [x] Dark / Light / Brand theme switcher (`localStorage` key `ramko-theme`)
-- [x] Component classes (`.btn`, `.input`, `.segmented`, etc.)
-- [x] No decorative green gradients; token-driven layout CSS
-- [x] Fixed white-screen caused by stale `theme.js` resolution
+### 5.3 Designer UX (BarTender-style session)
+- [x] **Build** vs **Data & Print** tabs — canvas-first
+- [x] **Template gallery** (product, shipping, GS1, Avery, blank)
+- [x] **Layers panel** — select, z-order, edit from list
+- [x] **Canvas toolbar** — add barcode/text/box/image, duplicate/paste/delete
+- [x] **Context menu** — create at cursor, clipboard actions
+- [x] **Live assets** — click text/barcode/QR to edit; **inline editor** on canvas; drag move; resize via Konva **Transformer**
+- [x] **Full-bleed border fix** — outline no longer blocks hit-testing on barcodes (see §8)
+
+### 5.4 Ramko UI integration
+- [x] Kit tokens/components + logo
+- [x] Dark / Light / Brand (`localStorage` `ramko-theme`)
+- [x] Token-driven layout CSS (no decorative green gradients)
 
 ---
 
 ## 6. What works when you click around
 
-1. Open `http://localhost:1420`
-2. See RAMKO logo + Dark/Light/Brand
-3. Drag elements on the sample label (snap/grid/rulers optional; zoom ±)
-4. Toolbar: Undo/Redo, align, Rotate 90°, z-order, Snap/Grid/Rulers, zoom
-5. **+ Barcode** or Inspector → **Select Bar Code…** → categorized picker with live preview
-6. Left: Data fields (click → insert `{{field}}`), Operator prompts, CSV/Excel → Export PDF / ZPL
-7. Right: label size, DPI, sample fields, text B/I/U + font, selected element
-8. Desktop only: TCP print, watch folder (`processed/`), REST API
+1. Open `http://localhost:1420` (fresh dev server on port 1420)
+2. **Build** tab: pick a template, use layers, add elements from toolbar or right-click canvas
+3. Click a **barcode or text** → inline editor + inspector **Edit selected**; drag to move; corner handles to resize
+4. **Data & Print** tab: CSV/Excel, operator fields, ZPL/TSPL/PDF batch, GS1 helper, watch/TCP (desktop)
+5. Top bar: New, Save, Open, PNG, PDF; theme switcher
 
 ---
 
-## 7. What’s NOT done (leave-off backlog)
+## 7. What’s NOT done (backlog)
 
-### P0 — Remaining production gates
-1. **Test on a real Zebra** (confirm ZPL coords/DPI; fix emitter quirks)
-2. **Windows** `tauri:build` smoke test (primary desktop target)
+### P0 — Production gates
+1. **Test on a real Zebra** (ZPL coords/DPI)
+2. **Windows** `tauri:build` smoke test
+3. **Test TSPL** on Godex/TSC hardware
 
-### P1 — Finish Phase 2 Automation
-3. **TSPL** emitter for Godex/TSC (if needed)
-4. SQL/ODBC connectors
-5. Watch: optional keep-in-place mode (currently always moves to `processed/`)
+### P1 — Phase 2 automation
+4. SQL/ODBC / Google Sheets connectors
+5. EPL emitter; serial/USB / WebBluetooth paths
+6. TSPL images / richer font sizing
 
 ### P2 — Designer polish
-6. Multi-select align relative to selection
-7. More stock presets (Avery sheets)
-8. Even more of bwip-js’s 100+ symbologies (core BarTender-visible set is in)
+7. Multi-select + align to selection
+8. Table element; text auto-fit
+9. `.ramko` zip package
+10. Wire or remove unused **DesignRibbon**
 
-### P3 — Enterprise / “Track” signature
-9. Template versioning + approvals
-10. SSO / RBAC / audit
-11. GS1 AI builder / UDI / GHS packs
-12. RFID
+### P3 — Enterprise / Track
+11. Template versioning + approvals, SSO, audit
+12. Full UDI / GHS packs, RFID
 
 ---
 
@@ -181,14 +203,15 @@ If the browser shows a **white screen**: clear Vite cache and restart
 
 | Issue | Notes |
 |---|---|
-| White screen after theme work | Vite cached deleted `theme.js` → restart + `rm -rf node_modules/.vite` |
-| Node engine warnings | Project on Node 20.18; Vite 8 was abandoned for **Vite 5.4** |
-| TCP / watch / API disabled in browser | Need `npm run tauri:dev` |
-| REST rows+template | Headless merge in Rust; UI not required for that path |
-| No real printer verified yet | ZPL generated but not validated on hardware |
-| Some symbologies → ZPL fallback | Unsupported ZPL natives emit as ^BC Code128 of resolved text |
-| Italic/underline in ZPL | Not native — preview/PNG/PDF only; ZPL uses ^A0 |
-| Tauri permissions | Defined in `src-tauri/permissions/ramko.toml` |
+| Full-bleed border “stole” scale | **Fixed:** border drawn behind; `listening={false}` until selected in Layers |
+| Stale Vite on 1420 | Old bundle → click-edit/resize fixes missing; restart dev server |
+| White screen / theme.js | Clear `node_modules/.vite` |
+| Node engine | Node 20.18; Vite **5.4** |
+| TCP/watch/API in browser only | Need Tauri |
+| No real printer verified | ZPL/TSPL generated, not hardware-validated |
+| Some symbologies → ZPL fallback | Unsupported natives may emit ^BC Code128 of resolved text |
+| Italic/underline in ZPL | Preview/PNG/PDF only |
+| Date/time in Rust ZPL | UTC when no source field |
 
 ---
 
@@ -197,25 +220,24 @@ If the browser shows a **white screen**: clear Vite cache and restart
 | Phase | Intent | Status |
 |---|---|---|
 | **0** Scaffold + model + PNG/PDF | Done | ✅ |
-| **1** MVP designer + CSV merge | Done (undo/align/snap/z-order/rulers/zoom/text format) | ✅ |
-| **2** ZPL + automation | Mostly done | 🟡 (ZPL/TCP/watch/API/log/forms/images in; SQL/TSPL out) |
+| **1** MVP designer + CSV merge | Done | ✅ |
+| **2** ZPL + automation | Mostly done | 🟡 (TSPL, watch keep, API, log; SQL/EPL out) |
 | **3** Enterprise mgmt | Not started | ⬜ |
-| **4** GS1/UDI/GHS / RFID | Not started | ⬜ |
-| **UI kit** Ramko defaults | Done | ✅ |
-| **BarTender UI parity** (picker/rulers/zoom/data fields) | Done | ✅ |
+| **4** GS1/UDI/GHS / RFID | Started | 🟡 (GS1 AI + pre-flight in) |
+| **UI kit** | Done | ✅ |
+| **Designer UX** (templates, layers, inline edit) | Done | ✅ |
 
 ---
 
 ## 10. Key technical notes for the next agent
 
-- **Label model:** `src/types/label.ts` — keep JSON stable; bump `version` if breaking.
-- **Barcode catalog:** `src/lib/barcodeCatalog.ts` + `BarcodePicker.tsx`.
-- **History:** `src/lib/history.ts` — every doc mutation goes through `commit` in `App.tsx`.
-- **One render path:** canvas preview + PNG/PDF share `exportLabel.ts`; ZPL is async in `zpl.ts` (+ `zplImage.ts` for ^GFA).
-- **Preview data:** App holds `previewData`; BatchPrintPanel drives CSV row index + operator fields.
-- **Tauri commands:** `send_raw_tcp`, `set_print_template`, `start/stop_watch_folder`, `start/stop_print_api`, `get_print_api_status`.
-- **Theme:** `src/lib/theme.ts` — never reintroduce a `theme.js` that shadows it.
-- **UI rule:** no hardcoded hex in component CSS; use `var(--color-*)` / kit classes.
+- **Label model:** `src/types/label.ts` — bump `version` if breaking.
+- **Selection / edit focus:** `App.tsx` — `selectedId`, `editFocusKey`, `requestEditFocus`, `selectAndEdit`.
+- **Canvas hit order:** `LabelCanvas.tsx` — `isFullBleedBorder()`, `renderOrder()`; border rect at back, non-interactive unless selected.
+- **Transformer:** `onTransformEnd` on shapes + `BarcodeImage`; QR/DataMatrix use `keepRatio` on Transformer.
+- **One render path:** `exportLabel.ts` for PNG/PDF; `zpl.ts` / `tspl.ts` for printers.
+- **Tauri:** `send_raw_tcp`, watch folder, print API — `src-tauri/permissions/ramko.toml`.
+- **UI rule:** no hardcoded hex in component CSS; use tokens / kit classes.
 
 ---
 
@@ -224,8 +246,8 @@ If the browser shows a **white screen**: clear Vite cache and restart
 ```bash
 cd ~/Documents/GitHub/Ramko-Track
 npm run dev
-# then: print a real ZPL to a Zebra IP, Windows build smoke
+# Real Zebra IP print, Windows tauri:build, TSPL on Godex/TSC
 ```
 
 **Handoff one-liner:**  
-*Ramko Track is a running BarTender-alternative with Ramko UI, symbology picker, rulers/zoom, data fields, custom operator prompts, undo/align/snap, CSV/Excel batch, ZPL (incl. images), print log, and Tauri TCP/watch/API — next: real printer test, Windows build, TSPL/SQL if needed.*
+*Ramko Track has a canvas-first Build/Data UI, templates, layers, inline barcode/text edit, Avery stocks, datetime, pre-flight, GS1 AI, TSPL, and watch keep-in-place — border hit-testing fixed for resize; next: hardware validation + Windows build + SQL.*

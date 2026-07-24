@@ -5,6 +5,7 @@ import type {
   LabelDocument,
   LabelElement,
 } from '../types/label'
+import { resolveDateTime } from './datetime'
 import { resolveTemplate } from './resolve'
 import { mmToDots } from './units'
 import { imageElementToZpl } from './zplImage'
@@ -30,6 +31,13 @@ async function zplForElement(
 
   if (el.type === 'text') {
     const text = resolveTemplate(el.value, data)
+    const fontH = Math.max(10, dots(el.fontSize, dpi))
+    const fontW = Math.round(fontH * 0.6)
+    return `^FO${x},${y}^A0N,${fontH},${fontW}^FD${fd(text)}^FS`
+  }
+
+  if (el.type === 'datetime') {
+    const text = resolveDateTime(el, data)
     const fontH = Math.max(10, dots(el.fontSize, dpi))
     const fontW = Math.round(fontH * 0.6)
     return `^FO${x},${y}^A0N,${fontH},${fontW}^FD${fd(text)}^FS`

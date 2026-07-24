@@ -10,16 +10,27 @@ type Props = {
   element: BarcodeElement
   data: Record<string, string>
   selected: boolean
+  draggable?: boolean
   onSelect: () => void
+  /** Click (not drag) — focus the inspector value field. */
+  onEditFocus?: () => void
+  onActivate?: () => void
   onChange: (patch: Partial<BarcodeElement>) => void
+  onContextMenu?: (e: {
+    evt: { clientX: number; clientY: number; preventDefault: () => void }
+  }) => void
 }
 
 export function BarcodeImage({
   element,
   data,
   selected,
+  draggable = true,
   onSelect,
+  onEditFocus,
+  onActivate,
   onChange,
+  onContextMenu,
 }: Props) {
   const [image, setImage] = useState<HTMLImageElement | null>(null)
   const text = resolveTemplate(element.value, data)
@@ -35,6 +46,7 @@ export function BarcodeImage({
       heightPx: h,
       humanReadable: element.humanReadable,
     }).then((url) => {
+      if (!alive) return
       const img = new window.Image()
       img.onload = () => {
         if (alive) setImage(img)
@@ -44,7 +56,7 @@ export function BarcodeImage({
     return () => {
       alive = false
     }
-  }, [element.symbology, element.humanReadable, text, w, h])
+  }, [element.symbology, element.humanReadable, element.value, text, w, h])
 
   return (
     <KonvaImage
@@ -55,11 +67,25 @@ export function BarcodeImage({
       width={w}
       height={h}
       rotation={element.rotation || 0}
-      draggable
+      draggable={draggable}
       stroke={selected ? tokenColor('--color-accent', '#D0D0D0') : undefined}
       strokeWidth={selected ? 2 : 0}
-      onClick={onSelect}
-      onTap={onSelect}
+      onMouseDown={(e) => {
+        e.cancelBubble = true
+        onSelect()
+      }}
+      onClick={() => onEditFocus?.()}
+      onTap={() => {
+        onSelect()
+        onEditFocus?.()
+      }}
+      onDblClick={() => onActivate?.()}
+      onDragStart={() => onSelect()}
+      onContextMenu={(e) => {
+        e.evt.preventDefault()
+        onSelect()
+        onContextMenu?.({ evt: e.evt })
+      }}
       onDragEnd={(e) => {
         onChange({
           x: e.target.x() / SCREEN_PX_PER_MM,

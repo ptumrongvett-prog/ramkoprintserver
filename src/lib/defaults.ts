@@ -25,6 +25,17 @@ export function createDefaultDocument(): LabelDocument {
     },
     elements: [
       {
+        id: newId('rect'),
+        type: 'rect',
+        x: 0,
+        y: 0,
+        w: 101.6,
+        h: 50.8,
+        fill: 'transparent',
+        stroke: '#0B1F1A',
+        strokeWidth: 0.3,
+      },
+      {
         id: newId('text'),
         type: 'text',
         x: 4,
@@ -97,17 +108,6 @@ export function createDefaultDocument(): LabelDocument {
         color: '#3D8B6E',
         align: 'center',
       },
-      {
-        id: newId('rect'),
-        type: 'rect',
-        x: 0,
-        y: 0,
-        w: 101.6,
-        h: 50.8,
-        fill: 'transparent',
-        stroke: '#0B1F1A',
-        strokeWidth: 0.3,
-      },
     ],
   }
 }
@@ -177,5 +177,55 @@ export function createElement(
         src: '',
         name: 'logo',
       }
+    case 'datetime':
+      return {
+        id,
+        type: 'datetime',
+        x: 5,
+        y: size.h - 10,
+        w: Math.min(45, size.w - 10),
+        h: 6,
+        format: 'YYYY-MM-DD HH:mm',
+        fontSize: 2.8,
+        fontFamily: 'Inter, SF Pro Text, system-ui, sans-serif',
+        color: '#0B1F1A',
+      }
   }
 }
+
+function clamp(n: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, n))
+}
+
+/**
+ * Cabinet-studio style create: spawn with defaults, then place at a point
+ * (centered) or at ~42% / 42% of the label when `at` is omitted.
+ */
+export function createElementAt(
+  type: LabelElement['type'],
+  labelSize: { w: number; h: number },
+  at?: { x: number; y: number },
+): LabelElement {
+  const el = createElement(type, labelSize)
+  const cx = at?.x ?? labelSize.w * 0.42
+  const cy = at?.y ?? labelSize.h * 0.42
+  const x = clamp(cx - el.w / 2, 0, Math.max(0, labelSize.w - el.w))
+  const y = clamp(cy - el.h / 2, 0, Math.max(0, labelSize.h - el.h))
+  return { ...el, x, y }
+}
+
+/** Duplicate an element with a small offset (cabinet paste/duplicate pattern). */
+export function duplicateElement(
+  el: LabelElement,
+  labelSize: { w: number; h: number },
+  offsetMm = 4,
+): LabelElement {
+  const copy = {
+    ...structuredClone(el),
+    id: newId(el.type),
+    x: clamp(el.x + offsetMm, 0, Math.max(0, labelSize.w - el.w)),
+    y: clamp(el.y + offsetMm, 0, Math.max(0, labelSize.h - el.h)),
+  } as LabelElement
+  return copy
+}
+

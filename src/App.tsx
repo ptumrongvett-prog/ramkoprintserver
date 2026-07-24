@@ -6,16 +6,10 @@ import type {
   LabelDocument,
   LabelElement,
 } from './types/label'
-import { createDefaultDocument, createElement } from './lib/defaults'
+import { createDefaultDocument, createElementAt, duplicateElement } from './lib/defaults'
 import { buildRowData } from './lib/serial'
 import { downloadBlob, exportPdf, exportPng } from './lib/exportLabel'
 import { getTheme, setTheme, type RamkoTheme } from './lib/theme'
-import {
-  alignElements,
-  type AlignMode,
-  reorderElement,
-  type ZOrderMode,
-} from './lib/align'
 import {
   canRedo,
   canUndo,
@@ -26,15 +20,23 @@ import {
   type DocHistory,
 } from './lib/history'
 import type { BarcodeOption } from './lib/barcodeCatalog'
+import type { LabelTemplate } from './lib/templates'
 import { LabelCanvas } from './components/LabelCanvas'
 import { Inspector } from './components/Inspector'
 import { BatchPrintPanel } from './components/BatchPrintPanel'
 import { BarcodePicker } from './components/BarcodePicker'
+import { TemplateGallery } from './components/TemplateGallery'
+import { CanvasToolbar } from './components/CanvasToolbar'
+import { LayersPanel } from './components/LayersPanel'
+import { ContextMenu } from './components/ContextMenu'
+import { labelForSymbology } from './lib/barcodeCatalog'
 import './App.css'
 
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 4
 const ZOOM_STEP = 0.25
+
+type LeftTab = 'design' | 'data'
 
 export default function App() {
   const [history, setHistory] = useState<DocHistory>(() =>
@@ -42,17 +44,30 @@ export default function App() {
   )
   const doc = history.present
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [status, setStatus] = useState('Ready — load a CSV or export ZPL')
+  const [status, setStatus] = useState(
+    'Click + Barcode, or pick a template — click any object to edit',
+  )
   const [busy, setBusy] = useState(false)
   const [theme, setThemeState] = useState<RamkoTheme>(() => getTheme())
   const [snapOn, setSnapOn] = useState(true)
   const [gridOn, setGridOn] = useState(true)
-  const [rulersOn, setRulersOn] = useState(true)
+  const [rulersOn] = useState(true)
   const [zoom, setZoom] = useState(1)
+  const [leftTab, setLeftTab] = useState<LeftTab>('design')
+  const [clipboard, setClipboard] = useState<LabelElement | null>(null)
+  const [canvasMenu, setCanvasMenu] = useState<{
+    clientX: number
+    clientY: number
+    xMm: number
+    yMm: number
+    elementId: string | null
+  } | null>(null)
+  const [templateModal, setTemplateModal] = useState(false)
   const [barcodePickerOpen, setBarcodePickerOpen] = useState(false)
   const [barcodePickerMode, setBarcodePickerMode] = useState<'add' | 'edit'>(
     'add',
   )
+  const [editFocusKey, setEditFocusKey] = useState(0)
   const [previewData, setPreviewData] = useState<DataRow>(() =>
     buildRowData(createDefaultDocument(), undefined, 0),
   )
@@ -94,15 +109,101 @@ export default function App() {
     setPreviewData((prev) => buildRowData(next, prev, 0))
   }
 
-  function addElement(type: ElementType) {
-    if (type === 'barcode') {
+  function applyTemplate(tpl: LabelTemplate) {
+    const next = tpl.build()
+    setHistory(createHistory(next))
+    setSelectedId(null)
+    setPreviewData(buildRowData(next, undefined, 0))
+    setTemplateModal(false)
+    setLeftTab('design')
+    setStatus(`Template: ${tpl.name} — customize on the canvas`)
+  }
+
+  function addElement(type: ElementType, at?: { x: number; y: number }) {
+    if (type === 'barcode' && !at) {
       setBarcodePickerMode('add')
       setBarcodePickerOpen(true)
       return
     }
-    const el = createElement(type, doc.size)
+    const el = createElementAt(type, doc.size, at)
     setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
     setSelectedId(el.id)
+    if (type === 'text' || type === 'barcode') {
+      setEditFocusKey((k) => k + 1)
+    }
+    setStatus(
+      at
+        ? `Added ${type} at cursor — edit on the right`
+        : `Added ${type} — edit on the right`,
+    )
+  }
+
+  function selectElement(id: string | null) {
+    setSelectedId(id)
+    if (id) setStatus('Editing selection — change values on the right')
+  }
+
+  /** Select and focus Inspector value field (layers list, click-to-edit). */
+  function selectAndEdit(id: string) {
+    setSelectedId(id)
+    setEditFocusKey((k) => k + 1)
+    setStatus('Editing selection — type to update live')
+  }
+
+  function requestEditFocus(id: string) {
+    setSelectedId(id)
+    setEditFocusKey((k) => k + 1)
+    setStatus('Editing selection — type to update live')
+  }
+
+  function activateElement(id: string) {
+    setSelectedId(id)
+    const el = doc.elements.find((e) => e.id === id)
+    if (el?.type === 'barcode') {
+      setBarcodePickerMode('edit')
+      setBarcodePickerOpen(true)
+      setStatus('Choose barcode type')
+    } else if (el?.type === 'image') {
+      setStatus('Use Replace image on the right')
+    } else {
+      setStatus('Edit values on the right')
+    }
+  }
+
+  function copySelected() {
+    if (!selected) return
+    setClipboard(structuredClone(selected))
+    setStatus('Copied')
+  }
+
+  function pasteElement(at?: { x: number; y: number }) {
+    if (!clipboard) {
+      setStatus('Clipboard empty')
+      return
+    }
+    const fresh = at
+      ? (() => {
+          const el = createElementAt(clipboard.type, doc.size, at)
+          return {
+            ...structuredClone(clipboard),
+            id: el.id,
+            x: el.x,
+            y: el.y,
+          } as LabelElement
+        })()
+      : duplicateElement(clipboard, doc.size, 4)
+    setDoc((d) => ({ ...d, elements: [...d.elements, fresh] }))
+    setSelectedId(fresh.id)
+    setStatus(at ? 'Pasted at cursor' : 'Pasted')
+  }
+
+  function duplicateSelected() {
+    if (!selected) return
+    const copy = duplicateElement(selected, doc.size, 4)
+    setDoc((d) => ({ ...d, elements: [...d.elements, copy] }))
+    setSelectedId(copy.id)
+    setClipboard(structuredClone(selected))
+    setStatus('Duplicated')
   }
 
   function openBarcodePickerEdit() {
@@ -110,23 +211,28 @@ export default function App() {
     setBarcodePickerOpen(true)
   }
 
-  function handleBarcodePicked(symbology: BarcodeSymbology, option: BarcodeOption) {
+  function handleBarcodePicked(
+    symbology: BarcodeSymbology,
+    option: BarcodeOption,
+  ) {
     setBarcodePickerOpen(false)
     if (barcodePickerMode === 'edit' && selected?.type === 'barcode') {
       updateElement(selected.id, {
         symbology,
         humanReadable: option.humanReadable !== false,
       })
+      setEditFocusKey((k) => k + 1)
       setStatus(`Symbology: ${option.label}`)
       return
     }
-    const el = createElement('barcode', doc.size)
+    const el = createElementAt('barcode', doc.size)
     if (el.type === 'barcode') {
       el.symbology = symbology
       el.humanReadable = option.humanReadable !== false
     }
     setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
     setSelectedId(el.id)
+    setEditFocusKey((k) => k + 1)
     setStatus(`Added barcode: ${option.label}`)
   }
 
@@ -142,6 +248,7 @@ export default function App() {
   function insertField(field: string) {
     if (!selected || (selected.type !== 'text' && selected.type !== 'barcode')) {
       setStatus('Select a text or barcode element to insert a field')
+      setLeftTab('data')
       return
     }
     const token = `{{${field}}}`
@@ -171,28 +278,12 @@ export default function App() {
     })
   }
 
-  function handleAlign(mode: AlignMode) {
-    if (!selectedId) return
-    setDoc((d) => alignElements(d, [selectedId], mode))
-    setStatus(`Aligned ${mode}`)
-  }
-
-  function handleZOrder(mode: ZOrderMode) {
-    if (!selectedId) return
-    setDoc((d) => reorderElement(d, selectedId, mode))
-    setStatus(`Layer: ${mode}`)
-  }
-
-  function handleRotate90() {
-    if (!selectedId || !selected) return
-    const next = ((selected.rotation || 0) + 90) % 360
-    updateElement(selectedId, { rotation: next })
-    setStatus(`Rotated to ${next}°`)
-  }
-
   function bumpZoom(delta: number) {
     setZoom((z) =>
-      Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round((z + delta) * 100) / 100)),
+      Math.min(
+        ZOOM_MAX,
+        Math.max(ZOOM_MIN, Math.round((z + delta) * 100) / 100),
+      ),
     )
   }
 
@@ -222,6 +313,21 @@ export default function App() {
         handleRedo()
         return
       }
+      if (mod && e.key === 'c') {
+        e.preventDefault()
+        copySelected()
+        return
+      }
+      if (mod && e.key === 'v') {
+        e.preventDefault()
+        pasteElement()
+        return
+      }
+      if (mod && e.key === 'd') {
+        e.preventDefault()
+        duplicateSelected()
+        return
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
         e.preventDefault()
         deleteSelected()
@@ -230,7 +336,7 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId])
+  }, [selectedId, selected, clipboard])
 
   async function handleExportPng() {
     try {
@@ -289,6 +395,13 @@ export default function App() {
 
   const hasSelection = Boolean(selectedId)
   const zoomPct = Math.round(zoom * 100)
+  const selectionLabel = selected
+    ? selected.type === 'barcode'
+      ? labelForSymbology(selected.symbology)
+      : selected.type === 'rect'
+        ? 'Box'
+        : selected.type
+    : undefined
 
   return (
     <div className="app">
@@ -301,11 +414,63 @@ export default function App() {
           />
           <div>
             <h1>Ramko Track</h1>
-            <p>Design · CSV batch · ZPL print</p>
+            <p>Barcode labels · templates · print</p>
           </div>
         </div>
 
-        <div className="topbar-right">
+        <div className="topbar-meta">
+          <span className="doc-chip" title="Current label">
+            {doc.name}
+          </span>
+          <span className="doc-chip muted">
+            {doc.size.w.toFixed(0)}×{doc.size.h.toFixed(0)} mm · {doc.dpi} DPI
+          </span>
+        </div>
+
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => setTemplateModal(true)}
+          >
+            New
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={handleSaveJson}
+          >
+            Save
+          </button>
+          <label className="btn btn-outline btn-sm file-btn">
+            Open
+            <input
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) handleLoadJson(f)
+                e.target.value = ''
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={busy}
+            onClick={handleExportPng}
+          >
+            PNG
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={busy}
+            onClick={handleExportPdf}
+          >
+            PDF
+          </button>
           <div className="segmented" role="group" aria-label="Theme">
             {(['dark', 'light', 'brand'] as const).map((t) => (
               <button
@@ -319,283 +484,116 @@ export default function App() {
               </button>
             ))}
           </div>
-
-          <div className="actions">
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!canUndo(history)}
-              onClick={handleUndo}
-              title="Undo (⌘Z)"
-            >
-              Undo
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!canRedo(history)}
-              onClick={handleRedo}
-              title="Redo (⌘⇧Z)"
-            >
-              Redo
-            </button>
-            <span className="sep" />
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleAlign('left')}
-              title="Align left"
-            >
-              L
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleAlign('center-h')}
-              title="Align center"
-            >
-              C
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleAlign('right')}
-              title="Align right"
-            >
-              R
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleAlign('top')}
-              title="Align top"
-            >
-              T
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleAlign('middle')}
-              title="Align middle"
-            >
-              M
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleAlign('bottom')}
-              title="Align bottom"
-            >
-              B
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={handleRotate90}
-              title="Rotate selected 90°"
-            >
-              Rotate 90°
-            </button>
-            <span className="sep" />
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleZOrder('backward')}
-              title="Send backward"
-            >
-              Back
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleZOrder('forward')}
-              title="Bring forward"
-            >
-              Fwd
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleZOrder('back')}
-              title="Send to back"
-            >
-              Bottom
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={!hasSelection}
-              onClick={() => handleZOrder('front')}
-              title="Bring to front"
-            >
-              Top
-            </button>
-            <span className="sep" />
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              aria-pressed={snapOn}
-              onClick={() => setSnapOn((v) => !v)}
-              title="Snap to 1 mm grid"
-            >
-              Snap {snapOn ? 'On' : 'Off'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              aria-pressed={gridOn}
-              onClick={() => setGridOn((v) => !v)}
-              title="Show grid"
-            >
-              Grid {gridOn ? 'On' : 'Off'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              aria-pressed={rulersOn}
-              onClick={() => setRulersOn((v) => !v)}
-              title="Show mm rulers"
-            >
-              Rulers {rulersOn ? 'On' : 'Off'}
-            </button>
-            <span className="sep" />
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={zoom <= ZOOM_MIN}
-              onClick={() => bumpZoom(-ZOOM_STEP)}
-              title="Zoom out"
-            >
-              −
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              onClick={() => setZoom(1)}
-              title="Reset zoom"
-            >
-              {zoomPct}%
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              disabled={zoom >= ZOOM_MAX}
-              onClick={() => bumpZoom(ZOOM_STEP)}
-              title="Zoom in"
-            >
-              +
-            </button>
-            <span className="sep" />
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              onClick={() => addElement('text')}
-            >
-              + Text
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              onClick={() => addElement('barcode')}
-            >
-              + Barcode
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              onClick={() => addElement('image')}
-            >
-              + Image
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              onClick={() => addElement('rect')}
-            >
-              + Box
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              onClick={() => addElement('line')}
-            >
-              + Line
-            </button>
-            <span className="sep" />
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              onClick={handleSaveJson}
-            >
-              Save JSON
-            </button>
-            <label className="btn btn-outline btn-sm file-btn">
-              Load
-              <input
-                type="file"
-                accept=".json,application/json"
-                hidden
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
-                  if (f) handleLoadJson(f)
-                  e.target.value = ''
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={busy}
-              onClick={handleExportPng}
-            >
-              Export PNG
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={handleExportPdf}
-            >
-              Export PDF
-            </button>
-          </div>
         </div>
       </header>
 
       <main className="workspace three">
-        <BatchPrintPanel
-          doc={doc}
-          onDocChange={updateDoc}
-          onStatus={setStatus}
-          onInsertField={insertField}
-          onPreviewRow={(row) => {
-            if (row) setPreviewData(row)
-          }}
-        />
-        <LabelCanvas
-          doc={doc}
-          previewData={previewData}
-          selectedId={selectedId}
-          snapMm={snapOn ? 1 : 0}
-          showGrid={gridOn}
-          showRulers={rulersOn}
-          zoom={zoom}
-          onSelect={setSelectedId}
-          onUpdateElement={updateElement}
-        />
+        <aside className="panel left-rail">
+          <div
+            className="left-tabs segmented"
+            role="tablist"
+            aria-label="Left panel"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leftTab === 'design'}
+              aria-pressed={leftTab === 'design'}
+              onClick={() => setLeftTab('design')}
+            >
+              Build
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leftTab === 'data'}
+              aria-pressed={leftTab === 'data'}
+              onClick={() => setLeftTab('data')}
+            >
+              Data &amp; Print
+            </button>
+          </div>
+
+          {leftTab === 'design' ? (
+            <div className="left-tab-body">
+              <TemplateGallery activeName={doc.name} onPick={applyTemplate} />
+              <LayersPanel
+                elements={doc.elements}
+                selectedId={selectedId}
+                onSelect={selectAndEdit}
+                onAddBarcode={() => addElement('barcode')}
+                onAdd={addElement}
+              />
+            </div>
+          ) : (
+            <div className="left-tab-body">
+              <BatchPrintPanel
+                doc={doc}
+                onDocChange={updateDoc}
+                onStatus={setStatus}
+                onInsertField={insertField}
+                onApplyBarcodeValue={(value) => {
+                  if (selected?.type === 'barcode') {
+                    updateElement(selected.id, { value })
+                    setStatus('Applied GS1 string to barcode')
+                  } else {
+                    setStatus('Select a barcode first')
+                    setLeftTab('design')
+                  }
+                }}
+                onPreviewRow={(row) => {
+                  if (row) setPreviewData(row)
+                }}
+              />
+            </div>
+          )}
+        </aside>
+
+        <section className="canvas-column" aria-label="Label canvas">
+          <CanvasToolbar
+            history={history}
+            hasClipboard={Boolean(clipboard)}
+            hasSelection={hasSelection}
+            selectionLabel={selectionLabel}
+            zoomPct={zoomPct}
+            zoomMin={zoom <= ZOOM_MIN}
+            zoomMax={zoom >= ZOOM_MAX}
+            snapOn={snapOn}
+            gridOn={gridOn}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onZoomOut={() => bumpZoom(-ZOOM_STEP)}
+            onZoomIn={() => bumpZoom(ZOOM_STEP)}
+            onZoomReset={() => setZoom(1)}
+            onAddBarcode={() => addElement('barcode')}
+            onAdd={addElement}
+            onDuplicate={duplicateSelected}
+            onPaste={() => pasteElement()}
+            onDelete={deleteSelected}
+            onToggleSnap={() => setSnapOn((v) => !v)}
+            onToggleGrid={() => setGridOn((v) => !v)}
+          />
+          <LabelCanvas
+            doc={doc}
+            previewData={previewData}
+            selectedId={selectedId}
+            snapMm={snapOn ? 1 : 0}
+            showGrid={gridOn}
+            showRulers={rulersOn}
+            zoom={zoom}
+            editable
+            onSelect={selectElement}
+            onEditFocus={requestEditFocus}
+            onUpdateElement={updateElement}
+            onActivate={activateElement}
+            onCanvasMenu={(info) => setCanvasMenu(info)}
+          />
+        </section>
+
         <Inspector
           doc={doc}
           selected={selected}
+          editFocusKey={editFocusKey}
           onDocChange={updateDoc}
           onReplaceDoc={replaceDoc}
           onElementChange={updateElement}
@@ -627,6 +625,122 @@ export default function App() {
         onClose={() => setBarcodePickerOpen(false)}
         onSelect={handleBarcodePicked}
       />
+
+      {templateModal && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => setTemplateModal(false)}
+        >
+          <div
+            className="modal template-modal"
+            role="dialog"
+            aria-modal
+            aria-labelledby="tpl-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2 id="tpl-title">New label from template</h2>
+              <button
+                type="button"
+                className="btn btn-subtle btn-sm"
+                onClick={() => setTemplateModal(false)}
+              >
+                Close
+              </button>
+            </div>
+            <div className="template-modal-body">
+              <TemplateGallery onPick={applyTemplate} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {canvasMenu && (
+        <ContextMenu
+          x={canvasMenu.clientX}
+          y={canvasMenu.clientY}
+          onClose={() => setCanvasMenu(null)}
+        >
+          <div className="cm-title">
+            {canvasMenu.elementId ? 'Object' : 'Canvas'}
+          </div>
+          {!canvasMenu.elementId && (
+            <>
+              {(
+                [
+                  ['rect', 'Add box here'],
+                  ['text', 'Add text here'],
+                  ['barcode', 'Add barcode here'],
+                  ['line', 'Add line here'],
+                  ['image', 'Add image here'],
+                  ['datetime', 'Add date/time here'],
+                ] as const
+              ).map(([type, label]) => (
+                <button
+                  key={type}
+                  type="button"
+                  className="cm-item"
+                  onClick={() => {
+                    addElement(type, {
+                      x: canvasMenu.xMm,
+                      y: canvasMenu.yMm,
+                    })
+                    setCanvasMenu(null)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </>
+          )}
+          {canvasMenu.elementId && (
+            <>
+              <button
+                type="button"
+                className="cm-item"
+                onClick={() => {
+                  copySelected()
+                  setCanvasMenu(null)
+                }}
+              >
+                Copy
+              </button>
+              <button
+                type="button"
+                className="cm-item"
+                onClick={() => {
+                  duplicateSelected()
+                  setCanvasMenu(null)
+                }}
+              >
+                Duplicate
+              </button>
+              <button
+                type="button"
+                className="cm-item danger"
+                onClick={() => {
+                  deleteSelected()
+                  setCanvasMenu(null)
+                }}
+              >
+                Delete
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="cm-item"
+            disabled={!clipboard}
+            onClick={() => {
+              pasteElement({ x: canvasMenu.xMm, y: canvasMenu.yMm })
+              setCanvasMenu(null)
+            }}
+          >
+            Paste here
+          </button>
+        </ContextMenu>
+      )}
     </div>
   )
 }

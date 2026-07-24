@@ -1,6 +1,7 @@
 import { PDFDocument } from 'pdf-lib'
 import type { DataRow, LabelDocument, LabelElement } from '../types/label'
 import { renderBarcodeDataUrl } from './barcode'
+import { resolveDateTime } from './datetime'
 import { mmToDots } from './units'
 import { resolveTemplate } from './resolve'
 import { buildRowData } from './serial'
@@ -32,8 +33,11 @@ async function drawElement(
     ctx.translate(-(x + w / 2), -(y + h / 2))
   }
 
-  if (el.type === 'text') {
-    const text = resolveTemplate(el.value, data)
+  if (el.type === 'text' || el.type === 'datetime') {
+    const text =
+      el.type === 'datetime'
+        ? resolveDateTime(el, data)
+        : resolveTemplate(el.value, data)
     const fontPx = mmToDots(el.fontSize, dpi)
     const weight = el.bold ? '700' : '400'
     const style = el.italic ? 'italic' : 'normal'

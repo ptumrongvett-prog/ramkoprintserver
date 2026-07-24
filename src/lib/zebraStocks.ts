@@ -13,6 +13,7 @@ export type StockCategory =
   | 'barcode'
   | 'narrow'
   | 'square'
+  | 'sheet'
   | 'custom'
 
 export type ZebraStock = {
@@ -272,6 +273,80 @@ export const ZEBRA_STOCKS: ZebraStock[] = [
     hIn: 3,
     category: 'square',
   },
+
+  // —— Avery-style sheet labels (single-label size) ——
+  {
+    id: 'avery-5160',
+    name: 'Avery 5160 (1×2⅝″)',
+    wIn: 2.625,
+    hIn: 1,
+    category: 'sheet',
+    note: '30/sheet address',
+  },
+  {
+    id: 'avery-5163',
+    name: 'Avery 5163 (2×4″)',
+    wIn: 4,
+    hIn: 2,
+    category: 'sheet',
+    note: '10/sheet shipping',
+  },
+  {
+    id: 'avery-5164',
+    name: 'Avery 5164 (3⅓×4″)',
+    wIn: 4,
+    hIn: 3.333,
+    category: 'sheet',
+    note: '6/sheet',
+  },
+  {
+    id: 'avery-5167',
+    name: 'Avery 5167 (½×1¾″)',
+    wIn: 1.75,
+    hIn: 0.5,
+    category: 'sheet',
+    note: '80/sheet return',
+  },
+  {
+    id: 'avery-5168',
+    name: 'Avery 5168 (3½×5″)',
+    wIn: 5,
+    hIn: 3.5,
+    category: 'sheet',
+    note: '4/sheet',
+  },
+  {
+    id: 'avery-8255',
+    name: 'Avery 8255 (1⅝×3⅞″)',
+    wIn: 3.875,
+    hIn: 1.625,
+    category: 'sheet',
+    note: '12/sheet shipping',
+  },
+  {
+    id: 'avery-94200',
+    name: 'Avery 94200 (½×1¾″)',
+    wIn: 1.75,
+    hIn: 0.5,
+    category: 'sheet',
+    note: '80/sheet',
+  },
+  {
+    id: 'letter-8.5x11',
+    name: 'Letter sheet 8.5×11″',
+    wIn: 8.5,
+    hIn: 11,
+    category: 'sheet',
+    note: 'Full US Letter (laser/inkjet)',
+  },
+  {
+    id: 'a4-210x297',
+    name: 'A4 sheet 210×297 mm',
+    wIn: 210 / 25.4,
+    hIn: 297 / 25.4,
+    category: 'sheet',
+    note: 'Full A4',
+  },
 ]
 
 const CATEGORY_LABEL: Record<StockCategory, string> = {
@@ -282,6 +357,7 @@ const CATEGORY_LABEL: Record<StockCategory, string> = {
   barcode: 'Barcode / inventory',
   narrow: 'Narrow / cable',
   square: 'Square',
+  sheet: 'Avery / sheet labels',
   custom: 'Custom',
 }
 
@@ -315,6 +391,7 @@ export function stocksGrouped(): { category: StockCategory; label: string; stock
     'barcode',
     'narrow',
     'square',
+    'sheet',
   ]
   return order.map((category) => ({
     category,

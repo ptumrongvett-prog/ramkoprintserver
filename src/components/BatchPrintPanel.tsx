@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DataRow, LabelDocument } from '../types/label'
 import { parseCsv } from '../lib/csv'
 import { parseSpreadsheet } from '../lib/excel'
 import { buildRowData } from '../lib/serial'
 import { batchToZpl } from '../lib/zpl'
+import { batchToTspl } from '../lib/tspl'
 import {
   downloadBlob,
   downloadText,
@@ -30,6 +31,7 @@ import {
   stopWatchFolder,
   validateZplCmd,
 } from '../lib/automation'
+import { Gs1Helper } from './Gs1Helper'
 
 type Props = {
   doc: LabelDocument
@@ -37,6 +39,7 @@ type Props = {
   onStatus: (msg: string) => void
   onDocChange: (patch: Partial<LabelDocument>) => void
   onInsertField: (field: string) => void
+  onApplyBarcodeValue: (value: string) => void
 }
 
 export function BatchPrintPanel({
@@ -45,6 +48,7 @@ export function BatchPrintPanel({
   onStatus,
   onDocChange,
   onInsertField,
+  onApplyBarcodeValue,
 }: Props) {
   const [headers, setHeaders] = useState<string[]>([])
   const [csvRows, setCsvRows] = useState<DataRow[]>([])
@@ -61,6 +65,10 @@ export function BatchPrintPanel({
     () => localStorage.getItem('ramko-watch-path') || '',
   )
   const [watching, setWatching] = useState(false)
+  const [keepInPlace, setKeepInPlace] = useState(
+    () => localStorage.getItem('ramko-watch-keep') === '1',
+  )
+  const keepInPlaceRef = useRef(keepInPlace)
   const [apiPort, setApiPort] = useState(17890)
   const [apiOn, setApiOn] = useState(false)
   const [operatorFields, setOperatorFields] = useState<Record<string, string>>(
@@ -69,6 +77,11 @@ export function BatchPrintPanel({
   const [newOpKey, setNewOpKey] = useState('')
 
   const opQty = operatorFields.qty ?? '1'
+
+  useEffect(() => {
+    keepInPlaceRef.current = keepInPlace
+    localStorage.setItem('ramko-watch-keep', keepInPlace ? '1' : '0')
+  }, [keepInPlace])
 
   const mergedRows = useMemo(() => {
     const base =
@@ -107,10 +120,12 @@ export function BatchPrintPanel({
     let unlistenErr: (() => void) | undefined
 
     onWatchDrop(async (payload) => {
+      const leaveInPlace = keepInPlaceRef.current
+      const afterOk = leaveInPlace ? 'kept in place' : '→ processed/'
       try {
         if (payload.kind === 'zpl') {
           await sendZplTcp(host, port, payload.contents)
-          await finalizeWatchFile(payload.path)
+          if (!leaveInPlace) await finalizeWatchFile(payload.path)
           setLog(
             appendPrintLog({
               labelName: doc.name,
@@ -122,7 +137,7 @@ export function BatchPrintPanel({
               note: payload.path,
             }),
           )
-          onStatus(`Watch: printed ZPL → processed/`)
+          onStatus(`Watch: printed ZPL ${afterOk}`)
           return
         }
         if (payload.kind === 'csv') {
@@ -136,7 +151,7 @@ export function BatchPrintPanel({
           const jobs = expandByQty(merged, opQty)
           const zpl = await batchToZpl(doc, jobs)
           await sendZplTcp(host, port, zpl)
-          await finalizeWatchFile(payload.path)
+          if (!leaveInPlace) await finalizeWatchFile(payload.path)
           setLog(
             appendPrintLog({
               labelName: doc.name,
@@ -148,7 +163,7 @@ export function BatchPrintPanel({
               note: payload.path,
             }),
           )
-          onStatus(`Watch: printed ${jobs.length} labels → processed/`)
+          onStatus(`Watch: printed ${jobs.length} labels ${afterOk}`)
           return
         }
         if (payload.kind === 'json') {
@@ -163,7 +178,7 @@ export function BatchPrintPanel({
           const jobs = expandByQty(merged, opQty)
           const zpl = await batchToZpl(doc, jobs)
           await sendZplTcp(host, port, zpl)
-          await finalizeWatchFile(payload.path)
+          if (!leaveInPlace) await finalizeWatchFile(payload.path)
           setLog(
             appendPrintLog({
               labelName: doc.name,
@@ -175,14 +190,22 @@ export function BatchPrintPanel({
               note: payload.path,
             }),
           )
-          onStatus(`Watch: printed ${jobs.length} labels → processed/`)
+          onStatus(`Watch: printed ${jobs.length} labels ${afterOk}`)
         }
       } catch (err) {
         try {
-          await rejectWatchFile(payload.path)
-          onStatus(
-            `${err instanceof Error ? err.message : 'Watch print failed'} → failed/`,
-          )
+          if (!leaveInPlace) {
+            await rejectWatchFile(payload.path)
+            onStatus(
+              `${err instanceof Error ? err.message : 'Watch print failed'} → failed/`,
+            )
+          } else {
+            onStatus(
+              err instanceof Error
+                ? `${err.message} (file left in place)`
+                : 'Watch print failed (file left in place)',
+            )
+          }
         } catch {
           onStatus(err instanceof Error ? err.message : 'Watch print failed')
         }
@@ -323,6 +346,21 @@ export function BatchPrintPanel({
     }
   }
 
+  async function downloadTspl() {
+    try {
+      setBusy(true)
+      const rows = printRows()
+      const tspl = batchToTspl(doc, rows)
+      downloadText(tspl, `${slug(doc.name)}.tspl`)
+      logJob('zpl-download', tspl, rows.length, 'TSPL')
+      onStatus(`TSPL downloaded (${rows.length} labels) — Godex/TSC`)
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'TSPL export failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function printTcp() {
     try {
       setBusy(true)
@@ -413,7 +451,9 @@ export function BatchPrintPanel({
       await startWatchFolder(watchPath.trim())
       setWatching(true)
       onStatus(
-        `Watching ${watchPath.trim()} — drops move to processed/ after print`,
+        keepInPlace
+          ? `Watching ${watchPath.trim()} — keep-in-place (files not moved)`
+          : `Watching ${watchPath.trim()} — drops move to processed/ after print`,
       )
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'Watch failed')
@@ -445,7 +485,7 @@ export function BatchPrintPanel({
   const jobCount = printRows().length
 
   return (
-    <aside className="panel batch-panel">
+    <div className="batch-embed">
       <section>
         <h2>Batch / CSV / Excel</h2>
         <p className="hint">Load data → preview → PDF batch or ZPL print.</p>
@@ -661,6 +701,14 @@ export function BatchPrintPanel({
             type="button"
             className="btn btn-outline"
             disabled={busy}
+            onClick={downloadTspl}
+          >
+            Download TSPL batch
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={busy}
             onClick={printBrowserPrint}
           >
             Zebra Browser Print
@@ -748,11 +796,34 @@ export function BatchPrintPanel({
             {watching ? 'Stop watching' : 'Start watching'}
           </button>
         </div>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={keepInPlace}
+            onChange={(e) => setKeepInPlace(e.target.checked)}
+            disabled={!isTauri()}
+          />
+          Keep files in place (don’t move to processed/failed)
+        </label>
         <p className="hint">
-          Drop .csv / .json / .zpl → TCP print. Moves to <code>processed/</code>{' '}
-          only on success; failures go to <code>failed/</code>.
+          Drop .csv / .json / .zpl → TCP print.
+          {keepInPlace ? (
+            <> Files stay in the watch folder.</>
+          ) : (
+            <>
+              {' '}
+              Moves to <code>processed/</code> only on success; failures go to{' '}
+              <code>failed/</code>.
+            </>
+          )}
         </p>
       </section>
+
+      <Gs1Helper
+        sampleData={doc.sampleData}
+        onApplyToBarcode={onApplyBarcodeValue}
+        onStatus={onStatus}
+      />
 
       <section>
         <h2>REST print API</h2>
@@ -826,7 +897,7 @@ export function BatchPrintPanel({
           </button>
         )}
       </section>
-    </aside>
+    </div>
   )
 }
 

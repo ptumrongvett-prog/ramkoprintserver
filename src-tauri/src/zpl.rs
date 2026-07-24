@@ -172,6 +172,121 @@ fn zpl_barcode(el: &Value, data: &HashMap<String, String>, x: i32, y: i32, w: i3
     }
 }
 
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    // Howard Hinnant civil_from_days (UTC calendar from days since 1970-01-01)
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y as i32, m as u32, d as u32)
+}
+
+fn utc_now_parts() -> (i32, u32, u32, u32, u32, u32) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86400);
+    let tod = secs.rem_euclid(86400) as u32;
+    let (y, m, d) = civil_from_days(days);
+    (y, m, d, tod / 3600, (tod % 3600) / 60, tod % 60)
+}
+
+fn parse_loose_date(raw: &str) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    let s = raw.trim();
+    if s.len() >= 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
+        let y = s[0..4].parse().ok()?;
+        let m = s[5..7].parse().ok()?;
+        let d = s[8..10].parse().ok()?;
+        let (hh, mm, ss) = if s.len() >= 16 && (s.as_bytes()[10] == b'T' || s.as_bytes()[10] == b' ')
+        {
+            (
+                s[11..13].parse().unwrap_or(0),
+                s[14..16].parse().unwrap_or(0),
+                if s.len() >= 19 {
+                    s[17..19].parse().unwrap_or(0)
+                } else {
+                    0
+                },
+            )
+        } else {
+            (0, 0, 0)
+        };
+        return Some((y, m, d, hh, mm, ss));
+    }
+    if s.len() == 6 && s.chars().all(|c| c.is_ascii_digit()) {
+        let yy: i32 = s[0..2].parse().ok()?;
+        let y = if yy >= 70 { 1900 + yy } else { 2000 + yy };
+        let m: u32 = s[2..4].parse().ok()?;
+        let d: u32 = s[4..6].parse().ok()?;
+        return Some((y, m, d, 0, 0, 0));
+    }
+    None
+}
+
+fn format_datetime_parts(fmt: &str, y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> String {
+    let pad2 = |n: u32| format!("{n:02}");
+    let mut out = String::new();
+    let bytes = fmt.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"YYYY") {
+            out.push_str(&y.to_string());
+            i += 4;
+        } else if bytes[i..].starts_with(b"YY") {
+            out.push_str(&format!("{:02}", y.rem_euclid(100)));
+            i += 2;
+        } else if bytes[i..].starts_with(b"MM") {
+            out.push_str(&pad2(m));
+            i += 2;
+        } else if bytes[i..].starts_with(b"DD") {
+            out.push_str(&pad2(d));
+            i += 2;
+        } else if bytes[i..].starts_with(b"HH") {
+            out.push_str(&pad2(hh));
+            i += 2;
+        } else if bytes[i..].starts_with(b"mm") {
+            out.push_str(&pad2(mm));
+            i += 2;
+        } else if bytes[i..].starts_with(b"ss") {
+            out.push_str(&pad2(ss));
+            i += 2;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn resolve_datetime(el: &Value, data: &HashMap<String, String>) -> String {
+    let fmt = {
+        let f = str_field(el, "format");
+        if f.is_empty() {
+            "YYYY-MM-DD".to_string()
+        } else {
+            f
+        }
+    };
+    let source = str_field(el, "sourceField");
+    let parts = if !source.is_empty() {
+        data
+            .get(&source)
+            .and_then(|s| parse_loose_date(s))
+            .unwrap_or_else(utc_now_parts)
+    } else {
+        utc_now_parts()
+    };
+    format_datetime_parts(&fmt, parts.0, parts.1, parts.2, parts.3, parts.4, parts.5)
+}
+
 fn zpl_for_element(el: &Value, data: &HashMap<String, String>, dpi: u32) -> String {
     let el_type = str_field(el, "type");
     let x = mm_to_dots(f64_field(el, "x", 0.0), dpi);
@@ -182,6 +297,12 @@ fn zpl_for_element(el: &Value, data: &HashMap<String, String>, dpi: u32) -> Stri
     match el_type.as_str() {
         "text" => {
             let text = fd(&resolve_template(&str_field(el, "value"), data));
+            let font_h = mm_to_dots(f64_field(el, "fontSize", 3.0), dpi).max(10);
+            let font_w = ((font_h as f64) * 0.6).round() as i32;
+            format!("^FO{x},{y}^A0N,{font_h},{font_w}^FD{text}^FS")
+        }
+        "datetime" => {
+            let text = fd(&resolve_datetime(el, data));
             let font_h = mm_to_dots(f64_field(el, "fontSize", 3.0), dpi).max(10);
             let font_w = ((font_h as f64) * 0.6).round() as i32;
             format!("^FO{x},{y}^A0N,{font_h},{font_w}^FD{text}^FS")

@@ -85,12 +85,29 @@ export type ImageElement = LabelElementBase & {
   name?: string
 }
 
+/** Live or data-driven date/time stamp on the label. */
+export type DateTimeElement = LabelElementBase & {
+  type: 'datetime'
+  /** Tokens: YYYY YY MM DD HH mm ss — e.g. "YYYY-MM-DD" or "MM/DD/YYYY HH:mm" */
+  format: string
+  fontSize: number
+  fontFamily: string
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  color?: string
+  align?: 'left' | 'center' | 'right'
+  /** If set, parse this data field as a date; otherwise use wall clock at print/preview. */
+  sourceField?: string
+}
+
 export type LabelElement =
   | TextElement
   | RectElement
   | LineElement
   | BarcodeElement
   | ImageElement
+  | DateTimeElement
 
 export type SerialConfig = {
   field: string
