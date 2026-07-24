@@ -56,9 +56,20 @@ Ramko reads `^PW` / `^LL` (size), `^FO` positions, `^FD` data, and common barcod
 
 ## Direct `.btw` upload
 
-1. **Import** → choose your `.btw`.
+1. **Import** → choose your `.btw` (or a `.zip` pack such as `Bartender1.zip`).
 2. Ramko decompresses the embedded document and recovers field names, captions, and sample values.
 3. Objects are **auto-layout** (stacked top-to-bottom) and clamped to fit.
+
+### Label size (highest priority)
+
+Ramko sets `doc.size` (mm) in this order:
+
+1. Embedded `<TemplateSize>` in the `.btw` metadata (e.g. `1" x 0.5"`)
+2. Folder / filename WxH hints from shop packs (`Bartender1/4x2/…`, `…_1x0.5.btw`)
+3. Other binary size hints (mm pairs, LabelWidth/Height mils)
+4. Default **4×2″** only when nothing else is found
+
+**Re-import to fix sizes:** If older library entries were saved at the wrong default size, use **Re-import Bartender zip** (Build → Templates → From Bartender pack, or Govern). Paths map to the same library ids, so upsert replaces the document — including the corrected size — without duplicating templates.
 
 ### How `.btw` is actually structured
 
@@ -106,7 +117,7 @@ Not imported yet: database connections, print-time forms, serialization rules, R
 | Empty label after `.btw` | Re-export **BTXML XML** or **ZPL** from BarTender |
 | Stack of barcodes / garbage text | Update the app — older builds scraped the container without decompressing, and substring-matched “ean” inside words like “Clean” |
 | Right content, wrong layout | Expected for `.btw`; export **BTXML** or **ZPL** for positions, or rearrange on the canvas |
-| Wrong size / DPI | Set **Label size** and **DPI** in the right panel (header may name the designed-for printer) |
+| Wrong size / DPI | Re-import the Bartender zip once (sizes from `<TemplateSize>` / folder names), or set **Label size** and **DPI** in the right panel |
 | Wrong barcode type | Select object → **Change barcode type…** |
 | Missing fields | Run **GetFormatProperties** and import the response XML |
 

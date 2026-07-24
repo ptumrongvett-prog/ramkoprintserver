@@ -39,13 +39,20 @@ import { ContextMenu } from './components/ContextMenu'
 import { labelForSymbology } from './lib/barcodeCatalog'
 import {
   IMPORT_ACCEPT,
-  importLabelFromFile,
+  formatSizeInches,
+  importAllAsLibraryTemplates,
+  prepareImport,
   summarizeImportWarnings,
+  type ImportPickItem,
+  type ImportResult,
 } from './lib/import'
+import { ImportPicker } from './components/ImportPicker'
 import { alignElements, type AlignMode } from './lib/align'
+import { isFullBleedBorder } from './lib/reflowLabel'
 import {
   can,
   effectiveSession,
+  ensureSeedUsers,
   getSession,
   isLockEnabled,
   setSession,
@@ -84,7 +91,7 @@ export default function App() {
   const [status, setStatus] = useState(() =>
     restored.saved
       ? `Restored “${restored.saved.name}” — changes auto-save`
-      : 'Click + Barcode, or pick a template — Shift+click to multi-select',
+      : 'Click + Barcode, or pick a template — drag empty label to box-select · Shift+click multi-select',
   )
   const [busy, setBusy] = useState(false)
   const [theme, setThemeState] = useState<RamkoTheme>(() => getTheme())
@@ -106,6 +113,11 @@ export default function App() {
     elementId: string | null
   } | null>(null)
   const [templateModal, setTemplateModal] = useState(false)
+  const [importPick, setImportPick] = useState<{
+    zipName: string
+    items: ImportPickItem[]
+    load: (path: string) => Promise<ImportResult>
+  } | null>(null)
   const [barcodePickerOpen, setBarcodePickerOpen] = useState(false)
   const [barcodePickerMode, setBarcodePickerMode] = useState<'add' | 'edit'>(
     'add',
@@ -119,8 +131,14 @@ export default function App() {
     void authTick
     return effectiveSession()
   }, [authTick])
-  const needsLogin = isLockEnabled() && !getSession()
+  const sessionRaw = getSession()
+  const needsLogin =
+    isLockEnabled() && (!sessionRaw || Boolean(sessionRaw.mustChangePin))
   const [erpRows, setErpRows] = useState<DataRow[] | null>(null)
+
+  useEffect(() => {
+    void ensureSeedUsers()
+  }, [])
 
   function audit(action: Parameters<typeof appendAudit>[0]['action'], detail: string) {
     const s = effectiveSession()
@@ -262,6 +280,35 @@ export default function App() {
     }
     setSelectedIds([id])
     setStatus('Editing selection — change values on the right')
+  }
+
+  function selectElementsInBox(ids: string[], opts?: { additive?: boolean }) {
+    setCanvasMenu(null)
+    const visible = ids.filter((id) => doc.elements.some((e) => e.id === id))
+    if (!visible.length) {
+      if (!opts?.additive) setSelectedIds([])
+      return
+    }
+    if (opts?.additive) {
+      setSelectedIds((prev) => {
+        const set = new Set(prev)
+        for (const id of visible) {
+          if (set.has(id)) set.delete(id)
+          else set.add(id)
+        }
+        return [...set]
+      })
+      setStatus(
+        `Marquee — ${visible.length} in box · Shift adds/toggles · Delete removes all`,
+      )
+      return
+    }
+    setSelectedIds(visible)
+    setStatus(
+      visible.length > 1
+        ? `Selected ${visible.length} — drag together or align from toolbar`
+        : 'Editing selection — change values on the right',
+    )
   }
 
   /** Select and focus Inspector value field (layers list, click-to-edit). */
@@ -499,8 +546,16 @@ export default function App() {
       }
       if (mod && e.key === 'a') {
         e.preventDefault()
-        setSelectedIds(doc.elements.map((el) => el.id))
-        setStatus(`Selected all (${doc.elements.length})`)
+        // Skip full-bleed label outline — it's chrome, not a content object.
+        const ids = doc.elements
+          .filter((el) => !isFullBleedBorder(el, doc.size))
+          .map((el) => el.id)
+        setSelectedIds(ids)
+        setStatus(
+          ids.length
+            ? `Selected all (${ids.length}) — drag empty area for marquee`
+            : 'Nothing to select',
+        )
         return
       }
       if (mod && e.key === 'c') {
@@ -570,19 +625,130 @@ export default function App() {
     setStatus('Template saved as JSON')
   }
 
+  function applyImported(result: ImportResult) {
+    const { doc: imported, warnings, format } = result
+    setHistory(createHistory(imported))
+    setSelectedIds([])
+    setPreviewData(buildRowData(imported, undefined, 0))
+    const warn = summarizeImportWarnings(warnings)
+    audit('import', `${format}: ${imported.name}`)
+    setStatus(
+      warn
+        ? `Imported (${format}): “${imported.name}” — ${warn}`
+        : `Loaded “${imported.name}” (${format})`,
+    )
+  }
+
   async function handleImportFile(file: File) {
     try {
       setBusy(true)
-      const { doc: imported, warnings, format } = await importLabelFromFile(file)
-      setHistory(createHistory(imported))
-      setSelectedIds([])
-      setPreviewData(buildRowData(imported, undefined, 0))
-      const warn = summarizeImportWarnings(warnings)
-      audit('import', `${format}: ${imported.name}`)
-      setStatus(
-        warn
-          ? `Imported (${format}): “${imported.name}” — ${warn}`
-          : `Loaded “${imported.name}” (${format})`,
+      const prepared = await prepareImport(file)
+      if (prepared.kind === 'pick') {
+        setImportPick({
+          zipName: prepared.zipName,
+          items: prepared.items,
+          load: prepared.load,
+        })
+        setStatus(
+          `Zip has ${prepared.items.length} labels — choose one, or save all as Ramko templates`,
+        )
+        return
+      }
+      applyImported(prepared.result)
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Import failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleImportPick(path: string) {
+    if (!importPick) return
+    try {
+      setBusy(true)
+      const result = await importPick.load(path)
+      setImportPick(null)
+      applyImported(result)
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Import failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function savePreparedAsTemplates(
+    packName: string,
+    items: ImportPickItem[],
+    load: (path: string) => Promise<ImportResult>,
+  ) {
+    const { saved, updated, failed, total } = await importAllAsLibraryTemplates(
+      items,
+      load,
+      {
+        author: session.name,
+        packName,
+        onProgress: (done, count, path) => {
+          if (done < count && path) {
+            setStatus(`Saving templates… ${done + 1}/${count}`)
+          }
+        },
+      },
+    )
+    setImportPick(null)
+    const failNote = failed.length > 0 ? ` · ${failed.length} failed` : ''
+    audit(
+      'import',
+      `pack→templates: ${packName} (+${saved} ~${updated}${failNote})`,
+    )
+    setStatus(
+      `Saved ${saved + updated} of ${total} labels as Ramko templates` +
+        (updated ? ` (${updated} updated)` : '') +
+        failNote +
+        ' — see Build → Templates → From Bartender pack',
+    )
+    setLeftTab('design')
+    setTemplateModal(true)
+  }
+
+  async function handleImportAllAsTemplates() {
+    if (!importPick) return
+    try {
+      setBusy(true)
+      await savePreparedAsTemplates(
+        importPick.zipName,
+        importPick.items,
+        importPick.load,
+      )
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Could not save templates')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** From Templates empty state / Govern: pick zip → save all as library templates. */
+  async function handleImportBartenderZipAsTemplates(file: File) {
+    try {
+      setBusy(true)
+      const prepared = await prepareImport(file)
+      if (prepared.kind === 'single') {
+        await savePreparedAsTemplates(
+          file.name,
+          [
+            {
+              path: file.name,
+              name: file.name,
+              format: prepared.result.format,
+            },
+          ],
+          async () => prepared.result,
+        )
+        return
+      }
+      await savePreparedAsTemplates(
+        prepared.zipName,
+        prepared.items,
+        prepared.load,
       )
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Import failed')
@@ -647,7 +813,10 @@ export default function App() {
           >
             Save
           </button>
-          <label className="btn btn-outline btn-sm file-btn" title="Ramko JSON, BarTender .btw, BTXML .xml, ZPL">
+          <label
+            className="btn btn-outline btn-sm file-btn"
+            title="Ramko JSON, BarTender .btw / BTXML .xml, ZPL, or .zip of labels"
+          >
             Import
             <input
               type="file"
@@ -743,6 +912,16 @@ export default function App() {
                     `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
                   )
                 }
+                onPickLibrary={(d, entry) =>
+                  applyCustomDocument(
+                    d,
+                    `Opened “${entry.name}” · ${formatSizeInches(d.size.w, d.size.h)} (${d.size.w.toFixed(1)}×${d.size.h.toFixed(1)} mm)`,
+                  )
+                }
+                onImportBartenderZip={(file) =>
+                  void handleImportBartenderZipAsTemplates(file)
+                }
+                importBusy={busy}
               />
               <LayersPanel
                 elements={doc.elements}
@@ -847,12 +1026,14 @@ export default function App() {
             onEffectiveZoom={setEffectiveZoom}
             editable
             onSelect={selectElement}
+            onMarqueeSelect={selectElementsInBox}
             onEditFocus={requestEditFocus}
             onUpdateElement={updateElement}
             onUpdateElements={updateElements}
             onActivate={activateElement}
             onCanvasMenu={(info) => setCanvasMenu(info)}
             onDeleteSelected={() => deleteSelected()}
+            onStatus={setStatus}
           />
         </section>
 
@@ -905,6 +1086,16 @@ export default function App() {
         onSelect={handleBarcodePicked}
       />
 
+      <ImportPicker
+        open={importPick !== null}
+        zipName={importPick?.zipName ?? ''}
+        items={importPick?.items ?? []}
+        busy={busy}
+        onClose={() => setImportPick(null)}
+        onPick={(path) => void handleImportPick(path)}
+        onImportAllAsTemplates={() => void handleImportAllAsTemplates()}
+      />
+
       {templateModal && (
         <div
           className="modal-backdrop"
@@ -937,6 +1128,16 @@ export default function App() {
                     `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
                   )
                 }
+                onPickLibrary={(d, entry) =>
+                  applyCustomDocument(
+                    d,
+                    `Opened “${entry.name}” · ${formatSizeInches(d.size.w, d.size.h)} (${d.size.w.toFixed(1)}×${d.size.h.toFixed(1)} mm)`,
+                  )
+                }
+                onImportBartenderZip={(file) =>
+                  void handleImportBartenderZipAsTemplates(file)
+                }
+                importBusy={busy}
               />
             </div>
           </div>

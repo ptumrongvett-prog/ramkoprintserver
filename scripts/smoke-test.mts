@@ -3,7 +3,13 @@
  */
 import { applyStockSize, rotateLabelOrientation } from '../src/lib/applyStock.ts'
 import { createDefaultDocument } from '../src/lib/defaults.ts'
-import { importLabelFromText } from '../src/lib/import/index.ts'
+import {
+  formatSizeInches,
+  guessSizeFromPath,
+  importLabelFromText,
+  parseTemplateSize,
+  resolveBtwLabelSize,
+} from '../src/lib/import/index.ts'
 import { runPreflight } from '../src/lib/preflight.ts'
 import { reflowDocumentSize } from '../src/lib/reflowLabel.ts'
 import { buildPrintPayload } from '../src/lib/printDispatch.ts'
@@ -42,6 +48,50 @@ function assert(name: string, fn: () => void) {
 
 console.log('Smoke: layout validation')
 ok('layout matrix', collectLayoutValidationErrors().length === 0)
+
+console.log('\nSmoke: Bartender size resolution')
+{
+  const fromPath = guessSizeFromPath('Bartender1/1x0.5/INPUTWORDS_1x0.5.btw')
+  ok(
+    'path 1x0.5 → 25.4×12.7 mm',
+    !!fromPath &&
+      Math.abs(fromPath.w - 25.4) < 0.05 &&
+      Math.abs(fromPath.h - 12.7) < 0.05,
+  )
+  const fromPath4x6 = guessSizeFromPath('Bartender1/4x6/label.btw')
+  ok(
+    'path 4x6 → 101.6×152.4 mm',
+    !!fromPath4x6 &&
+      Math.abs(fromPath4x6.w - 101.6) < 0.05 &&
+      Math.abs(fromPath4x6.h - 152.4) < 0.05,
+  )
+  const ts = parseTemplateSize('<Metadata><TemplateSize>1" x 0.5"</TemplateSize></Metadata>')
+  ok(
+    'TemplateSize 1×0.5',
+    !!ts && Math.abs(ts.w - 25.4) < 0.05 && Math.abs(ts.h - 12.7) < 0.05,
+  )
+  const ts098 = parseTemplateSize('<TemplateSize>0.98" x 0.5"</TemplateSize>')
+  ok(
+    'TemplateSize 0.98×0.5',
+    !!ts098 && Math.abs(ts098.w - 0.98 * 25.4) < 0.05,
+  )
+  const preferTemplate = resolveBtwLabelSize('Bartender1/2x1/Fastport.btw', [
+    '<TemplateSize>1.8" x 1"</TemplateSize>',
+  ])
+  ok(
+    'TemplateSize beats path',
+    preferTemplate.source === 'template-size' &&
+      Math.abs(preferTemplate.w - 1.8 * 25.4) < 0.05,
+  )
+  const preferPath = resolveBtwLabelSize('Bartender1/4x2/ATTENTION.btw', [
+    'no size here',
+  ])
+  ok(
+    'path used when no TemplateSize',
+    preferPath.source === 'path' && Math.abs(preferPath.w - 101.6) < 0.05,
+  )
+  ok('formatSizeInches', formatSizeInches(25.4, 12.7) === '1×0.5″')
+}
 
 console.log('\nSmoke: reflow / stock')
 const base = createDefaultDocument()

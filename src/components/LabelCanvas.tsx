@@ -22,6 +22,11 @@ import { isSquareBarcodeSymbology } from '../lib/barcode'
 import { BarcodeImage } from './BarcodeImage'
 
 const STAGE_PAD = 20
+/** Screen pixels before a click becomes a marquee (keeps click-to-deselect crisp). */
+const MARQUEE_MIN_PX = 4
+const MARQUEE_HINT_KEY = 'ramko-marquee-hint-seen'
+/** Clear red outline on every grabbed/selected element (single or multi). */
+const SELECTION_STROKE = '#E11D48'
 
 /** Label outline box — must not steal clicks from barcodes/text on top. */
 function isFullBleedBorder(el: LabelElement, doc: LabelDocument): boolean {
@@ -85,6 +90,33 @@ function pointHitsElement(
     yMm >= el.y &&
     yMm <= el.y + el.h
   )
+}
+
+function elementAabb(
+  el: LabelElement,
+): { x0: number; y0: number; x1: number; y1: number } {
+  if (el.type === 'line') {
+    const pad = Math.max(1.5, (el.strokeWidth ?? 0.4) * 2)
+    return {
+      x0: Math.min(el.x, el.x + el.w),
+      x1: Math.max(el.x, el.x + el.w),
+      y0: el.y - pad,
+      y1: el.y + pad,
+    }
+  }
+  return {
+    x0: el.x,
+    y0: el.y,
+    x1: el.x + el.w,
+    y1: el.y + el.h,
+  }
+}
+
+function aabbIntersectsBox(
+  a: { x0: number; y0: number; x1: number; y1: number },
+  b: { x0: number; y0: number; x1: number; y1: number },
+): boolean {
+  return !(a.x1 < b.x0 || a.x0 > b.x1 || a.y1 < b.y0 || a.y0 > b.y1)
 }
 
 /** Topmost element under cursor (front first). Includes full-bleed box edges. */
@@ -235,6 +267,8 @@ type Props = {
   /** When false, objects are not draggable. Always true in the designer. */
   editable?: boolean
   onSelect: (id: string | null, opts?: { additive?: boolean }) => void
+  /** Drag on empty canvas — select all elements intersecting the box (Shift = additive toggle). */
+  onMarqueeSelect?: (ids: string[], opts?: { additive?: boolean }) => void
   /** Click (not drag) on text/barcode — focus Inspector value field. */
   onEditFocus?: (id: string) => void
   onUpdateElement: (id: string, patch: Partial<LabelElement>) => void
@@ -254,6 +288,8 @@ type Props = {
   }) => void
   /** Delete the current canvas selection (inline editor Delete button). */
   onDeleteSelected?: () => void
+  /** Status bar messages (marquee hint, etc.). */
+  onStatus?: (msg: string) => void
 }
 
 function useHtmlImage(src: string) {
@@ -283,22 +319,26 @@ function ImageNode({
   selected,
   opacity = 1,
   snapMm,
+  selectionStrokeWidth = 1.5,
   draggable = true,
   onSelect,
   onChange,
   onContextMenu,
   onDragStartExtra,
+  onDragMoveExtra,
   onDragEndPos,
 }: {
   element: ImageElement
   selected: boolean
   opacity?: number
   snapMm: number
+  selectionStrokeWidth?: number
   draggable?: boolean
   onSelect: (additive?: boolean) => void
   onChange: (patch: Partial<ImageElement>) => void
   onContextMenu?: (e: Konva.KonvaEventObject<PointerEvent>) => void
   onDragStartExtra?: () => void
+  onDragMoveExtra?: (e: Konva.KonvaEventObject<DragEvent>) => void
   onDragEndPos?: (e: Konva.KonvaEventObject<DragEvent>) => void
 }) {
   const image = useHtmlImage(element.src)
@@ -315,12 +355,12 @@ function ImageNode({
       draggable={draggable}
       stroke={
         selected
-          ? tokenColor('--color-accent', '#D0D0D0')
+          ? SELECTION_STROKE
           : element.src
             ? undefined
             : tokenColor('--color-text-muted', '#9A9A9A')
       }
-      strokeWidth={selected || !element.src ? 1.5 : 0}
+      strokeWidth={selected ? selectionStrokeWidth : element.src ? 0 : 1.5}
       dash={element.src ? undefined : [6, 4]}
       onMouseDown={(e) => {
         e.cancelBubble = true
@@ -330,6 +370,7 @@ function ImageNode({
       onDragStart={() => {
         onDragStartExtra?.()
       }}
+      onDragMove={onDragMoveExtra}
       onContextMenu={onContextMenu}
       onDragEnd={(e) => {
         if (onDragEndPos) {
@@ -341,25 +382,6 @@ function ImageNode({
             {
               x: e.target.x() / SCREEN_PX_PER_MM,
               y: e.target.y() / SCREEN_PX_PER_MM,
-            },
-            snapMm,
-          ),
-        )
-      }}
-      onTransformEnd={(e) => {
-        const node = e.target
-        const scaleX = node.scaleX()
-        const scaleY = node.scaleY()
-        node.scaleX(1)
-        node.scaleY(1)
-        onChange(
-          snapPatch(
-            {
-              x: node.x() / SCREEN_PX_PER_MM,
-              y: node.y() / SCREEN_PX_PER_MM,
-              w: Math.max(4, (node.width() * scaleX) / SCREEN_PX_PER_MM),
-              h: Math.max(4, (node.height() * scaleY) / SCREEN_PX_PER_MM),
-              rotation: node.rotation(),
             },
             snapMm,
           ),
@@ -481,12 +503,14 @@ export function LabelCanvas({
   onEffectiveZoom,
   editable = true,
   onSelect,
+  onMarqueeSelect,
   onEditFocus,
   onUpdateElement,
   onUpdateElements,
   onActivate,
   onCanvasMenu,
   onDeleteSelected,
+  onStatus,
 }: Props) {
   const trRef = useRef<Konva.Transformer>(null)
   const stageRef = useRef<Konva.Stage>(null)
@@ -498,6 +522,25 @@ export function LabelCanvas({
   /** Inline value editor only after double-click — single click stays free for drag. */
   const [valueEditId, setValueEditId] = useState<string | null>(null)
   const [fitZoom, setFitZoom] = useState(1)
+  const [marqueeMm, setMarqueeMm] = useState<{
+    x0: number
+    y0: number
+    x1: number
+    y1: number
+  } | null>(null)
+  const marqueeDrag = useRef<{
+    startClient: { x: number; y: number }
+    start: { xMm: number; yMm: number }
+    shift: boolean
+    active: boolean
+    prevCursor: string
+  } | null>(null)
+  const marqueeListeners = useRef<{
+    onMove: (ev: MouseEvent) => void
+    onUp: (ev: MouseEvent) => void
+  } | null>(null)
+  const accentStroke = tokenColor('--color-accent', '#D0D0D0')
+  const accentFill = tokenColor('--color-accent-subtle', 'rgba(208,208,208,0.12)')
   const selectedId = selectedIds[selectedIds.length - 1] ?? null
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const width = mmToPx(doc.size.w)
@@ -512,9 +555,38 @@ export function LabelCanvas({
     }
   }, [selectedIds, valueEditId])
 
+  function detachMarqueeListeners() {
+    const listeners = marqueeListeners.current
+    if (!listeners) return
+    window.removeEventListener('mousemove', listeners.onMove)
+    window.removeEventListener('mouseup', listeners.onUp)
+    marqueeListeners.current = null
+  }
+
+  function restoreMarqueeCursor(prev?: string) {
+    const stage = stageRef.current
+    if (!stage) return
+    stage.container().style.cursor = prev ?? ''
+  }
+
+  function cancelMarquee() {
+    const drag = marqueeDrag.current
+    if (!drag) return
+    detachMarqueeListeners()
+    marqueeDrag.current = null
+    setMarqueeMm(null)
+    restoreMarqueeCursor(drag.prevCursor)
+  }
+
   useEffect(() => {
     function onEsc(e: KeyboardEvent) {
-      if (e.key === 'Escape') setValueEditId(null)
+      if (e.key !== 'Escape') return
+      if (marqueeDrag.current) {
+        e.preventDefault()
+        cancelMarquee()
+        return
+      }
+      setValueEditId(null)
     }
     window.addEventListener('keydown', onEsc)
     return () => window.removeEventListener('keydown', onEsc)
@@ -558,10 +630,15 @@ export function LabelCanvas({
 
   const selectedEl = doc.elements.find((e) => e.id === selectedId)
 
+  // Keep ratio only for a single square barcode; multi-select scales freely.
   const keepTransformRatio = useMemo(() => {
+    if (selectedIds.length !== 1) return false
     if (!selectedEl || selectedEl.type !== 'barcode') return false
     return isSquareBarcodeSymbology(selectedEl.symbology)
-  }, [selectedEl])
+  }, [selectedEl, selectedIds.length])
+
+  /** ~2 CSS px outline so selection stays crisp at any zoom. */
+  const selectionStrokeWidth = 2 / z
 
   const inlineTarget =
     editable &&
@@ -583,9 +660,14 @@ export function LabelCanvas({
       tr.getLayer()?.batchDraw()
       return
     }
+    // Attach handles to every selected node that exists on the stage.
     const nodes = selectedIds
-      .map((id) => stage.findOne(`#${id}`))
-      .filter((n): n is Konva.Node => Boolean(n))
+      .map((id) => stage.findOne(`#${CSS.escape(id)}`))
+      .filter((n): n is Konva.Node => {
+        if (!n) return false
+        // Full-bleed outline uses listening=false while unselected — skip if present.
+        return n.listening()
+      })
     tr.nodes(nodes)
     tr.getLayer()?.batchDraw()
   }, [selectedIds, doc.elements, z, editable])
@@ -601,6 +683,115 @@ export function LabelCanvas({
       yMm: yPx / SCREEN_PX_PER_MM,
     }
   }
+
+  function finishMarquee(clientX: number, clientY: number) {
+    const drag = marqueeDrag.current
+    detachMarqueeListeners()
+    marqueeDrag.current = null
+    setMarqueeMm(null)
+    if (drag) restoreMarqueeCursor(drag.prevCursor)
+    if (!drag || !editable) return
+
+    // Never crossed the min-drag threshold → treat as click-to-deselect.
+    if (!drag.active) {
+      if (!drag.shift) {
+        onSelect(null)
+        setValueEditId(null)
+      }
+      return
+    }
+
+    const end = pointerToMm(clientX, clientY)
+    const box = {
+      x0: Math.min(drag.start.xMm, end.xMm),
+      y0: Math.min(drag.start.yMm, end.yMm),
+      x1: Math.max(drag.start.xMm, end.xMm),
+      y1: Math.max(drag.start.yMm, end.yMm),
+    }
+    // Label outline is decorative chrome — never grab it with the box.
+    const ids = doc.elements
+      .filter(
+        (el) =>
+          !isFullBleedBorder(el, doc) &&
+          aabbIntersectsBox(elementAabb(el), box),
+      )
+      .map((el) => el.id)
+
+    if (onMarqueeSelect) {
+      onMarqueeSelect(ids, { additive: drag.shift })
+    } else if (ids.length) {
+      onSelect(ids[ids.length - 1]!, { additive: drag.shift })
+    } else if (!drag.shift) {
+      onSelect(null)
+    }
+  }
+
+  function beginMarquee(e: Konva.KonvaEventObject<MouseEvent>) {
+    // Left button only — ignore middle/right (context menu uses right-click).
+    if (!editable || e.evt.button !== 0) return
+    e.cancelBubble = true
+    e.evt.preventDefault()
+
+    const stage = stageRef.current
+    const container = stage?.container()
+    const prevCursor = container?.style.cursor ?? ''
+    const start = pointerToMm(e.evt.clientX, e.evt.clientY)
+    marqueeDrag.current = {
+      startClient: { x: e.evt.clientX, y: e.evt.clientY },
+      start,
+      shift: e.evt.shiftKey,
+      active: false,
+      prevCursor,
+    }
+    setValueEditId(null)
+
+    const onMove = (ev: MouseEvent) => {
+      const drag = marqueeDrag.current
+      if (!drag) return
+      const dist = Math.hypot(
+        ev.clientX - drag.startClient.x,
+        ev.clientY - drag.startClient.y,
+      )
+      if (!drag.active) {
+        if (dist < MARQUEE_MIN_PX) return
+        drag.active = true
+        if (container) container.style.cursor = 'crosshair'
+        try {
+          if (!sessionStorage.getItem(MARQUEE_HINT_KEY)) {
+            sessionStorage.setItem(MARQUEE_HINT_KEY, '1')
+            onStatus?.(
+              drag.shift
+                ? 'Marquee — Shift adds/toggles · Esc cancels · ⌘A select all'
+                : 'Marquee select — Shift+drag to add · Esc cancels · ⌘A select all',
+            )
+          }
+        } catch {
+          /* private mode */
+        }
+      }
+      const cur = pointerToMm(ev.clientX, ev.clientY)
+      const s = drag.start
+      setMarqueeMm({
+        x0: Math.min(s.xMm, cur.xMm),
+        y0: Math.min(s.yMm, cur.yMm),
+        x1: Math.max(s.xMm, cur.xMm),
+        y1: Math.max(s.yMm, cur.yMm),
+      })
+    }
+    const onUp = (ev: MouseEvent) => {
+      finishMarquee(ev.clientX, ev.clientY)
+    }
+    marqueeListeners.current = { onMove, onUp }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  useEffect(() => {
+    return () => {
+      detachMarqueeListeners()
+      marqueeDrag.current = null
+    }
+  }, [])
 
   function handleContextMenu(
     e: Konva.KonvaEventObject<PointerEvent>,
@@ -635,6 +826,28 @@ export function LabelCanvas({
     multiDragStart.current = map
   }
 
+  /** Keep sibling selection nodes moving with the dragged one (live). */
+  function syncMultiDragMove(
+    id: string,
+    e: Konva.KonvaEventObject<DragEvent>,
+  ) {
+    const start = multiDragStart.current
+    const stage = stageRef.current
+    if (!start || !start.has(id) || !stage) return
+    const origin = start.get(id)!
+    const dx = e.target.x() / SCREEN_PX_PER_MM - origin.x
+    const dy = e.target.y() / SCREEN_PX_PER_MM - origin.y
+    for (const [sid, pos] of start) {
+      if (sid === id) continue
+      const node = stage.findOne(`#${CSS.escape(sid)}`)
+      if (!node) continue
+      node.x(mmToPx(pos.x + dx))
+      node.y(mmToPx(pos.y + dy))
+    }
+    trRef.current?.forceUpdate()
+    trRef.current?.getLayer()?.batchDraw()
+  }
+
   function applyPos(id: string, e: Konva.KonvaEventObject<DragEvent>) {
     const start = multiDragStart.current
     const newX = e.target.x() / SCREEN_PX_PER_MM
@@ -658,6 +871,21 @@ export function LabelCanvas({
     )
   }
 
+  /**
+   * Select on pointer-down, but do not collapse an existing multi-selection
+   * when pressing an already-selected node — that would clear selectedIds
+   * before dragStart and break group drag.
+   */
+  function selectOnPointer(id: string, additive?: boolean) {
+    if (!additive && selectedSet.has(id)) {
+      // Arm multi-drag immediately so a racey selection update cannot
+      // shrink selectedIds before Konva's dragStart fires.
+      beginMultiDrag(id)
+      return
+    }
+    onSelect(id, { additive: Boolean(additive) })
+  }
+
   function selectShape(
     id: string,
     e?: Konva.KonvaEventObject<MouseEvent | Event>,
@@ -666,28 +894,75 @@ export function LabelCanvas({
     const additive = Boolean(
       e && 'evt' in e && (e.evt as MouseEvent).shiftKey,
     )
-    onSelect(id, { additive })
+    selectOnPointer(id, additive)
   }
 
-  function applyTransform(id: string, e: Konva.KonvaEventObject<Event>) {
-    const node = e.target
-    const scaleX = node.scaleX()
-    const scaleY = node.scaleY()
-    node.scaleX(1)
-    node.scaleY(1)
-    onUpdateElement(
-      id,
-      snapPatch(
-        {
-          x: node.x() / SCREEN_PX_PER_MM,
-          y: node.y() / SCREEN_PX_PER_MM,
-          w: Math.max(2, (node.width() * scaleX) / SCREEN_PX_PER_MM),
-          h: Math.max(2, (node.height() * scaleY) / SCREEN_PX_PER_MM),
-          rotation: node.rotation(),
-        },
-        snapMm,
-      ),
-    )
+  /** Batch-commit geometry for every node on the transformer (multi-scale safe). */
+  function applyMultiTransform() {
+    const tr = trRef.current
+    if (!tr) return
+    const nodes = tr.nodes()
+    if (!nodes.length) return
+    const patches: { id: string; patch: Partial<LabelElement> }[] = []
+    for (const node of nodes) {
+      const id = node.id()
+      if (!id) continue
+      const el = doc.elements.find((e) => e.id === id)
+      const scaleX = node.scaleX()
+      const scaleY = node.scaleY()
+      node.scaleX(1)
+      node.scaleY(1)
+      const minSize = el?.type === 'barcode' || el?.type === 'image' ? 4 : 2
+      // Groups often report width/height 0 — fall back to stored mm size.
+      const baseWpx = node.width() || (el ? mmToPx(el.w) : 0)
+      const baseHpx = node.height() || (el ? mmToPx(el.h) : 0)
+      let w = Math.max(minSize, (baseWpx * scaleX) / SCREEN_PX_PER_MM)
+      let h = Math.max(minSize, (baseHpx * scaleY) / SCREEN_PX_PER_MM)
+      if (
+        el?.type === 'barcode' &&
+        isSquareBarcodeSymbology(el.symbology)
+      ) {
+        const side = Math.max(w, h)
+        w = side
+        h = side
+      }
+      if (el?.type === 'line') {
+        // Lines are 1D: keep length from scaled width, ignore bogus height.
+        w = Math.max(minSize, Math.abs(baseWpx * scaleX) / SCREEN_PX_PER_MM)
+        patches.push({
+          id,
+          patch: snapPatch(
+            {
+              x: node.x() / SCREEN_PX_PER_MM,
+              y: node.y() / SCREEN_PX_PER_MM,
+              w,
+              rotation: node.rotation(),
+            },
+            snapMm,
+          ),
+        })
+        continue
+      }
+      patches.push({
+        id,
+        patch: snapPatch(
+          {
+            x: node.x() / SCREEN_PX_PER_MM,
+            y: node.y() / SCREEN_PX_PER_MM,
+            w,
+            h,
+            rotation: node.rotation(),
+          },
+          snapMm,
+        ),
+      })
+    }
+    if (!patches.length) return
+    if (patches.length > 1 && onUpdateElements) {
+      onUpdateElements(patches)
+    } else {
+      onUpdateElement(patches[0].id, patches[0].patch)
+    }
   }
 
   const zoomPct = useMemo(() => Math.round(z * 100), [z])
@@ -741,6 +1016,28 @@ export function LabelCanvas({
                 <GridLines widthMm={doc.size.w} heightMm={doc.size.h} stepMm={1} />
               )}
 
+              {editable && (
+                <Rect
+                  x={0}
+                  y={0}
+                  width={width}
+                  height={height}
+                  fill="rgba(0,0,0,0.001)"
+                  listening
+                  onMouseDown={beginMarquee}
+                  onMouseEnter={(e) => {
+                    if (marqueeDrag.current?.active) return
+                    const c = e.target.getStage()?.container()
+                    if (c) c.style.cursor = 'crosshair'
+                  }}
+                  onMouseLeave={(e) => {
+                    if (marqueeDrag.current) return
+                    const c = e.target.getStage()?.container()
+                    if (c) c.style.cursor = ''
+                  }}
+                />
+              )}
+
               {orderedElements.map((el) => {
                 const opacity = isElementVisible(el, previewData) ? 1 : 0.35
                 if (el.type === 'text' || el.type === 'datetime') {
@@ -777,6 +1074,7 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onDblClick={() => {
                         if (el.type === 'text') {
                           setValueEditId(el.id)
@@ -787,18 +1085,13 @@ export function LabelCanvas({
                       }}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
-                      onTransformEnd={(e) => applyTransform(el.id, e)}
                     >
                       <Rect
                         width={mmToPx(el.w)}
                         height={Math.max(mmToPx(el.h), mmToPx(fitSize) * 1.2)}
                         fill="rgba(0,0,0,0.001)"
-                        stroke={
-                          isSel
-                            ? tokenColor('--color-accent', '#D0D0D0')
-                            : undefined
-                        }
-                        strokeWidth={isSel ? 1.5 : 0}
+                        stroke={isSel ? SELECTION_STROKE : undefined}
+                        strokeWidth={isSel ? selectionStrokeWidth : 0}
                       />
                       <Text
                         width={mmToPx(el.w)}
@@ -834,13 +1127,16 @@ export function LabelCanvas({
                           : el.fill
                       }
                       stroke={
-                        isSel
-                          ? tokenColor('--color-accent', '#D0D0D0')
-                          : el.stroke || '#0B1F1A'
+                        isSel ? SELECTION_STROKE : el.stroke || '#0B1F1A'
                       }
-                      strokeWidth={mmToPx(
-                        isSel ? Math.max(el.strokeWidth ?? 0.3, 0.5) : (el.strokeWidth ?? 0.3),
-                      )}
+                      strokeWidth={
+                        isSel
+                          ? Math.max(
+                              mmToPx(el.strokeWidth ?? 0.3),
+                              selectionStrokeWidth,
+                            )
+                          : mmToPx(el.strokeWidth ?? 0.3)
+                      }
                       opacity={opacity}
                       listening={canHit}
                       perfectDrawEnabled={false}
@@ -856,15 +1152,16 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onDblClick={() => onActivate?.(el.id)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
-                      onTransformEnd={(e) => applyTransform(el.id, e)}
                     />
                   )
                 }
 
                 if (el.type === 'line') {
+                  const isSel = selectedSet.has(el.id)
                   return (
                     <Line
                       key={el.id}
@@ -873,11 +1170,16 @@ export function LabelCanvas({
                       x={mmToPx(el.x)}
                       y={mmToPx(el.y)}
                       stroke={
-                        selectedSet.has(el.id)
-                          ? tokenColor('--color-accent', '#D0D0D0')
-                          : el.stroke || '#0B1F1A'
+                        isSel ? SELECTION_STROKE : el.stroke || '#0B1F1A'
                       }
-                      strokeWidth={mmToPx(el.strokeWidth ?? 0.4)}
+                      strokeWidth={
+                        isSel
+                          ? Math.max(
+                              mmToPx(el.strokeWidth ?? 0.4),
+                              selectionStrokeWidth,
+                            )
+                          : mmToPx(el.strokeWidth ?? 0.4)
+                      }
                       opacity={opacity}
                       draggable={drag}
                       onMouseDown={(e) => selectShape(el.id, e)}
@@ -886,10 +1188,10 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onDblClick={() => onActivate?.(el.id)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
-                      onTransformEnd={(e) => applyTransform(el.id, e)}
                     />
                   )
                 }
@@ -903,8 +1205,9 @@ export function LabelCanvas({
                       selected={selectedSet.has(el.id)}
                       opacity={opacity}
                       draggable={drag}
+                      selectionStrokeWidth={selectionStrokeWidth}
                       onSelect={(additive) =>
-                        onSelect(el.id, { additive })
+                        selectOnPointer(el.id, additive)
                       }
                       onEditFocus={() => {
                         setValueEditId(el.id)
@@ -924,6 +1227,7 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragMoveExtra={(e) => syncMultiDragMove(el.id, e)}
                       onDragEndPos={(e) => applyPos(el.id, e)}
                     />
                   )
@@ -937,9 +1241,10 @@ export function LabelCanvas({
                       selected={selectedSet.has(el.id)}
                       opacity={opacity}
                       snapMm={snapMm}
+                      selectionStrokeWidth={selectionStrokeWidth}
                       draggable={drag}
                       onSelect={(additive) =>
-                        onSelect(el.id, { additive })
+                        selectOnPointer(el.id, additive)
                       }
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onChange={(patch) => onUpdateElement(el.id, patch)}
@@ -947,6 +1252,7 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragMoveExtra={(e) => syncMultiDragMove(el.id, e)}
                       onDragEndPos={(e) => applyPos(el.id, e)}
                     />
                   )
@@ -1027,6 +1333,7 @@ export function LabelCanvas({
                       />,
                     )
                   }
+                  const isSel = selectedSet.has(el.id)
                   return (
                     <Group
                       key={el.id}
@@ -1041,16 +1348,25 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
-                      onTransformEnd={(e) => applyTransform(el.id, e)}
                     >
                       <Rect
                         width={mmToPx(el.w)}
                         height={mmToPx(el.h)}
                         fill="#fff"
-                        stroke={el.stroke || '#0B1F1A'}
-                        strokeWidth={mmToPx(el.strokeWidth ?? 0.25)}
+                        stroke={
+                          isSel ? SELECTION_STROKE : el.stroke || '#0B1F1A'
+                        }
+                        strokeWidth={
+                          isSel
+                            ? Math.max(
+                                mmToPx(el.strokeWidth ?? 0.25),
+                                selectionStrokeWidth,
+                              )
+                            : mmToPx(el.strokeWidth ?? 0.25)
+                        }
                       />
                       {cells}
                     </Group>
@@ -1058,6 +1374,7 @@ export function LabelCanvas({
                 }
 
                 if (el.type === 'rfid') {
+                  const isSel = selectedSet.has(el.id)
                   return (
                     <Group
                       key={el.id}
@@ -1072,16 +1389,20 @@ export function LabelCanvas({
                         if (!selectedSet.has(el.id)) onSelect(el.id)
                         beginMultiDrag(el.id)
                       }}
+                      onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
                       onDragEnd={(e) => applyPos(el.id, e)}
-                      onTransformEnd={(e) => applyTransform(el.id, e)}
                     >
                       <Rect
                         width={mmToPx(el.w)}
                         height={mmToPx(el.h)}
                         fill="#f5f5f5"
-                        stroke="#0B1F1A"
-                        strokeWidth={mmToPx(0.35)}
+                        stroke={isSel ? SELECTION_STROKE : '#0B1F1A'}
+                        strokeWidth={
+                          isSel
+                            ? Math.max(mmToPx(0.35), selectionStrokeWidth)
+                            : mmToPx(0.35)
+                        }
                         dash={[4, 3]}
                       />
                       <Text
@@ -1101,11 +1422,32 @@ export function LabelCanvas({
                 return null
               })}
 
+              {marqueeMm && (
+                <Rect
+                  x={mmToPx(marqueeMm.x0)}
+                  y={mmToPx(marqueeMm.y0)}
+                  width={mmToPx(marqueeMm.x1 - marqueeMm.x0)}
+                  height={mmToPx(marqueeMm.y1 - marqueeMm.y0)}
+                  fill={accentFill}
+                  stroke={accentStroke}
+                  // Keep stroke ~1 CSS px crisp at any zoom (stage is scaled by z).
+                  strokeWidth={1 / z}
+                  dash={[6 / z, 4 / z]}
+                  perfectDrawEnabled={false}
+                  listening={false}
+                />
+              )}
+
               {editable && (
                 <Transformer
                   ref={trRef}
                   rotateEnabled
                   keepRatio={keepTransformRatio}
+                  borderStroke={SELECTION_STROKE}
+                  borderStrokeWidth={1 / z}
+                  anchorStroke={SELECTION_STROKE}
+                  anchorFill="#fff"
+                  anchorSize={8}
                   enabledAnchors={
                     keepTransformRatio
                       ? [
@@ -1120,6 +1462,7 @@ export function LabelCanvas({
                     if (newBox.width < 8 || newBox.height < 8) return oldBox
                     return newBox
                   }}
+                  onTransformEnd={() => applyMultiTransform()}
                 />
               )}
             </Layer>
@@ -1151,8 +1494,10 @@ export function LabelCanvas({
         {zoomPct}%
         {snapMm > 0 ? ` · snap ${snapMm} mm` : ''}
         {showRulers ? ' · rulers' : ''} ·{' '}
-        {editable ? 'drag to move · double-click to edit' : 'select'} · right-click to
-        add
+        {editable
+          ? 'drag empty to marquee · ⌘A select all · double-click to edit'
+          : 'select'}{' '}
+        · right-click to add
       </div>
     </div>
   )

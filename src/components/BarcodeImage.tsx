@@ -9,7 +9,8 @@ import {
 } from '../lib/barcode'
 import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
 import { resolveTemplate } from '../lib/resolve'
-import { tokenColor } from '../lib/theme'
+/** Clear red outline when selected (matches LabelCanvas SELECTION_STROKE). */
+const SELECTION_STROKE = '#E11D48'
 
 type Props = {
   element: BarcodeElement
@@ -17,12 +18,14 @@ type Props = {
   selected: boolean
   opacity?: number
   draggable?: boolean
+  selectionStrokeWidth?: number
   onSelect: (additive?: boolean) => void
   /** Click (not drag) — focus the inspector value field. */
   onEditFocus?: () => void
   onActivate?: () => void
   onChange: (patch: Partial<BarcodeElement>) => void
   onDragStartExtra?: () => void
+  onDragMoveExtra?: (e: Konva.KonvaEventObject<DragEvent>) => void
   /** Prefer this over onChange for moves so multi-drag / snap stay consistent. */
   onDragEndPos?: (e: Konva.KonvaEventObject<DragEvent>) => void
   onContextMenu?: (e: {
@@ -36,11 +39,13 @@ export function BarcodeImage({
   selected,
   opacity = 1,
   draggable = true,
+  selectionStrokeWidth = 2,
   onSelect,
   onEditFocus,
   onActivate: _onActivate,
   onChange,
   onDragStartExtra,
+  onDragMoveExtra,
   onDragEndPos,
   onContextMenu,
 }: Props) {
@@ -91,8 +96,8 @@ export function BarcodeImage({
       rotation={element.rotation || 0}
       opacity={opacity}
       draggable={draggable}
-      stroke={selected ? tokenColor('--color-accent', '#D0D0D0') : undefined}
-      strokeWidth={selected ? 2 : 0}
+      stroke={selected ? SELECTION_STROKE : undefined}
+      strokeWidth={selected ? selectionStrokeWidth : 0}
       onMouseDown={(e) => {
         e.cancelBubble = true
         onSelect(e.evt.shiftKey)
@@ -105,6 +110,7 @@ export function BarcodeImage({
       onDragStart={() => {
         onDragStartExtra?.()
       }}
+      onDragMove={onDragMoveExtra}
       onContextMenu={(e) => {
         e.evt.preventDefault()
         e.cancelBubble = true
@@ -119,27 +125,6 @@ export function BarcodeImage({
         onChange({
           x: e.target.x() / SCREEN_PX_PER_MM,
           y: e.target.y() / SCREEN_PX_PER_MM,
-        })
-      }}
-      onTransformEnd={(e) => {
-        const node = e.target
-        const scaleX = node.scaleX()
-        const scaleY = node.scaleY()
-        node.scaleX(1)
-        node.scaleY(1)
-        let nextW = Math.max(4, (node.width() * scaleX) / SCREEN_PX_PER_MM)
-        let nextH = Math.max(4, (node.height() * scaleY) / SCREEN_PX_PER_MM)
-        if (square) {
-          const side = Math.max(nextW, nextH)
-          nextW = side
-          nextH = side
-        }
-        onChange({
-          x: node.x() / SCREEN_PX_PER_MM,
-          y: node.y() / SCREEN_PX_PER_MM,
-          w: nextW,
-          h: nextH,
-          rotation: node.rotation(),
         })
       }}
     />

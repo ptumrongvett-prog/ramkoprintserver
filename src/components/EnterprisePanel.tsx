@@ -1,13 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { DataRow, LabelDocument } from '../types/label'
 import {
   ACCESS_LOGIN_ENABLED,
   can,
+  changeUserPin,
   effectiveSession,
+  ensureSeedUsers,
   isLockEnabled,
+  loadUsers,
   logout,
+  SEED_USERS,
   setLockEnabled,
   type AccessSession,
+  type AccessUser,
 } from '../lib/accessControl'
 import {
   getAuditSyncToken,
@@ -51,9 +56,15 @@ import {
   checkInTemplate,
   checkoutTemplate,
   deleteLibraryEntry,
+  isImportedLibraryEntry,
   loadLibrary,
   type LibraryEntry,
 } from '../lib/templateLibrary'
+import {
+  formatSizeInches,
+  importAllAsLibraryTemplates,
+  prepareImport,
+} from '../lib/import'
 import {
   clearDoneJobs,
   enqueuePrint,
@@ -152,6 +163,7 @@ export function EnterprisePanel({
   const [queue, setQueue] = useState<QueueJob[]>(() => loadQueue())
   const [printLog] = useState<PrintLogEntry[]>(() => loadPrintLog())
   const [checkInNote, setCheckInNote] = useState('')
+  const [packBusy, setPackBusy] = useState(false)
   const erpPrefs = loadErpPrefs()
   const [erpUrl, setErpUrl] = useState(erpPrefs.url)
   const [erpPath, setErpPath] = useState(erpPrefs.jsonPath)
@@ -164,8 +176,74 @@ export function EnterprisePanel({
   const [syncToken, setSyncToken] = useState(() => getAuditSyncToken())
   const [sso, setSso] = useState(() => loadSsoConfig())
   const [lockOn, setLockOn] = useState(() => isLockEnabled())
+  const [users, setUsers] = useState<AccessUser[]>(() => loadUsers())
+  const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({})
   const stats = queueStats()
   const activeView = VIEWS.find((v) => v.id === view)!
+
+  useEffect(() => {
+    void ensureSeedUsers().then(() => setUsers(loadUsers()))
+  }, [])
+
+  useEffect(() => {
+    const onChange = () => setLibrary(loadLibrary())
+    window.addEventListener('ramko-library-changed', onChange)
+    return () => window.removeEventListener('ramko-library-changed', onChange)
+  }, [])
+
+  async function handleImportPackAsTemplates(file: File) {
+    if (!can(session, 'govern') && !can(session, 'design')) {
+      onStatus('No permission to save to library')
+      return
+    }
+    try {
+      setPackBusy(true)
+      const prepared = await prepareImport(file)
+      const items =
+        prepared.kind === 'pick'
+          ? prepared.items
+          : [
+              {
+                path: file.name,
+                name: file.name,
+                format: prepared.result.format,
+              },
+            ]
+      const load =
+        prepared.kind === 'pick'
+          ? prepared.load
+          : async () => prepared.result
+      const { saved, updated, failed, total } = await importAllAsLibraryTemplates(
+        items,
+        load,
+        {
+          author: session.name,
+          packName: file.name,
+          onProgress: (done, count, path) => {
+            if (done < count && path) {
+              onStatus(`Saving templates… ${done + 1}/${count}`)
+            }
+          },
+        },
+      )
+      setLibrary(loadLibrary())
+      const failNote = failed.length > 0 ? ` · ${failed.length} failed` : ''
+      log(
+        'import',
+        `pack→templates: ${file.name} (+${saved} ~${updated}${failNote})`,
+      )
+      onStatus(
+        `Saved ${saved + updated} of ${total} labels as Ramko templates` +
+          (updated ? ` (${updated} updated)` : '') +
+          failNote +
+          ' — also listed under Build → Templates → From Bartender pack',
+      )
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Could not import zip')
+    } finally {
+      setPackBusy(false)
+    }
+  }
 
   function refreshAll() {
     setAudit(loadAuditLog())
@@ -386,6 +464,29 @@ export function EnterprisePanel({
           <p className="section-lead">
             Keep versions of the current label here (stored on this PC only).
           </p>
+          <label
+            className={`btn btn-primary print-go-btn file-btn wide imported-zip-cta${packBusy ? ' is-disabled' : ''}`}
+          >
+            {packBusy
+              ? 'Importing pack…'
+              : 'Import your Bartender zip (e.g. Bartender1.zip from Downloads)'}
+            <input
+              type="file"
+              accept=".zip,application/zip,application/x-zip-compressed"
+              hidden
+              disabled={packBusy}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (file) void handleImportPackAsTemplates(file)
+                e.target.value = ''
+              }}
+            />
+          </label>
+          <p className="hint">
+            Zip packs become durable templates here and under Build → Templates →
+            From Bartender pack ({library.filter(isImportedLibraryEntry).length}{' '}
+            imported).
+          </p>
           <label className="field-stack govern-field">
             Note (optional)
             <input
@@ -402,9 +503,64 @@ export function EnterprisePanel({
           >
             Save current label here
           </button>
+          <h4 className="govern-subhead">
+            From Bartender pack
+            <span className="imported-count-badge govern-imported-badge">
+              {library.filter(isImportedLibraryEntry).length}
+            </span>
+          </h4>
+          <ul className="govern-library-list">
+            {library.filter(isImportedLibraryEntry).map((e) => {
+              const latest = e.versions[0]
+              const size = latest?.doc
+                ? formatSizeInches(latest.doc.size.w, latest.doc.size.h)
+                : null
+              return (
+                <li key={e.id}>
+                  <div>
+                    <strong className="govern-import-size">
+                      {size ?? e.name}
+                    </strong>
+                    <span className="hint">
+                      {' '}
+                      {size ? `· ${e.name} · ` : ''}
+                      version {latest?.version ?? 0}
+                      {e.checkedOutBy ? ` · opened by ${e.checkedOutBy}` : ''}
+                    </span>
+                  </div>
+                  <div className="govern-actions">
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => handleCheckout(e.id)}
+                    >
+                      Open
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-subtle btn-sm"
+                      onClick={() => {
+                        deleteLibraryEntry(e.id)
+                        setLibrary(loadLibrary())
+                        onStatus('Removed from library')
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+            {!library.filter(isImportedLibraryEntry).length && (
+              <li className="hint">
+                Empty — use the Import Bartender zip button above. Re-import
+                refreshes sizes on existing entries.
+              </li>
+            )}
+          </ul>
           <h4 className="govern-subhead">Your library</h4>
           <ul className="govern-library-list">
-            {library.map((e) => (
+            {library.filter((e) => !isImportedLibraryEntry(e)).map((e) => (
               <li key={e.id}>
                 <div>
                   <strong>{e.name}</strong>
@@ -436,7 +592,7 @@ export function EnterprisePanel({
                 </div>
               </li>
             ))}
-            {!library.length && (
+            {!library.filter((e) => !isImportedLibraryEntry(e)).length && (
               <li className="hint">Empty — save a label to start a library.</li>
             )}
           </ul>
@@ -634,6 +790,10 @@ export function EnterprisePanel({
                   checked={lockOn}
                   onChange={(e) => {
                     const on = e.target.checked
+                    if (!on && !can(session, 'manageUsers')) {
+                      onStatus('Only admin can turn PIN lock off')
+                      return
+                    }
                     setLockEnabled(on)
                     setLockOn(on)
                     if (!on) logout()
@@ -647,9 +807,64 @@ export function EnterprisePanel({
                 Require PIN sign-in
               </label>
               <p className="hint">
-                Default user Admin / PIN 0000. Session: {session.name} (
-                {session.role}).
+                Session: {session.name} ({session.role}). Seeded users:{' '}
+                {SEED_USERS.map((u) => u.name).join(', ')}. Default PINs are in{' '}
+                <strong>STATUS.md</strong> (team only) — first sign-in forces a
+                change; your chosen PIN is stored on this PC only.
               </p>
+              <ul className="layer-list">
+                {users.map((u) => (
+                  <li key={u.id}>
+                    <span className="layer-kind">{u.role}</span>{' '}
+                    <span className="layer-label">
+                      {u.name}
+                      {u.mustChangePin ? ' · must change default PIN' : ''}
+                    </span>
+                    {can(session, 'manageUsers') && (
+                      <span className="govern-actions" style={{ marginTop: 4 }}>
+                        <input
+                          className="input"
+                          style={{ maxWidth: 120 }}
+                          type="password"
+                          inputMode="numeric"
+                          placeholder="Reset PIN"
+                          value={pinDrafts[u.id] ?? ''}
+                          onChange={(e) =>
+                            setPinDrafts((d) => ({
+                              ...d,
+                              [u.id]: e.target.value,
+                            }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-subtle"
+                          onClick={() => {
+                            const pin = pinDrafts[u.id] ?? ''
+                            void changeUserPin(u.id, pin, {
+                              adminOverride: true,
+                            })
+                              .then(() => {
+                                setUsers(loadUsers())
+                                setPinDrafts((d) => ({ ...d, [u.id]: '' }))
+                                onStatus(`PIN updated for ${u.name}`)
+                              })
+                              .catch((err: unknown) =>
+                                onStatus(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'PIN update failed',
+                                ),
+                              )
+                          }}
+                        >
+                          Set
+                        </button>
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </>
           )}
 

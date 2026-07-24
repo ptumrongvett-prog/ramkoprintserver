@@ -191,12 +191,18 @@ export function CanvasToolbar({
 
       <div className="toolbar-cluster toolbar-end">
         {selectionLabel ? (
-          <span className="selection-pill" title="Selected object(s)">
+          <span
+            className="selection-pill"
+            title="Selected object(s). Marquee: drag empty area · ⌘A select all"
+          >
             {selectionLabel}
           </span>
         ) : (
-          <span className="selection-pill muted">
-            Click · Shift+click multi
+          <span
+            className="selection-pill muted"
+            title="Marquee: drag empty area · Shift+click / Shift+marquee to add · ⌘A select all"
+          >
+            Drag empty · Shift+click · ⌘A
           </span>
         )}
         <button
