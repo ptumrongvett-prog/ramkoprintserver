@@ -21,6 +21,17 @@ import { driverPageForPrinter } from '../src/lib/driverLinks.ts'
 import { ZEBRA_MODEL_DRIVER_PAGES, ZEBRA_SOFTWARE_LINKS } from '../src/lib/zebraSetup.ts'
 import { parseCsv } from '../src/lib/csv.ts'
 import { collectLayoutValidationErrors } from '../src/lib/validateLayout.ts'
+import {
+  geometryAfterScale,
+  TEXT_BOX_PAD_MM,
+  textGlyphBox,
+} from '../src/lib/elementGeometry.ts'
+import type {
+  BarcodeElement,
+  LineElement,
+  RectElement,
+  TextElement,
+} from '../src/types/label.ts'
 
 let passed = 0
 let failed = 0
@@ -135,6 +146,151 @@ const json = JSON.stringify(createDefaultDocument())
 const jsonImp = importLabelFromText(json, 'x.ramko.json')
 ok('JSON import version', jsonImp.doc.version === 1)
 ok('JSON element count', jsonImp.doc.elements.length === base.elements.length)
+
+console.log('\nSmoke: selection box + resize geometry')
+{
+  const wideText: TextElement = {
+    id: 'el_lot',
+    type: 'text',
+    x: 10,
+    y: 8,
+    // The reported bug: a full-label-width box around one short line.
+    w: 90,
+    h: 6,
+    value: 'LOT: LOT-2026-07  SN: 000001',
+    fontSize: 4,
+    fontFamily: 'Arial',
+  }
+
+  const box = textGlyphBox(wideText, wideText.value)
+  ok('short line gets a tight frame', box.tight)
+  ok(
+    'frame hugs the glyphs, not the stored width',
+    box.frameW > 0 && box.frameW < wideText.w * 0.75,
+    `frame ${box.frameW.toFixed(1)}mm of ${wideText.w}mm`,
+  )
+  ok(
+    'frame is the glyph rect plus padding',
+    Math.abs(box.frameW - (box.glyphW + TEXT_BOX_PAD_MM * 2)) < 1e-6 &&
+      Math.abs(box.frameX - (box.glyphX - TEXT_BOX_PAD_MM)) < 1e-6,
+  )
+  // The pad must never move the text, or the preview stops matching print.
+  ok('padding does not shift the glyphs', box.glyphX === 0 && box.glyphY === 0)
+
+  const grown = geometryAfterScale(wideText, wideText.value, {
+    x: 10,
+    y: 8,
+    scaleX: 2,
+    scaleY: 2,
+    rotation: 0,
+  }) as Partial<TextElement>
+  ok(
+    'corner drag doubles the font',
+    Math.abs((grown.fontSize ?? 0) - 8) < 1e-6,
+    `got ${grown.fontSize}`,
+  )
+  ok(
+    'corner drag doubles the stored box',
+    Math.abs((grown.w ?? 0) - box.glyphW * 2) < 1e-6,
+  )
+  ok(
+    'resized text drops the dead width instead of scaling it',
+    (grown.w ?? 0) < wideText.w * 2,
+    `${(grown.w ?? 0).toFixed(1)}mm vs ${wideText.w * 2}mm`,
+  )
+  // Re-measuring the committed element must land on the same frame, or the
+  // box would creep every time the user grabs a handle.
+  const settled = textGlyphBox(
+    { ...wideText, ...grown } as TextElement,
+    wideText.value,
+  )
+  ok('resize is stable when re-measured', settled.tight && settled.glyphX === 0)
+  ok(
+    'committed width matches the re-measured glyphs',
+    Math.abs(settled.glyphW - (grown.w ?? 0)) < 0.5,
+    `${settled.glyphW.toFixed(1)} vs ${(grown.w ?? 0).toFixed(1)}`,
+  )
+
+  // Auto-fit keeps its layout box: the box drives the font, not the reverse.
+  const fitted: TextElement = { ...wideText, id: 'el_fit', autoFit: true }
+  const fittedBox = textGlyphBox(fitted, fitted.value)
+  ok(
+    'auto-fit keeps its stored box',
+    !fittedBox.tight && fittedBox.frameW === 90,
+  )
+  const fittedGrown = geometryAfterScale(fitted, fitted.value, {
+    x: 10,
+    y: 8,
+    scaleX: 0.5,
+    scaleY: 0.5,
+    rotation: 0,
+  }) as Partial<TextElement>
+  ok('auto-fit resizes the box only', fittedGrown.fontSize === undefined)
+  ok('auto-fit box halves', Math.abs((fittedGrown.w ?? 0) - 45) < 1e-6)
+
+  // Every other type has to survive the same batched path.
+  const rect: RectElement = {
+    id: 'el_box',
+    type: 'rect',
+    x: 4,
+    y: 4,
+    w: 20,
+    h: 10,
+  }
+  const rectGrown = geometryAfterScale(rect, '', {
+    x: 8,
+    y: 6,
+    scaleX: 1.5,
+    scaleY: 3,
+    rotation: 0,
+  })
+  ok(
+    'rect scales both axes and moves',
+    rectGrown.w === 30 && rectGrown.h === 30 && rectGrown.x === 8,
+  )
+
+  const rule: LineElement = {
+    id: 'el_rule',
+    type: 'line',
+    x: 2,
+    y: 20,
+    w: 40,
+    h: 0.4,
+  }
+  const ruleGrown = geometryAfterScale(rule, '', {
+    x: 2,
+    y: 20,
+    scaleX: 0.25,
+    scaleY: 5,
+    rotation: 0,
+  })
+  ok(
+    'line scales length only',
+    ruleGrown.w === 10 && ruleGrown.h === undefined,
+  )
+
+  const square: BarcodeElement = {
+    id: 'el_dm',
+    type: 'barcode',
+    x: 0,
+    y: 0,
+    w: 12,
+    h: 12,
+    value: '123',
+    symbology: 'datamatrix',
+  }
+  const squareGrown = geometryAfterScale(square, '', {
+    x: 0,
+    y: 0,
+    scaleX: 2,
+    scaleY: 1,
+    rotation: 0,
+  })
+  ok(
+    'square symbology stays square',
+    squareGrown.w === squareGrown.h && squareGrown.w === 24,
+  )
+}
 
 console.log('\nSmoke: print payload generation')
 ;(async () => {

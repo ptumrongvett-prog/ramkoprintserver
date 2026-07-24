@@ -10,11 +10,20 @@ import {
   Transformer,
 } from 'react-konva'
 import type Konva from 'konva'
-import type { DataRow, ImageElement, LabelDocument, LabelElement } from '../types/label'
+import type {
+  DataRow,
+  ImageElement,
+  LabelDocument,
+  LabelElement,
+} from '../types/label'
 import { snapPatch } from '../lib/align'
 import { resolveDateTime } from '../lib/datetime'
 import { isElementVisible } from '../lib/intelligent'
-import { autoFitFontSize } from '../lib/textAutoFit'
+import {
+  geometryAfterScale,
+  textGlyphBox,
+  type TextLikeElement,
+} from '../lib/elementGeometry'
 import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
 import { resolveTemplate } from '../lib/resolve'
 import { tokenColor } from '../lib/theme'
@@ -27,6 +36,8 @@ const MARQUEE_MIN_PX = 4
 const MARQUEE_HINT_KEY = 'ramko-marquee-hint-seen'
 /** Clear red outline on every grabbed/selected element (single or multi). */
 const SELECTION_STROKE = '#E11D48'
+/** Absolute stage px below which a resize is treated as a collapse. */
+const MIN_BOX_PX = 6
 
 /** Label outline box — must not steal clicks from barcodes/text on top. */
 function isFullBleedBorder(el: LabelElement, doc: LabelDocument): boolean {
@@ -630,12 +641,19 @@ export function LabelCanvas({
 
   const selectedEl = doc.elements.find((e) => e.id === selectedId)
 
-  // Keep ratio only for a single square barcode; multi-select scales freely.
-  const keepTransformRatio = useMemo(() => {
+  /** A square symbology must stay square, so it only gets corner handles. */
+  const squareBarcodeLock = useMemo(() => {
     if (selectedIds.length !== 1) return false
     if (!selectedEl || selectedEl.type !== 'barcode') return false
     return isSquareBarcodeSymbology(selectedEl.symbology)
   }, [selectedEl, selectedIds.length])
+
+  // Konva only applies keepRatio to corner anchors, so text still gets free
+  // edge handles for reflow while corners scale the font proportionally.
+  const keepTransformRatio =
+    squareBarcodeLock ||
+    (selectedIds.length === 1 &&
+      (selectedEl?.type === 'text' || selectedEl?.type === 'datetime'))
 
   /** ~2 CSS px outline so selection stays crisp at any zoom. */
   const selectionStrokeWidth = 2 / z
@@ -713,7 +731,7 @@ export function LabelCanvas({
       .filter(
         (el) =>
           !isFullBleedBorder(el, doc) &&
-          aabbIntersectsBox(elementAabb(el), box),
+          aabbIntersectsBox(visualAabb(el), box),
       )
       .map((el) => el.id)
 
@@ -897,66 +915,67 @@ export function LabelCanvas({
     selectOnPointer(id, additive)
   }
 
-  /** Batch-commit geometry for every node on the transformer (multi-scale safe). */
+  function displayText(el: TextLikeElement): string {
+    return el.type === 'datetime'
+      ? resolveDateTime(el, previewData)
+      : resolveTemplate(el.value, previewData)
+  }
+
+  /** Marquee catches what the user can see, not a text box full of dead width. */
+  function visualAabb(el: LabelElement) {
+    if (el.type !== 'text' && el.type !== 'datetime') return elementAabb(el)
+    const box = textGlyphBox(el, displayText(el))
+    return {
+      x0: el.x + box.glyphX,
+      y0: el.y + box.glyphY,
+      x1: el.x + box.glyphX + box.glyphW,
+      y1: el.y + box.glyphY + box.glyphH,
+    }
+  }
+
+  /**
+   * Konva parks a transformer gesture on each node as `scale`, which React
+   * never reads back — nothing persists until we bake it into millimetres.
+   * Reading every attached node keeps single and multi selection on one path,
+   * and one batched patch keeps the whole gesture as a single undo step.
+   */
   function applyMultiTransform() {
     const tr = trRef.current
     if (!tr) return
     const nodes = tr.nodes()
     if (!nodes.length) return
+
     const patches: { id: string; patch: Partial<LabelElement> }[] = []
     for (const node of nodes) {
       const id = node.id()
-      if (!id) continue
-      const el = doc.elements.find((e) => e.id === id)
-      const scaleX = node.scaleX()
-      const scaleY = node.scaleY()
+      const el = id ? doc.elements.find((e) => e.id === id) : undefined
+      if (!el) continue
+      const scaleX = Math.abs(node.scaleX()) || 1
+      const scaleY = Math.abs(node.scaleY()) || 1
+      const rotation = node.rotation()
       node.scaleX(1)
       node.scaleY(1)
-      const minSize = el?.type === 'barcode' || el?.type === 'image' ? 4 : 2
-      // Groups often report width/height 0 — fall back to stored mm size.
-      const baseWpx = node.width() || (el ? mmToPx(el.w) : 0)
-      const baseHpx = node.height() || (el ? mmToPx(el.h) : 0)
-      let w = Math.max(minSize, (baseWpx * scaleX) / SCREEN_PX_PER_MM)
-      let h = Math.max(minSize, (baseHpx * scaleY) / SCREEN_PX_PER_MM)
-      if (
-        el?.type === 'barcode' &&
-        isSquareBarcodeSymbology(el.symbology)
-      ) {
-        const side = Math.max(w, h)
-        w = side
-        h = side
-      }
-      if (el?.type === 'line') {
-        // Lines are 1D: keep length from scaled width, ignore bogus height.
-        w = Math.max(minSize, Math.abs(baseWpx * scaleX) / SCREEN_PX_PER_MM)
-        patches.push({
-          id,
-          patch: snapPatch(
+      patches.push({
+        id: el.id,
+        patch: snapPatch(
+          geometryAfterScale(
+            el,
+            el.type === 'text' || el.type === 'datetime'
+              ? displayText(el)
+              : '',
             {
               x: node.x() / SCREEN_PX_PER_MM,
               y: node.y() / SCREEN_PX_PER_MM,
-              w,
-              rotation: node.rotation(),
+              scaleX,
+              scaleY,
+              rotation,
             },
-            snapMm,
           ),
-        })
-        continue
-      }
-      patches.push({
-        id,
-        patch: snapPatch(
-          {
-            x: node.x() / SCREEN_PX_PER_MM,
-            y: node.y() / SCREEN_PX_PER_MM,
-            w,
-            h,
-            rotation: node.rotation(),
-          },
           snapMm,
         ),
       })
     }
+
     if (!patches.length) return
     if (patches.length > 1 && onUpdateElements) {
       onUpdateElements(patches)
@@ -1041,21 +1060,8 @@ export function LabelCanvas({
               {orderedElements.map((el) => {
                 const opacity = isElementVisible(el, previewData) ? 1 : 0.35
                 if (el.type === 'text' || el.type === 'datetime') {
-                  const display =
-                    el.type === 'datetime'
-                      ? resolveDateTime(el, previewData)
-                      : resolveTemplate(el.value, previewData)
-                  const fitSize =
-                    el.autoFit
-                      ? autoFitFontSize({
-                          text: display,
-                          maxW: el.w,
-                          maxH: el.h,
-                          preferred: el.fontSize,
-                          minSize: el.minFontSize ?? 1.2,
-                          bold: el.bold,
-                        })
-                      : el.fontSize
+                  const display = displayText(el)
+                  const box = textGlyphBox(el, display)
                   const isSel = selectedSet.has(el.id)
                   // Group + invisible hit box: Konva Text only hits painted
                   // glyphs, so sparse / small imported text was nearly undraggable.
@@ -1087,22 +1093,33 @@ export function LabelCanvas({
                       onDragEnd={(e) => applyPos(el.id, e)}
                     >
                       <Rect
-                        width={mmToPx(el.w)}
-                        height={Math.max(mmToPx(el.h), mmToPx(fitSize) * 1.2)}
+                        x={mmToPx(box.frameX)}
+                        y={mmToPx(box.frameY)}
+                        width={mmToPx(box.frameW)}
+                        height={mmToPx(box.frameH)}
                         fill="rgba(0,0,0,0.001)"
                         stroke={isSel ? SELECTION_STROKE : undefined}
                         strokeWidth={isSel ? selectionStrokeWidth : 0}
                       />
                       <Text
-                        width={mmToPx(el.w)}
-                        height={mmToPx(el.h)}
+                        x={mmToPx(box.glyphX)}
+                        y={mmToPx(box.glyphY)}
+                        width={mmToPx(box.textW)}
+                        height={
+                          box.textH === undefined
+                            ? undefined
+                            : mmToPx(box.textH)
+                        }
+                        // Already sized to the glyphs — never let a rounding
+                        // difference against Konva's own metrics reflow it.
+                        wrap={box.tight ? 'none' : 'word'}
                         text={display}
-                        fontSize={mmToPx(fitSize)}
+                        fontSize={mmToPx(box.fontSize)}
                         fontFamily={el.fontFamily}
                         fontStyle={textFontStyle(el.bold, el.italic)}
                         textDecoration={el.underline ? 'underline' : ''}
                         fill={el.color || '#0B1F1A'}
-                        align={el.align || 'left'}
+                        align={box.tight ? 'left' : el.align || 'left'}
                         listening={false}
                       />
                     </Group>
@@ -1442,6 +1459,10 @@ export function LabelCanvas({
                 <Transformer
                   ref={trRef}
                   rotateEnabled
+                  // Dragging a handle past the far edge should clamp, not
+                  // mirror — a flipped node's origin would not match the mm
+                  // geometry we write back.
+                  flipEnabled={false}
                   keepRatio={keepTransformRatio}
                   borderStroke={SELECTION_STROKE}
                   borderStrokeWidth={1 / z}
@@ -1449,7 +1470,7 @@ export function LabelCanvas({
                   anchorFill="#fff"
                   anchorSize={8}
                   enabledAnchors={
-                    keepTransformRatio
+                    squareBarcodeLock
                       ? [
                           'top-left',
                           'top-right',
@@ -1459,8 +1480,16 @@ export function LabelCanvas({
                       : undefined
                   }
                   boundBoxFunc={(oldBox, newBox) => {
-                    if (newBox.width < 8 || newBox.height < 8) return oldBox
-                    return newBox
+                    // Refuse a collapse, but never freeze an element that is
+                    // already thin in that axis — a rule is 1 px tall and was
+                    // impossible to resize under a flat minimum.
+                    const collapsed = (next: number, prev: number) =>
+                      Math.abs(next) < MIN_BOX_PX &&
+                      Math.abs(prev) >= MIN_BOX_PX
+                    return collapsed(newBox.width, oldBox.width) ||
+                      collapsed(newBox.height, oldBox.height)
+                      ? oldBox
+                      : newBox
                   }}
                   onTransformEnd={() => applyMultiTransform()}
                 />
