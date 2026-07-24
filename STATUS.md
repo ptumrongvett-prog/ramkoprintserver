@@ -11,23 +11,27 @@
 | Change log | `CHANGELOG.md` |
 | Date of this note | **2026-07-24** |
 | Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors |
-| Accountability | Local audit + optional **HTTP audit sync** + **master relay** (mandatory shared serials when URL set). PIN lock **on by default**; seeded users admin/peter/pear. SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
+| Accountability | Local audit + optional **HTTP audit sync** + **master relay** (mandatory shared serials when URL set). Password lock **on by default**; seeded users admin/peter/pear. SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
 
 ---
 
 ## Team credentials (private — not in public README)
 
-PINs for a fresh station (SHA-256 hashed in browser storage). **Admin is a standing credential — it is not force-changed.** Designers are asked to pick their own PIN on first sign-in.
+Passwords for a fresh station (SHA-256 hashed in browser storage). **Admin is a standing credential — it is not force-changed.** Designers are asked to pick their own password on first sign-in.
 
-| User | Role | PIN | First sign-in |
+| User | Role | Password | First sign-in |
 |---|---|---|---|
 | `admin` | full (design, print, govern, manage users) | `1134` | signs straight in |
-| `peter` | designer + print | `7391` | must set a new PIN |
-| `pear` | designer + print | `8642` | must set a new PIN |
+| `peter` | designer + print | `7391` | must set a new password |
+| `pear` | designer + print | `8642` | must set a new password |
 
-PIN lock defaults **ON**. Session required before print/design when lock is on. Admin can reset any PIN under **Govern → Advanced → Login (this station)**.
+**Passwords accept words, not just digits:** 4–64 characters, any letters, numbers or common symbols (spaces allowed inside, not at the ends). Numeric PINs like `1134` still work — the seeds are just short passwords.
 
-**Locked out?** The sign-in screen has **Forgot PIN — restore default accounts**: it wipes the stored users and reseeds the table above (locally added accounts are lost; templates and print history are untouched). Admins get the same action as **Govern → Advanced → Reset users to defaults**. No console commands needed.
+Sign-in lock defaults **ON**. Session required before print/design when lock is on.
+
+**Admin changes anyone's password** under **Govern → Advanced → Login (this station) → Set a password**: pick the user (including yourself), type the new password twice, **Save password**. The account's current password is never required, and the change is written to the audit log. Changing your own password does not sign you out — use the new one at the next sign-in.
+
+**Locked out?** The sign-in screen has **Forgot password — restore default accounts**: it wipes the stored users and reseeds the table above (locally added accounts are lost; templates and print history are untouched). Admins get the same action as **Govern → Advanced → Reset users to defaults**. No console commands needed.
 
 Users live in `localStorage` under `ramko-track-users-v2`. The key was bumped from `v1` on 2026-07-24 so stations holding pre-`1134` admin records reseed themselves on the next page load.
 
@@ -205,8 +209,8 @@ npm run test:relay   # boots a relay, proves 50 parallel allocations never dupli
 | TCP / watch / API missing | Use **`npm run tauri:dev`**, or run **`npm run relay`** for browser network print |
 | Relay won't start: "already owns" | Another relay holds the state file — stop it, or `npm run relay -- --force` if it crashed |
 | Print blocked on serial numbers | Master is linked and unreachable — by design; never use local counters when master is set |
-| Login asks to change PIN | A designer seed (peter/pear) — set a new 4–8 digit PIN. `admin` never gets this prompt |
-| “Wrong name or PIN” for admin | Refresh once (the `users-v2` bump reseeds), then `admin` / `1134`. Still stuck → **Forgot PIN — restore default accounts** on the sign-in screen |
+| Login asks to change password | A designer seed (peter/pear) — set a new one (word or number, 4–64 chars). `admin` never gets this prompt |
+| “Wrong user or password” for admin | Refresh once (the `users-v2` bump reseeds), then `admin` / `1134`. Still stuck → **Forgot password — restore default accounts** on the sign-in screen |
 
 ---
 
@@ -311,7 +315,7 @@ npm run test:relay   # boots a relay, proves 50 parallel allocations never dupli
 | TCP/watch/API in browser only | Need Tauri |
 | No real printer verified | ZPL/TSPL generated, not hardware-validated — do not demo live print until TCP/OS driver works on your Zebra |
 | Zebra `.exe` drivers | EULA-gated on zebra.com — app links to official pages only; run `./scripts/check-zebra-links.sh` |
-| Login / lock | Lock defaults ON; seeded `admin` / `peter` / `pear` (PINs in § Team credentials above). Lost PIN → sign-in screen has **Forgot PIN — restore default accounts** |
+| Login / lock | Lock defaults ON; seeded `admin` / `peter` / `pear` (passwords in § Team credentials above). Lost password → sign-in screen has **Forgot password — restore default accounts**; admins set any password in **Govern → Advanced** |
 | Accountability scope | Print/reprint write Govern audit; serials when master-linked live in `ramko-state.json` on the relay |
 | Some symbologies → ZPL fallback | Unsupported natives may emit ^BC Code128 of resolved text |
 | Italic/underline in ZPL | Preview/PNG/PDF only |

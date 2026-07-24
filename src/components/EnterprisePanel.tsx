@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { DataRow, LabelDocument } from '../types/label'
 import {
   ACCESS_LOGIN_ENABLED,
+  adminSetUserPassword,
   can,
   changeUserPin,
   effectiveSession,
@@ -9,9 +10,11 @@ import {
   isLockEnabled,
   loadUsers,
   logout,
+  PASSWORD_RULE,
   resetUsersToDefaults,
   SEED_USERS,
   setLockEnabled,
+  validatePassword,
   type AccessSession,
   type AccessUser,
 } from '../lib/accessControl'
@@ -197,7 +200,15 @@ export function EnterprisePanel({
   const [sso, setSso] = useState(() => loadSsoConfig())
   const [lockOn, setLockOn] = useState(() => isLockEnabled())
   const [users, setUsers] = useState<AccessUser[]>(() => loadUsers())
-  const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({})
+  const [pwUserId, setPwUserId] = useState('')
+  const [pwNext, setPwNext] = useState('')
+  const [pwConfirm, setPwConfirm] = useState('')
+  const [pwReveal, setPwReveal] = useState(false)
+  const [pwDone, setPwDone] = useState('')
+  const [ownCurrentPw, setOwnCurrentPw] = useState('')
+  const [ownNewPw, setOwnNewPw] = useState('')
+  const [ownConfirmPw, setOwnConfirmPw] = useState('')
+  const [ownPwMsg, setOwnPwMsg] = useState('')
   const [confirmUserReset, setConfirmUserReset] = useState(false)
   const stats = queueStats()
   const activeView = VIEWS.find((v) => v.id === view)!
@@ -247,6 +258,52 @@ export function EnterprisePanel({
     setQueue(loadQueue())
   }
 
+  // Falls back to the signed-in admin so the form is useful before a pick.
+  const pwTarget =
+    users.find((u) => u.id === pwUserId) ??
+    users.find((u) => u.id === session.userId) ??
+    users[0]
+
+  function saveUserPassword() {
+    if (!pwTarget) {
+      onStatus('No user selected')
+      return
+    }
+    if (pwNext !== pwConfirm) {
+      setPwDone('')
+      onStatus('Passwords do not match')
+      return
+    }
+    const invalid = validatePassword(pwNext)
+    if (invalid) {
+      setPwDone('')
+      onStatus(invalid)
+      return
+    }
+    // An admin never needs the account's current password.
+    void adminSetUserPassword(session, pwTarget.id, pwNext)
+      .then(() => {
+        setUsers(loadUsers())
+        setPwNext('')
+        setPwConfirm('')
+        setPwReveal(false)
+        const self = pwTarget.id === session.userId
+        setPwDone(
+          self
+            ? 'Your password is saved — use it at the next sign-in.'
+            : `Password saved for ${pwTarget.name}. Tell them their new password.`,
+        )
+        log('settings', `password set for ${pwTarget.name}`)
+        onStatus(`Password updated for ${pwTarget.name}`)
+      })
+      .catch((err: unknown) => {
+        setPwDone('')
+        onStatus(
+          err instanceof Error ? err.message : 'Could not save password',
+        )
+      })
+  }
+
   function log(
     action: Parameters<typeof appendAudit>[0]['action'],
     detail: string,
@@ -260,6 +317,34 @@ export function EnterprisePanel({
         detail,
       }),
     )
+  }
+
+  async function handleChangeOwnPassword() {
+    setOwnPwMsg('')
+    if (ownNewPw !== ownConfirmPw) {
+      setOwnPwMsg('New passwords do not match')
+      return
+    }
+    const invalid = validatePassword(ownNewPw)
+    if (invalid) {
+      setOwnPwMsg(invalid)
+      return
+    }
+    try {
+      await changeUserPin(session.userId, ownNewPw, {
+        currentPin: ownCurrentPw,
+      })
+      setUsers(loadUsers())
+      setOwnCurrentPw('')
+      setOwnNewPw('')
+      setOwnConfirmPw('')
+      setOwnPwMsg('Your password is updated')
+      onStatus('Password updated')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not set password'
+      setOwnPwMsg(msg)
+      onStatus(msg)
+    }
   }
 
   function handleCheckIn() {
@@ -969,7 +1054,7 @@ export function EnterprisePanel({
           {!ACCESS_LOGIN_ENABLED ? (
             <div className="govern-note">
               <strong>Login feature flag off</strong>
-              <p>Recompile with ACCESS_LOGIN_ENABLED to use PIN lock.</p>
+              <p>Recompile with ACCESS_LOGIN_ENABLED to use the sign-in lock.</p>
             </div>
           ) : (
             <>
@@ -980,7 +1065,7 @@ export function EnterprisePanel({
                   onChange={(e) => {
                     const on = e.target.checked
                     if (!on && !can(session, 'manageUsers')) {
-                      onStatus('Only admin can turn PIN lock off')
+                      onStatus('Only admin can turn the sign-in lock off')
                       return
                     }
                     setLockEnabled(on)
@@ -988,19 +1073,20 @@ export function EnterprisePanel({
                     if (!on) logout()
                     onStatus(
                       on
-                        ? 'PIN lock on — sign-in required'
-                        : 'PIN lock off — open access (not for multi-station)',
+                        ? 'Sign-in lock on — password required'
+                        : 'Sign-in lock off — open access (not for multi-station)',
                     )
                   }}
                 />
-                Require PIN sign-in (recommended ON for multi-station)
+                Require password sign-in (recommended ON for multi-station)
               </label>
               <p className="hint">
                 Session: {session.name} ({session.role}). Seeded users:{' '}
-                {SEED_USERS.map((u) => u.name).join(', ')}. Default PINs are in{' '}
-                <strong>STATUS.md</strong> (team only). The admin PIN is a
-                standing credential; designers are asked to pick their own on
-                first sign-in. PINs are stored on this PC only.
+                {SEED_USERS.map((u) => u.name).join(', ')}. Team passwords are
+                in <strong>STATUS.md</strong> (team only). The admin password is
+                a standing credential; designers are asked to pick their own on
+                first sign-in. Passwords are stored on this PC only, as a
+                SHA-256 hash.
               </p>
               <ul className="layer-list">
                 {users.map((u) => (
@@ -1008,60 +1094,145 @@ export function EnterprisePanel({
                     <span className="layer-kind">{u.role}</span>{' '}
                     <span className="layer-label">
                       {u.name}
-                      {u.mustChangePin ? ' · must change default PIN' : ''}
+                      {u.mustChangePin ? ' · still on the team password' : ''}
                     </span>
-                    {can(session, 'manageUsers') && (
-                      <span className="govern-actions" style={{ marginTop: 4 }}>
-                        <input
-                          className="input"
-                          style={{ maxWidth: 120 }}
-                          type="password"
-                          inputMode="numeric"
-                          placeholder="Reset PIN"
-                          value={pinDrafts[u.id] ?? ''}
-                          onChange={(e) =>
-                            setPinDrafts((d) => ({
-                              ...d,
-                              [u.id]: e.target.value,
-                            }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-subtle"
-                          onClick={() => {
-                            const pin = pinDrafts[u.id] ?? ''
-                            void changeUserPin(u.id, pin, {
-                              adminOverride: true,
-                            })
-                              .then(() => {
-                                setUsers(loadUsers())
-                                setPinDrafts((d) => ({ ...d, [u.id]: '' }))
-                                onStatus(`PIN updated for ${u.name}`)
-                              })
-                              .catch((err: unknown) =>
-                                onStatus(
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'PIN update failed',
-                                ),
-                              )
-                          }}
-                        >
-                          Set
-                        </button>
-                      </span>
-                    )}
                   </li>
                 ))}
               </ul>
+
+              {can(session, 'manageUsers') && (
+                <>
+                  <h4 className="govern-subhead">Set a password</h4>
+                  <p className="hint">
+                    Pick anyone — including yourself — and give them a new
+                    password. You do not need their current one. {PASSWORD_RULE}
+                    .
+                  </p>
+                  <label className="field-stack govern-field">
+                    User
+                    <select
+                      className="input"
+                      value={pwTarget?.id ?? ''}
+                      onChange={(e) => {
+                        setPwUserId(e.target.value)
+                        setPwDone('')
+                      }}
+                    >
+                      {users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({u.role})
+                          {u.id === session.userId ? ' — you' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field-stack govern-field">
+                    New password
+                    <input
+                      className="input"
+                      type={pwReveal ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="Word, phrase or number"
+                      value={pwNext}
+                      onChange={(e) => {
+                        setPwNext(e.target.value)
+                        setPwDone('')
+                      }}
+                    />
+                  </label>
+                  <label className="field-stack govern-field">
+                    Confirm password
+                    <input
+                      className="input"
+                      type={pwReveal ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="Repeat it"
+                      value={pwConfirm}
+                      onChange={(e) => {
+                        setPwConfirm(e.target.value)
+                        setPwDone('')
+                      }}
+                    />
+                  </label>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={pwReveal}
+                      onChange={(e) => setPwReveal(e.target.checked)}
+                    />
+                    Show password
+                  </label>
+                  {pwDone && <p className="hint">{pwDone}</p>}
+                  <div className="govern-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={saveUserPassword}
+                    >
+                      Save password
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {!can(session, 'manageUsers') && (
+                <>
+                  <h4 className="govern-subhead">Change my password</h4>
+                  <p className="hint">
+                    Signed in as {session.name}. {PASSWORD_RULE}. Ask an admin
+                    if you have forgotten your current one.
+                  </p>
+                  <label className="field-stack govern-field">
+                    Current password
+                    <input
+                      className="input"
+                      type="password"
+                      autoComplete="current-password"
+                      value={ownCurrentPw}
+                      onChange={(e) => setOwnCurrentPw(e.target.value)}
+                    />
+                  </label>
+                  <label className="field-stack govern-field">
+                    New password
+                    <input
+                      className="input"
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder="Word, phrase or number"
+                      value={ownNewPw}
+                      onChange={(e) => setOwnNewPw(e.target.value)}
+                    />
+                  </label>
+                  <label className="field-stack govern-field">
+                    Confirm new password
+                    <input
+                      className="input"
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder="Repeat it"
+                      value={ownConfirmPw}
+                      onChange={(e) => setOwnConfirmPw(e.target.value)}
+                    />
+                  </label>
+                  {ownPwMsg && <p className="hint">{ownPwMsg}</p>}
+                  <div className="govern-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => void handleChangeOwnPassword()}
+                    >
+                      Save my password
+                    </button>
+                  </div>
+                </>
+              )}
               {can(session, 'manageUsers') && (
                 <div className="govern-note">
                   <strong>Reset users to defaults</strong>
                   <p>
                     Restores {SEED_USERS.map((u) => u.name).join(', ')} with the
-                    PINs listed in STATUS.md. Any accounts added on this station
-                    are permanently removed and everyone is signed out.
+                    passwords listed in STATUS.md. Any accounts added on this
+                    station are permanently removed and everyone is signed out.
                   </p>
                   <div className="govern-actions" style={{ marginTop: 8 }}>
                     {confirmUserReset ? (

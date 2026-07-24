@@ -35,6 +35,17 @@ function ok(name: string, cond: boolean, detail?: string) {
   }
 }
 
+async function assertRejects(name: string, fn: () => Promise<unknown>) {
+  try {
+    await fn()
+    failed++
+    console.error(`  ✗ ${name}: expected a rejection`)
+  } catch {
+    passed++
+    console.log(`  ✓ ${name}`)
+  }
+}
+
 function assert(name: string, fn: () => void) {
   try {
     fn()
@@ -372,11 +383,15 @@ console.log('\nSmoke: print payload generation')
 
   console.log('\nSmoke: access control seeds + v1 → v2 recovery')
   const {
+    addUser,
+    adminSetUserPassword,
+    changeUserPin,
     ensureSeedUsers,
     getSession,
     loginWithPin,
     resetUsersToDefaults,
     SEED_USERS,
+    validatePassword,
   } = await import('../src/lib/accessControl.ts')
 
   ok(
@@ -407,13 +422,13 @@ console.log('\nSmoke: print payload generation')
   const adminSession = await loginWithPin('admin', '1134')
   ok('admin / 1134 signs in after refresh', adminSession !== null)
   ok(
-    'admin is not asked to change its PIN',
+    'admin is not asked to change its password',
     adminSession !== null && !adminSession.mustChangePin,
   )
-  ok('old admin PIN no longer works', (await loginWithPin('admin', '4826')) === null)
+  ok('the old 4826 no longer works', (await loginWithPin('admin', '4826')) === null)
   const peterSession = await loginWithPin('peter', '7391')
   ok(
-    'peter still must change the default PIN',
+    'peter still must change the team password',
     peterSession !== null && peterSession.mustChangePin === true,
   )
 
@@ -423,6 +438,67 @@ console.log('\nSmoke: print payload generation')
     'reset to defaults restores admin / 1134',
     (await loginWithPin('admin', '1134')) !== null,
   )
+
+  console.log('\nSmoke: word passwords')
+  ok('a word is a valid password', validatePassword('correcthorse') === null)
+  ok('letters + symbols are allowed', validatePassword('Ramko-Track!42') === null)
+  ok('a phrase with spaces is allowed', validatePassword('open the bay') === null)
+  ok('1134 is still valid', validatePassword('1134') === null)
+  ok('too short is rejected', validatePassword('abc') !== null)
+  ok('too long is rejected', validatePassword('x'.repeat(65)) !== null)
+  ok('padding whitespace is rejected', validatePassword(' word ') !== null)
+
+  const adminId = SEED_USERS.find((u) => u.name === 'admin')!.id
+  await changeUserPin(adminId, 'Shopfloor Boss', { adminOverride: true })
+  ok(
+    'admin can sign in with a word password',
+    (await loginWithPin('admin', 'Shopfloor Boss')) !== null,
+  )
+  ok('the replaced password stops working', (await loginWithPin('admin', '1134')) === null)
+
+  // Admin override sets any account's password without the current one.
+  const peterId = SEED_USERS.find((u) => u.name === 'peter')!.id
+  const adminActor = {
+    userId: adminId,
+    name: 'admin',
+    role: 'admin' as const,
+    since: '',
+  }
+  await adminSetUserPassword(adminActor, peterId, 'plumtree')
+  await assertRejects('a designer cannot set another password', () =>
+    adminSetUserPassword(
+      { userId: peterId, name: 'peter', role: 'designer', since: '' },
+      adminId,
+      'takeover',
+    ),
+  )
+  const peterWord = await loginWithPin('peter', 'plumtree')
+  ok('admin can set another user password', peterWord !== null)
+  ok(
+    'an admin-set password clears the forced change',
+    peterWord !== null && !peterWord.mustChangePin,
+  )
+
+  await addUser('word-user', 'a phrase works', 'operator')
+  ok(
+    'new accounts accept word passwords',
+    (await loginWithPin('word-user', 'a phrase works')) !== null,
+  )
+  await assertRejects('addUser rejects a 3-character password', () =>
+    addUser('too-short', 'abc', 'operator'),
+  )
+
+  // The seeded designer defaults stay off-limits for self-service changes.
+  await resetUsersToDefaults()
+  await assertRejects('peter cannot re-pick the team default', () =>
+    changeUserPin(peterId, '7391', { currentPin: '7391' }),
+  )
+  await changeUserPin(adminId, '1134', { currentPin: '1134' })
+  ok(
+    'admin may keep 1134 as its own password',
+    (await loginWithPin('admin', '1134')) !== null,
+  )
+
   store.delete('ramko-track-users-v2')
   store.delete('ramko-track-session-v1')
 

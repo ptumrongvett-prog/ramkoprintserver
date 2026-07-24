@@ -1,9 +1,13 @@
 /**
- * Local multi-user access control (PIN + roles).
+ * Local multi-user access control (password + roles).
  * Not SSO — on-device foundation until cloud/OIDC lands.
  *
+ * Passwords are free-form: a word, a phrase or a numeric PIN all work. The
+ * `pin`/`pinHash` identifiers predate word passwords and are kept for stored
+ * records; user-facing copy says "password".
+ *
  * Seeded team accounts:
- *   admin / 1134  — full permissions, PIN stays as-is (no forced change)
+ *   admin / 1134  — full permissions, stays as-is (no forced change)
  *   peter / 7391  — designer + print, must change on first sign-in
  *   pear  / 8642  — designer + print, must change on first sign-in
  * Documented for the team in STATUS.md (not the public README).
@@ -14,10 +18,10 @@ export type Role = 'admin' | 'designer' | 'operator' | 'viewer'
 export type AccessUser = {
   id: string
   name: string
-  /** 4–8 digit PIN (stored as SHA-256 hex). */
+  /** Password — word or PIN (stored as SHA-256 hex). */
   pinHash: string
   role: Role
-  /** True until the user sets their own PIN (seeded defaults). */
+  /** True until the user sets their own password (seeded defaults). */
   mustChangePin?: boolean
 }
 
@@ -30,7 +34,7 @@ export type AccessSession = {
 }
 
 const USERS_KEY = 'ramko-track-users-v2'
-/** Stores from before the 1134 admin PIN — dropped on first load, never read. */
+/** Stores from before the 1134 admin password — dropped on first load. */
 const LEGACY_USERS_KEYS = ['ramko-track-users-v1']
 const SESSION_KEY = 'ramko-track-session-v1'
 const LOCK_KEY = 'ramko-track-lock-enabled'
@@ -55,7 +59,7 @@ function ensureStorageMigrated(): void {
   if (hadLegacy) localStorage.removeItem(SESSION_KEY)
 }
 
-/** PIN / multi-user login available. Multi-station installs default lock ON. */
+/** Password / multi-user login available. Multi-station installs lock ON. */
 export const ACCESS_LOGIN_ENABLED = true
 
 /** Seeded defaults — also listed once in STATUS.md for the team. */
@@ -130,6 +134,29 @@ export const ROLE_PERMS: Record<
   },
 }
 
+/** Passwords are words or PINs — length is the only real rule. */
+export const PASSWORD_MIN = 4
+export const PASSWORD_MAX = 64
+export const PASSWORD_RULE = `${PASSWORD_MIN}–${PASSWORD_MAX} characters — letters, numbers or symbols`
+
+/** Returns an error message, or null when the password is acceptable. */
+export function validatePassword(password: string): string | null {
+  if (password.length < PASSWORD_MIN) {
+    return `Password must be at least ${PASSWORD_MIN} characters`
+  }
+  if (password.length > PASSWORD_MAX) {
+    return `Password must be ${PASSWORD_MAX} characters or fewer`
+  }
+  if (password !== password.trim()) {
+    return 'Password cannot start or end with a space'
+  }
+  // Printable ASCII keeps a password typable on every keyboard and scanner.
+  if (!/^[\x20-\x7E]+$/.test(password)) {
+    return 'Password can only use letters, numbers and common symbols'
+  }
+  return null
+}
+
 async function sha256Hex(text: string): Promise<string> {
   const data = new TextEncoder().encode(text)
   const buf = await crypto.subtle.digest('SHA-256', data)
@@ -197,7 +224,7 @@ async function seedFreshInstall(): Promise<AccessUser[]> {
 
 /**
  * Recovery: wipe stored users + session and reseed the team defaults.
- * Used by Govern → Advanced and the sign-in screen when a PIN is lost.
+ * Used by Govern → Advanced and the sign-in screen when a password is lost.
  * Any locally added accounts are destroyed.
  */
 export async function resetUsersToDefaults(): Promise<AccessUser[]> {
@@ -210,7 +237,7 @@ export async function resetUsersToDefaults(): Promise<AccessUser[]> {
 
 /**
  * Ensure admin / peter / pear exist. Migrates legacy "Admin" → admin once.
- * Never overwrites pinHash after a user has set their own PIN (mustChangePin false).
+ * Never overwrites pinHash after a user set their own password (mustChangePin false).
  */
 export async function ensureSeedUsers(): Promise<AccessUser[]> {
   ensureLockDefault()
@@ -227,8 +254,8 @@ export async function ensureSeedUsers(): Promise<AccessUser[]> {
     return { ...u, name: 'admin', mustChangePin: u.mustChangePin ?? true }
   })
 
-  // One-time: legacy Admin/0000 → the admin seed PIN. Skip if the user
-  // already chose a PIN (mustChangePin === false), including a deliberate 0000.
+  // One-time: legacy Admin/0000 → the admin seed password. Skip if the user
+  // already chose one (mustChangePin === false), including a deliberate 0000.
   const weakHash = await sha256Hex('0000')
   const adminSeed = SEED_USERS.find((s) => s.name === 'admin')!
   const nextUsers: AccessUser[] = []
@@ -342,9 +369,8 @@ export async function addUser(
   if (users.some((u) => normalizeName(u.name) === normalizeName(name))) {
     throw new Error(`User “${name.trim()}” already exists`)
   }
-  if (!/^\d{4,8}$/.test(pin)) {
-    throw new Error('PIN must be 4–8 digits')
-  }
+  const invalid = validatePassword(pin)
+  if (invalid) throw new Error(invalid)
   const user: AccessUser = {
     id: `u_${Date.now().toString(36)}`,
     name: name.trim(),
@@ -357,36 +383,36 @@ export async function addUser(
 }
 
 /**
- * Change PIN for a user. Clears mustChangePin. Caller must verify current PIN
- * unless an admin is resetting another account.
+ * Set a user's password (a word or a PIN). Clears mustChangePin. Callers must
+ * pass the current password unless an admin is resetting an account, which is
+ * how Govern lets an admin set a password for anyone — themselves included.
  */
 export async function changeUserPin(
   userId: string,
   newPin: string,
   opts?: { currentPin?: string; adminOverride?: boolean },
 ): Promise<AccessUser> {
-  if (!/^\d{4,8}$/.test(newPin)) {
-    throw new Error('PIN must be 4–8 digits')
-  }
+  const invalid = validatePassword(newPin)
+  if (invalid) throw new Error(invalid)
   const users = loadUsers()
   const idx = users.findIndex((u) => u.id === userId)
   if (idx < 0) throw new Error('User not found')
   const user = users[idx]!
   if (!opts?.adminOverride) {
-    if (!opts?.currentPin) throw new Error('Current PIN required')
+    if (!opts?.currentPin) throw new Error('Current password required')
     const cur = await sha256Hex(opts.currentPin)
-    if (cur !== user.pinHash) throw new Error('Current PIN is wrong')
+    if (cur !== user.pinHash) throw new Error('Current password is wrong')
   }
   if (!opts?.adminOverride) {
     for (const seed of SEED_USERS) {
       // Only defaults the team is required to move off are off-limits; the
-      // admin PIN is a deliberate standing credential.
+      // admin password is a deliberate standing credential.
       if (
         seed.mustChangePin &&
         normalizeName(seed.name) === normalizeName(user.name) &&
         newPin === seed.pin
       ) {
-        throw new Error('Choose a PIN different from the team default')
+        throw new Error('Choose a password different from the team default')
       }
     }
   }
@@ -403,6 +429,31 @@ export async function changeUserPin(
     setSession({ ...session, mustChangePin: false })
   }
   return next
+}
+
+/**
+ * Role check for user administration. Unlike `can`, this ignores the lock
+ * switch — turning the lock off must not hand a viewer everyone's password.
+ */
+export function canManageUsers(session: AccessSession | null): boolean {
+  if (!session) return false
+  return ROLE_PERMS[session.role]?.manageUsers === true
+}
+
+/**
+ * Admin resets someone else's password without knowing the old one. The new
+ * password works immediately — the user is not asked to change it again, so
+ * hand out something they are happy to keep.
+ */
+export async function adminSetUserPassword(
+  session: AccessSession | null,
+  userId: string,
+  newPassword: string,
+): Promise<AccessUser> {
+  if (!canManageUsers(session)) {
+    throw new Error('Only an admin can set another user’s password')
+  }
+  return changeUserPin(userId, newPassword, { adminOverride: true })
 }
 
 export function can(

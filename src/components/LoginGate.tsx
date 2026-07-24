@@ -4,8 +4,10 @@ import {
   ensureSeedUsers,
   getSession,
   loginWithPin,
+  PASSWORD_RULE,
   resetUsersToDefaults,
   SEED_USERS,
+  validatePassword,
   type AccessSession,
 } from '../lib/accessControl'
 import { beginSsoLogin, loadSsoConfig } from '../lib/auditSync'
@@ -43,7 +45,7 @@ export function LoginGate({ onLoggedIn }: Props) {
     setError('')
     const session = await loginWithPin(name, pin)
     if (!session) {
-      setError('Wrong name or PIN')
+      setError('Wrong user or password')
       return
     }
     if (session.mustChangePin) {
@@ -60,20 +62,27 @@ export function LoginGate({ onLoggedIn }: Props) {
     setError('')
     if (!pending) return
     if (newPin !== confirmPin) {
-      setError('New PINs do not match')
+      setError('New passwords do not match')
+      return
+    }
+    const invalid = validatePassword(newPin)
+    if (invalid) {
+      setError(invalid)
       return
     }
     try {
       await changeUserPin(pending.userId, newPin, { currentPin: pin })
       const next = getSession()
       if (!next || next.mustChangePin) {
-        setError('PIN saved but session could not be restored — sign in again')
+        setError(
+          'Password saved but session could not be restored — sign in again',
+        )
         setPending(null)
         return
       }
       onLoggedIn(next)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not change PIN')
+      setError(err instanceof Error ? err.message : 'Could not save password')
     }
   }
 
@@ -86,50 +95,48 @@ export function LoginGate({ onLoggedIn }: Props) {
             src="/assets/ramko-logo.png"
             alt="RAMKO"
           />
-          <h1>Change default PIN</h1>
+          <h1>Choose your password</h1>
           <p className="login-lead">
-            Signed in as <strong>{pending.name}</strong>. Team default PINs must
-            be changed before you can print or design.
+            Signed in as <strong>{pending.name}</strong>. The shared team
+            password must be replaced before you can print or design. A word, a
+            phrase or a number all work — {PASSWORD_RULE}.
           </p>
           <label className="field-stack">
-            Current (default) PIN
+            Current (team) password
             <input
               className="input input-lg"
               type="password"
-              inputMode="numeric"
               autoComplete="current-password"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
-              placeholder="••••"
+              placeholder="Current password"
             />
           </label>
           <label className="field-stack">
-            New PIN (4–8 digits)
+            New password
             <input
               className="input input-lg"
               type="password"
-              inputMode="numeric"
               autoComplete="new-password"
               value={newPin}
               onChange={(e) => setNewPin(e.target.value)}
-              placeholder="••••"
+              placeholder={PASSWORD_RULE}
             />
           </label>
           <label className="field-stack">
-            Confirm new PIN
+            Confirm new password
             <input
               className="input input-lg"
               type="password"
-              inputMode="numeric"
               autoComplete="new-password"
               value={confirmPin}
               onChange={(e) => setConfirmPin(e.target.value)}
-              placeholder="••••"
+              placeholder="Repeat the new password"
             />
           </label>
           {error && <p className="login-error">{error}</p>}
           <button type="submit" className="btn btn-primary print-go-btn">
-            Save PIN & continue
+            Save password & continue
           </button>
           <button
             type="button"
@@ -157,9 +164,9 @@ export function LoginGate({ onLoggedIn }: Props) {
         />
         <h1>Sign in</h1>
         <p className="login-lead">
-          Enter your PIN to use Ramko Track on this station. Team PINs are
-          listed for admins in <strong>STATUS.md</strong> — designers are asked
-          to pick their own on first sign-in.
+          Enter your password to use Ramko Track on this station. Team
+          passwords are listed for admins in <strong>STATUS.md</strong> —
+          designers are asked to pick their own on first sign-in.
         </p>
         <label className="field-stack">
           User
@@ -176,15 +183,14 @@ export function LoginGate({ onLoggedIn }: Props) {
           </select>
         </label>
         <label className="field-stack">
-          PIN
+          Password
           <input
             className="input input-lg"
             type="password"
-            inputMode="numeric"
             autoComplete="current-password"
             value={pin}
             onChange={(e) => setPin(e.target.value)}
-            placeholder="••••"
+            placeholder="Word or number"
           />
         </label>
         {error && <p className="login-error">{error}</p>}
@@ -197,7 +203,7 @@ export function LoginGate({ onLoggedIn }: Props) {
             <strong>Restore the default accounts?</strong>
             <p>
               Recreates {SEED_USERS.map((u) => u.name).join(', ')} with the team
-              PINs from STATUS.md. Accounts added on this station are
+              passwords from STATUS.md. Accounts added on this station are
               permanently removed. Templates, labels and print history are not
               touched.
             </p>
@@ -214,7 +220,7 @@ export function LoginGate({ onLoggedIn }: Props) {
                       setError('')
                       setConfirmReset(false)
                       setNotice(
-                        'Default accounts restored — sign in with your team PIN.',
+                        'Default accounts restored — sign in with your team password.',
                       )
                     })
                     .catch((err: unknown) =>
@@ -244,7 +250,7 @@ export function LoginGate({ onLoggedIn }: Props) {
               setConfirmReset(true)
             }}
           >
-            Forgot PIN — restore default accounts
+            Forgot password — restore default accounts
           </button>
         )}
         {sso.enabled && sso.authorizeUrl && (

@@ -153,7 +153,7 @@ export default function App() {
       user: s.name,
       role: s.role,
       action: 'login',
-      detail: 'PIN login',
+      detail: 'password login',
     })
     setStatus(`Signed in as ${s.name}`)
   }
