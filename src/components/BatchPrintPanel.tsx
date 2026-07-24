@@ -15,6 +15,7 @@ import {
   listOsPrinters,
   sendRawNamedPrinter,
   sendRawTcp,
+  sendRawViaBridge,
   sendZplBrowserPrint,
 } from '../lib/print'
 import { dispatchPrint } from '../lib/printDispatch'
@@ -620,6 +621,24 @@ export function BatchPrintPanel({
     }
   }
 
+  async function printViaBridge() {
+    try {
+      setBusy(true)
+      const rows = printRows()
+      const payload =
+        printerLang === 'tspl'
+          ? await batchToTspl(doc, rows)
+          : await batchToZpl(doc, rows)
+      const detail = await sendRawViaBridge(host.trim(), port, payload)
+      logJob('tcp', payload, rows.length, `bridge:${detail}`)
+      onStatus(`Sent ${rows.length} label(s) to ${detail} via local bridge`)
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Print bridge failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function printSmart() {
     try {
       setBusy(true)
@@ -929,6 +948,18 @@ export function BatchPrintPanel({
         >
           {busy ? 'Printing…' : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
         </button>
+
+        {!isTauri() && (
+          <button
+            type="button"
+            className="btn print-go-btn"
+            disabled={busy}
+            onClick={() => void printViaBridge()}
+            title={`Send raw ZPL/TSPL to ${host}:${port} through the local print bridge`}
+          >
+            {busy ? 'Printing…' : `Print to ${host}:${port} (local bridge)`}
+          </button>
+        )}
       </section>
 
       <section className="data-section">

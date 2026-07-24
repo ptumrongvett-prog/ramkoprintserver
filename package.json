@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "validate:layout": "tsx scripts/validate-layout.mts",
     "smoke": "tsx scripts/smoke-test.mts",
+    "print-bridge": "tsx scripts/print-bridge.mts",
     "test:api": "cargo test --manifest-path src-tauri/Cargo.toml print_api",
     "preview": "vite preview",
     "tauri": "tauri",

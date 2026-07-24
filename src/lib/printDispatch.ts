@@ -15,12 +15,19 @@ import {
   listBrowserPrintDevices,
   sendRawNamedPrinter,
   sendRawTcp,
+  sendRawViaBridge,
   sendZplBrowserPrint,
 } from './print'
 import { isWebSerialSupported, printRawViaSerial } from './printSerial'
 
 export type PrintDispatchResult = {
-  method: 'tcp' | 'os-driver' | 'usb-serial' | 'browser-print' | 'download'
+  method:
+    | 'tcp'
+    | 'bridge'
+    | 'os-driver'
+    | 'usb-serial'
+    | 'browser-print'
+    | 'download'
   detail: string
   payload: string
 }
@@ -101,8 +108,14 @@ export async function dispatchPrint(
     } catch (e) {
       errors.push(e instanceof Error ? e.message : 'TCP failed')
     }
-  } else if (tryNetwork && !isTauri()) {
-    errors.push('Network print needs desktop app (tauri:dev)')
+  } else if (tryNetwork) {
+    // No raw sockets in a browser — hand the bytes to the local Node bridge.
+    try {
+      const detail = await sendRawViaBridge(opts.host.trim(), opts.port, payload)
+      return { method: 'bridge', detail, payload }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : 'Print bridge failed')
+    }
   }
 
   if (tryUsb && isWebSerialSupported()) {

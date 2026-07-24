@@ -48,6 +48,66 @@ export async function sendRawTcp(
 /** @deprecated use sendRawTcp */
 export const sendZplTcp = sendRawTcp
 
+const BRIDGE_ENDPOINT = '/__ramko/print'
+const BRIDGE_URL_KEY = 'ramko-print-bridge-url'
+
+/** Origin of a standalone `npm run print-bridge`; empty means same origin. */
+export function getPrintBridgeUrl(): string {
+  return localStorage.getItem(BRIDGE_URL_KEY) ?? ''
+}
+
+export function setPrintBridgeUrl(url: string) {
+  localStorage.setItem(BRIDGE_URL_KEY, url.trim().replace(/\/$/, ''))
+}
+
+/**
+ * Raw network print from the browser, via the local bridge.
+ *
+ * Browsers have no raw TCP, so the bytes go over HTTP to a Node helper that
+ * owns the socket. Served by the dev server, or by `npm run print-bridge`.
+ */
+export async function sendRawViaBridge(
+  host: string,
+  port: number,
+  data: string,
+): Promise<string> {
+  const endpoint = `${getPrintBridgeUrl()}${BRIDGE_ENDPOINT}`
+
+  let res: Response
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ host, port, data }),
+    })
+  } catch {
+    throw new Error(
+      'Print bridge not reachable. Start it with `npm run print-bridge`, or use the desktop app.',
+    )
+  }
+
+  const body = (await res.json().catch(() => null)) as
+    | { ok?: boolean; error?: string; printer?: string }
+    | null
+
+  if (!res.ok || !body?.ok) {
+    throw new Error(body?.error || `Print bridge failed (HTTP ${res.status})`)
+  }
+  return body.printer ?? `${host}:${port}`
+}
+
+/** Is a print bridge answering right now? */
+export async function isPrintBridgeAvailable(): Promise<boolean> {
+  try {
+    const res = await fetch(`${getPrintBridgeUrl()}${BRIDGE_ENDPOINT}`, {
+      method: 'OPTIONS',
+    })
+    return res.ok || res.status === 204
+  } catch {
+    return false
+  }
+}
+
 /** List printers installed in the OS (Zebra ZDesigner, CUPS, etc.). Desktop only. */
 export async function listOsPrinters(): Promise<string[]> {
   if (!isTauri()) {
