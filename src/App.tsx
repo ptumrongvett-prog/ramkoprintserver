@@ -47,6 +47,7 @@ import {
   type ImportPickItem,
   type ImportResult,
 } from './lib/import'
+import { ensureDefaultLabelPack } from './lib/seedDefaultPack'
 import { ImportPicker } from './components/ImportPicker'
 import type { ActiveLibrarySource, TemplateFolder } from './lib/templateLibrary'
 import {
@@ -152,6 +153,27 @@ export default function App() {
   useEffect(() => {
     void ensureSeedUsers()
   }, [])
+
+  // Bundle shop pack into the library on first launch (no manual zip import).
+  useEffect(() => {
+    if (needsLogin) return
+    let cancelled = false
+    void (async () => {
+      const author = getSession()?.name ?? session.name
+      const result = await ensureDefaultLabelPack(author)
+      if (cancelled) return
+      if (result.status === 'seeded') {
+        setStatus(
+          `Loaded default label pack (${result.saved + result.updated} templates) — ${result.folderNames.join(', ')}`,
+        )
+      } else if (result.status === 'failed') {
+        setStatus(result.error)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [needsLogin, session.name])
 
   // Sign-out / login gate: release Controlled exclusive edit.
   useEffect(() => {

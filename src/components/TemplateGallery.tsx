@@ -661,7 +661,7 @@ export function TemplateGallery({
           {showLibraryEmpty ? <div className="empty library-empty">
             <span className="library-empty-icon" aria-hidden>{I.folder}</span>
             <p className="library-empty-lead">No label packs yet</p>
-            <p className="folder-empty-note">Import a zip and its filename becomes your first folder.</p>
+            <p className="folder-empty-note">The default shop pack loads automatically. You can also import another zip here.</p>
           </div> : <div className="folder-list">
             {searching && <p className="hint library-result-count">
               {matchCount} match{matchCount === 1 ? '' : 'es'} for “{query.trim()}”
