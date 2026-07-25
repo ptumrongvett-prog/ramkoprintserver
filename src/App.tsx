@@ -897,6 +897,8 @@ export default function App() {
               path: file.name,
               name: file.name,
               format: prepared.result.format,
+              labelWidthMm: prepared.result.doc.size.w,
+              labelHeightMm: prepared.result.doc.size.h,
             },
           ],
           async () => prepared.result,

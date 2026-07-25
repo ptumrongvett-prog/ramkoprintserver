@@ -360,6 +360,20 @@ export function resolveBtwLabelSize(
   return { w: 101.6, h: 50.8, source: 'default' }
 }
 
+/**
+ * Fast size peek for zip pickers / size chips — no zlib inflate.
+ * `<TemplateSize>` lives in the plaintext .btw header for BarTender packs;
+ * falls back to folder/filename WxH, then other binary scrapes.
+ */
+export function peekBtwLabelSize(
+  data: Uint8Array,
+  pathHint: string,
+): ResolvedLabelSize {
+  const ascii = asciiScan(data)
+  const utf16 = extractUtf16Strings(data).join('\n')
+  return resolveBtwLabelSize(pathHint, [ascii, utf16])
+}
+
 /** Format mm size as inches for UI (e.g. `1×0.5″`). */
 export function formatSizeInches(wMm: number, hMm: number): string {
   const neat = (n: number) => {

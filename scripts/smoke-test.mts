@@ -8,6 +8,8 @@ import {
   guessSizeFromPath,
   importLabelFromText,
   parseTemplateSize,
+  peekBtwLabelSize,
+  peekPackEntrySize,
   resolveBtwLabelSize,
 } from '../src/lib/import/index.ts'
 import { runPreflight } from '../src/lib/preflight.ts'
@@ -115,6 +117,33 @@ console.log('\nSmoke: Bartender size resolution')
     preferPath.source === 'path' && Math.abs(preferPath.w - 101.6) < 0.05,
   )
   ok('formatSizeInches', formatSizeInches(25.4, 12.7) === '1×0.5″')
+}
+
+console.log('\nSmoke: pack entry size peek (zip contents)')
+{
+  const fakeBtw = new TextEncoder().encode(
+    'Seagull.BarTender <Metadata><TemplateSize>1.8" x 1"</TemplateSize></Metadata>',
+  )
+  const peeked = peekBtwLabelSize(
+    fakeBtw,
+    'Bartender1/2x1/Fastport2x1.btw',
+  )
+  ok(
+    'peek TemplateSize beats folder 2x1',
+    peeked.source === 'template-size' &&
+      Math.abs(peeked.w - 1.8 * 25.4) < 0.05 &&
+      Math.abs(peeked.h - 25.4) < 0.05,
+  )
+  const peekedPack = peekPackEntrySize(
+    fakeBtw,
+    'Fastport2x1.btw',
+    'Bartender1/2x1/Fastport2x1.btw',
+  )
+  ok(
+    'peekPackEntrySize exposes content mm',
+    Math.abs(peekedPack.w - peeked.w) < 0.01 &&
+      Math.abs(peekedPack.h - peeked.h) < 0.01,
+  )
 }
 
 console.log('\nSmoke: reflow / stock')
@@ -810,11 +839,26 @@ console.log('\nSmoke: print payload generation')
     )
     ok('Bartender1.zip has ~29 labels', entries.length >= 28 && entries.length <= 35)
     const byPath = new Map(entries.map((e) => [e.path, e]))
-    const items = entries.map((e) => ({
-      path: e.path,
-      name: e.fileName,
-      format: 'btw',
-    }))
+    const items = entries.map((e) => {
+      const size = peekPackEntrySize(e.data, e.fileName, e.path)
+      return {
+        path: e.path,
+        name: e.fileName,
+        format: 'btw',
+        labelWidthMm: size.w,
+        labelHeightMm: size.h,
+      }
+    })
+    const fastport = items.find((it) => /Fastport2x1/i.test(it.path))
+    ok(
+      'zip peek uses TemplateSize (1.8×1) not folder 2x1',
+      !!fastport &&
+        Math.abs((fastport.labelWidthMm ?? 0) - 1.8 * 25.4) < 0.05 &&
+        Math.abs((fastport.labelHeightMm ?? 0) - 25.4) < 0.05,
+      fastport
+        ? `${fastport.labelWidthMm}x${fastport.labelHeightMm}`
+        : 'missing Fastport',
+    )
     const load = async (p: string) => {
       const entry = byPath.get(p)!
       return importLabelFromBytes(entry.data, entry.fileName, entry.path)

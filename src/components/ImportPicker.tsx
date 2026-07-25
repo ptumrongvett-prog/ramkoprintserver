@@ -20,8 +20,20 @@ type SizeBucket = {
   items: ImportPickItem[]
 }
 
-function sizeBucketForPath(path: string): { key: string; label: string; area: number } {
-  const size = guessSizeFromPath(path)
+/** Prefer mm from zip/file contents; fall back to path WxH for older pick lists. */
+function sizeForPickItem(item: ImportPickItem): {
+  key: string
+  label: string
+  area: number
+} {
+  const fromContent =
+    typeof item.labelWidthMm === 'number' &&
+    typeof item.labelHeightMm === 'number' &&
+    item.labelWidthMm > 0 &&
+    item.labelHeightMm > 0
+      ? { w: item.labelWidthMm, h: item.labelHeightMm }
+      : null
+  const size = fromContent ?? guessSizeFromPath(item.path)
   if (!size) {
     return { key: 'unknown', label: 'Unknown size', area: Number.POSITIVE_INFINITY }
   }
@@ -35,7 +47,7 @@ function sizeBucketForPath(path: string): { key: string; label: string; area: nu
 function groupBySize(items: ImportPickItem[]): SizeBucket[] {
   const map = new Map<string, SizeBucket>()
   for (const it of items) {
-    const meta = sizeBucketForPath(it.path)
+    const meta = sizeForPickItem(it)
     let bucket = map.get(meta.key)
     if (!bucket) {
       bucket = { ...meta, items: [] }
@@ -211,7 +223,8 @@ export function ImportPicker({
             <p className="hint import-picker-footer-hint">
               Save the whole pack into your Ramko template library (Build →
               Templates and Govern → Saved labels). Re-import updates the same
-              entries and refreshes label sizes from path / TemplateSize.
+              entries and refreshes label sizes from zip contents /
+              TemplateSize.
             </p>
             <button
               type="button"

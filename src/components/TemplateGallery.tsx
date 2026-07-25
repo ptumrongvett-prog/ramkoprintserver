@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LabelDocument } from '../types/label'
 import {
   formatCustomSizeLabel,
@@ -178,6 +178,61 @@ function groupImportedBySize(entries: LibraryEntry[]): SizeGroup[] {
   return [...map.values()].sort((a, b) => a.area - b.area || a.label.localeCompare(b.label))
 }
 
+type StockCard = {
+  id: string
+  name: string
+  blurb: string
+  sizeLabel: string
+  area: number
+  kind: 'design' | 'pack-blank'
+  tpl?: LabelTemplate
+  blank?: { w: number; h: number }
+}
+
+/** Unique label sizes from imported zip packs (doc.size = zip/file contents). */
+function packSizesFromLibrary(library: LibraryEntry[]): {
+  key: string
+  label: string
+  w: number
+  h: number
+  area: number
+}[] {
+  const map = new Map<
+    string,
+    { key: string; label: string; w: number; h: number; area: number }
+  >()
+  for (const entry of library) {
+    if (!isImportedLibraryEntry(entry)) continue
+    const doc = entry.versions[0]?.doc
+    if (!doc) continue
+    const key = `${doc.size.w.toFixed(2)}x${doc.size.h.toFixed(2)}`
+    if (map.has(key)) continue
+    map.set(key, {
+      key,
+      label: formatSizeInches(doc.size.w, doc.size.h),
+      w: doc.size.w,
+      h: doc.size.h,
+      area: doc.size.w * doc.size.h,
+    })
+  }
+  return [...map.values()].sort((a, b) => a.area - b.area || a.label.localeCompare(b.label))
+}
+
+function stockCardsFromTemplates(): StockCard[] {
+  return LABEL_TEMPLATES.map((tpl) => {
+    const doc = tpl.build()
+    return {
+      id: tpl.id,
+      name: tpl.name,
+      blurb: tpl.blurb,
+      sizeLabel: formatSizeInches(doc.size.w, doc.size.h),
+      area: doc.size.w * doc.size.h,
+      kind: 'design' as const,
+      tpl,
+    }
+  }).sort((a, b) => a.area - b.area || a.name.localeCompare(b.name))
+}
+
 export function TemplateGallery({
   activeName,
   onPick,
@@ -212,6 +267,7 @@ export function TemplateGallery({
     () => new Set(loadTemplateFolders().map((folder) => folder.id)),
   )
   const [folderSizeFilters, setFolderSizeFilters] = useState<Record<string, string>>({})
+  const [stockSizeFilter, setStockSizeFilter] = useState('all')
   const zipInputRef = useRef<HTMLInputElement>(null)
 
   function refreshLibrary() {
@@ -287,6 +343,53 @@ export function TemplateGallery({
 
   const preview = sizeMm()
   const otherSaved = library.filter((e) => !e.folderId && !isImportedLibraryEntry(e))
+  const designStockCards = useMemo(() => stockCardsFromTemplates(), [])
+  const packBlankSizes = useMemo(() => packSizesFromLibrary(library), [library])
+  const stockCards = useMemo((): StockCard[] => {
+    const designIds = new Set(designStockCards.map((c) => c.sizeLabel))
+    const blanks: StockCard[] = packBlankSizes
+      .filter((s) => !designIds.has(s.label))
+      .map((s) => ({
+        id: `pack-blank-${s.key}`,
+        name: `Blank ${s.label}`,
+        blurb: 'Size from imported pack',
+        sizeLabel: s.label,
+        area: s.area,
+        kind: 'pack-blank' as const,
+        blank: { w: s.w, h: s.h },
+      }))
+    return [...designStockCards, ...blanks].sort(
+      (a, b) => a.area - b.area || a.name.localeCompare(b.name),
+    )
+  }, [designStockCards, packBlankSizes])
+  const stockSizeChips = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; area: number; count: number }>()
+    for (const card of stockCards) {
+      const existing = map.get(card.sizeLabel)
+      if (existing) existing.count++
+      else {
+        map.set(card.sizeLabel, {
+          key: card.sizeLabel,
+          label: card.sizeLabel,
+          area: card.area,
+          count: 1,
+        })
+      }
+    }
+    return [...map.values()].sort((a, b) => a.area - b.area || a.label.localeCompare(b.label))
+  }, [stockCards])
+  const visibleStockCards =
+    stockSizeFilter === 'all'
+      ? stockCards
+      : stockCards.filter((c) => c.sizeLabel === stockSizeFilter)
+
+  useEffect(() => {
+    if (stockSizeFilter === 'all') return
+    if (!stockSizeChips.some((c) => c.key === stockSizeFilter)) {
+      setStockSizeFilter('all')
+    }
+  }, [stockSizeFilter, stockSizeChips])
+
   const needle = query.trim().toLowerCase()
   const searching = needle.length > 0
   const matchCount = searching
@@ -582,19 +685,62 @@ export function TemplateGallery({
       )}
 
       <h2>Stock templates</h2>
-      <p className="hint">Start from a stock layout, then customize on the canvas.</p>
+      <p className="hint">
+        Sizes come from each layout’s document
+        {packBlankSizes.length > 0
+          ? ' — plus blank sizes found in your imported zip packs'
+          : ''}
+        . Custom size builder is below.
+      </p>
+      {stockSizeChips.length > 1 && (
+        <div
+          className="imported-size-filters"
+          role="toolbar"
+          aria-label="Filter stock templates by size"
+        >
+          <button
+            type="button"
+            className={`imported-size-chip${stockSizeFilter === 'all' ? ' is-active' : ''}`}
+            onClick={() => setStockSizeFilter('all')}
+          >
+            All
+          </button>
+          {stockSizeChips.map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              className={`imported-size-chip${stockSizeFilter === chip.key ? ' is-active' : ''}`}
+              onClick={() => setStockSizeFilter(chip.key)}
+            >
+              {chip.label}
+              <span className="imported-size-chip-count">{chip.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="template-grid">
-        {LABEL_TEMPLATES.map((tpl) => {
-          const active = activeName === tpl.name
+        {visibleStockCards.map((card) => {
+          const active =
+            card.kind === 'design'
+              ? activeName === card.tpl?.name
+              : activeName === card.name
           return (
             <button
-              key={tpl.id}
+              key={card.id}
               type="button"
               className={`template-card${active ? ' is-active' : ''}`}
-              onClick={() => onPick(tpl)}
+              onClick={() => {
+                if (card.kind === 'design' && card.tpl) onPick(card.tpl)
+                else if (card.blank) {
+                  onCreateCustom(
+                    buildBlankCustomSize(card.blank.w, card.blank.h, card.name),
+                  )
+                }
+              }}
             >
-              <span className="template-card-name">{tpl.name}</span>
-              <span className="template-card-blurb">{tpl.blurb}</span>
+              <span className="template-card-size">{card.sizeLabel}</span>
+              <span className="template-card-name">{card.name}</span>
+              <span className="template-card-blurb">{card.blurb}</span>
             </button>
           )
         })}

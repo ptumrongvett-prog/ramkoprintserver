@@ -5,6 +5,9 @@ import {
   guessSizeFromPath,
   importBtwBuffer,
   isBtwBuffer,
+  parseTemplateSize,
+  peekBtwLabelSize,
+  type ResolvedLabelSize,
 } from './btw'
 import { importZpl } from './zpl'
 import { matchStockId } from '../zebraStocks'
@@ -23,6 +26,12 @@ export type ImportPickItem = {
   path: string
   name: string
   format: string
+  /**
+   * Label size from zip entry contents (embedded TemplateSize / format) or
+   * path fallback — used for size-first picker chips before full import.
+   */
+  labelWidthMm?: number
+  labelHeightMm?: number
 }
 
 /** Outcome of choosing a file (or zip) from the Import button. */
@@ -149,16 +158,55 @@ function isZipFile(file: File): boolean {
   )
 }
 
+/**
+ * Resolve display/import size for a zip entry from file contents when possible.
+ * Prefer embedded TemplateSize (or format size), then folder/filename WxH.
+ */
+export function peekPackEntrySize(
+  data: Uint8Array,
+  fileName: string,
+  pathHint: string,
+): ResolvedLabelSize {
+  const lower = fileName.toLowerCase()
+  if (lower.endsWith('.btw')) {
+    return peekBtwLabelSize(data, pathHint)
+  }
+
+  const text = decodeUtf8(data)
+  const fromTemplate = parseTemplateSize(text)
+  if (fromTemplate) return { ...fromTemplate, source: 'template-size' }
+
+  try {
+    const parsed = importLabelFromText(text, fileName)
+    const sized = applyPathSizeIfDefault(
+      { ...parsed, format: formatForImportPath(pathHint || fileName) },
+      pathHint,
+    )
+    return { w: sized.doc.size.w, h: sized.doc.size.h, source: 'binary' }
+  } catch {
+    /* fall through to path / default */
+  }
+
+  const fromPath = guessSizeFromPath(pathHint)
+  if (fromPath) return { ...fromPath, source: 'path' }
+  return { w: 101.6, h: 50.8, source: 'default' }
+}
+
 function preparedFromZipEntries(
   zipName: string,
   entries: ZipLabelFile[],
 ): PreparedImport {
   const byPath = new Map(entries.map((e) => [e.path, e]))
-  const items: ImportPickItem[] = entries.map((e) => ({
-    path: e.path,
-    name: e.fileName,
-    format: formatForImportPath(e.path),
-  }))
+  const items: ImportPickItem[] = entries.map((e) => {
+    const size = peekPackEntrySize(e.data, e.fileName, e.path)
+    return {
+      path: e.path,
+      name: e.fileName,
+      format: formatForImportPath(e.path),
+      labelWidthMm: size.w,
+      labelHeightMm: size.h,
+    }
+  })
 
   const load = async (path: string): Promise<ImportResult> => {
     const entry = byPath.get(path)
@@ -241,6 +289,7 @@ export {
   formatSizeInches,
   guessSizeFromPath,
   parseTemplateSize,
+  peekBtwLabelSize,
   resolveBtwLabelSize,
 } from './btw'
 export { listLabelFilesFromZip, isLabelImportPath } from './zip'
