@@ -35,6 +35,13 @@ const USERS_KEY = 'ramko-track-users-v3'
 const LEGACY_USERS_KEYS = ['ramko-track-users-v1', 'ramko-track-users-v2']
 const SESSION_KEY = 'ramko-track-session-v1'
 const LOCK_KEY = 'ramko-track-lock-enabled'
+/**
+ * One-shot admin credential push. Bump when the standing admin seed must
+ * overwrite whatever hash is already in localStorage (unknown custom passwords
+ * included). Stations at or above this version keep any later intentional change.
+ */
+export const ADMIN_PASSWORD_ROTATION = 1
+const ADMIN_PASSWORD_ROTATION_KEY = 'ramko-track-admin-pw-rotation'
 
 let migrated = false
 
@@ -223,6 +230,47 @@ function normalizeName(name: string): string {
   return name.trim().toLowerCase()
 }
 
+function readAdminPasswordRotation(): number {
+  if (typeof localStorage === 'undefined') return ADMIN_PASSWORD_ROTATION
+  const raw = localStorage.getItem(ADMIN_PASSWORD_ROTATION_KEY)
+  if (raw === null) return 0
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : 0
+}
+
+function writeAdminPasswordRotation(version: number): void {
+  if (typeof localStorage === 'undefined') return
+  localStorage.setItem(ADMIN_PASSWORD_ROTATION_KEY, String(version))
+}
+
+/**
+ * Force-set the admin hash to the current seed when the station has not yet
+ * applied ADMIN_PASSWORD_ROTATION. Does not touch non-admin accounts.
+ */
+async function applyAdminPasswordRotation(
+  users: AccessUser[],
+): Promise<{ users: AccessUser[]; dirty: boolean }> {
+  if (readAdminPasswordRotation() >= ADMIN_PASSWORD_ROTATION) {
+    return { users, dirty: false }
+  }
+  const adminSeed = SEED_USERS.find((s) => s.name === 'admin')!
+  const adminSeedHash = await sha256Hex(adminSeed.pin)
+  let dirty = false
+  const next = users.map((u) => {
+    if (normalizeName(u.name) !== 'admin') return u
+    dirty = true
+    return {
+      ...u,
+      name: 'admin',
+      pinHash: adminSeedHash,
+      role: 'admin' as const,
+      mustChangePin: adminSeed.mustChangePin,
+    }
+  })
+  writeAdminPasswordRotation(ADMIN_PASSWORD_ROTATION)
+  return { users: next, dirty }
+}
+
 async function seedFreshInstall(): Promise<AccessUser[]> {
   const users: AccessUser[] = []
   for (const seed of SEED_USERS) {
@@ -235,6 +283,7 @@ async function seedFreshInstall(): Promise<AccessUser[]> {
     })
   }
   saveUsers(users)
+  writeAdminPasswordRotation(ADMIN_PASSWORD_ROTATION)
   for (const u of users) {
     notifyUserCreated(u, { createdBy: 'system', source: 'seed' })
   }
@@ -306,8 +355,9 @@ export async function resetUsersToDefaults(): Promise<AccessUser[]> {
 }
 
 /**
- * Ensure admin / peter / pear exist. Migrates legacy "Admin" → admin once.
- * Never overwrites pinHash after a user set their own password (mustChangePin false).
+ * Ensure admin / peter / pear / matt exist. Migrates legacy "Admin" → admin once.
+ * Admin standing-password pushes use ADMIN_PASSWORD_ROTATION (not hash matching).
+ * Non-admin pinHashes are never overwritten here.
  */
 export async function ensureSeedUsers(): Promise<AccessUser[]> {
   ensureLockDefault()
@@ -324,43 +374,9 @@ export async function ensureSeedUsers(): Promise<AccessUser[]> {
     return { ...u, name: 'admin', mustChangePin: u.mustChangePin ?? true }
   })
 
-  // One-time: legacy Admin/0000 → the admin seed password. Skip if the user
-  // already chose one (mustChangePin === false), including a deliberate 0000.
-  const weakHash = await sha256Hex('0000')
-  const adminSeed = SEED_USERS.find((s) => s.name === 'admin')!
-  const adminSeedHash = await sha256Hex(adminSeed.pin)
-  // Prior standing admin credentials — rotate in place so stations on
-  // ramko-track-users-v3 pick up the new seed without wiping matt/peter/pear
-  // or any locally added accounts.
-  const retiredAdminHashes = new Set(
-    await Promise.all(
-      ['0000', '1134', '6254998!', 'ItWillBeOkey666!'].map((p) => sha256Hex(p)),
-    ),
-  )
-  const nextUsers: AccessUser[] = []
-  for (const u of users) {
-    if (normalizeName(u.name) !== 'admin') {
-      nextUsers.push(u)
-      continue
-    }
-    const onLegacyWeakPin =
-      u.pinHash === weakHash && u.mustChangePin !== false
-    const onRetiredStandingSeed =
-      u.pinHash !== adminSeedHash && retiredAdminHashes.has(u.pinHash)
-    if (onLegacyWeakPin || onRetiredStandingSeed) {
-      dirty = true
-      nextUsers.push({
-        ...u,
-        name: 'admin',
-        pinHash: adminSeedHash,
-        role: 'admin',
-        mustChangePin: adminSeed.mustChangePin,
-      })
-    } else {
-      nextUsers.push(u)
-    }
-  }
-  users = nextUsers
+  const rotated = await applyAdminPasswordRotation(users)
+  users = rotated.users
+  if (rotated.dirty) dirty = true
 
   const byName = new Set(users.map((u) => normalizeName(u.name)))
   const newlySeeded: AccessUser[] = []

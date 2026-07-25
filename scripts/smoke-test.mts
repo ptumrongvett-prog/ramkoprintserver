@@ -1032,34 +1032,58 @@ console.log('\nSmoke: print payload generation')
     peterSession !== null && peterSession.mustChangePin === true,
   )
 
-  // In-place rotation: a station still on the prior standing admin seed must
-  // pick up the new password without wiping matt / peter / pear / custom users.
+  // Versioned admin rotation: any prior admin hash (including unknown custom
+  // passwords) is force-set once when the station is behind ADMIN_PASSWORD_ROTATION.
+  const {
+    ADMIN_PASSWORD_ROTATION,
+  } = await import('../src/lib/accessControl.ts')
   const adminIdForRotate = SEED_USERS.find((u) => u.name === 'admin')!.id
   await addUser('custom-op', 'keep-me', 'operator')
-  await changeUserPin(adminIdForRotate, 'ItWillBeOkey666!', {
+  await changeUserPin(adminIdForRotate, 'totally-unknown-xyz-99', {
     adminOverride: true,
   })
   logout()
-  // loginWithPin → ensureSeedUsers rotates retired standing hashes in place.
+  // Simulate John's browser: unknown admin hash, rotation never applied.
+  store.set('ramko-track-admin-pw-rotation', '0')
+  await ensureSeedUsers()
   ok(
-    'retired admin seed rotates in place',
+    'versioned rotation unlocks the new admin seed from any prior hash',
     (await loginWithPin('admin', ADMIN_SEED)) !== null,
   )
   ok(
-    'prior standing admin password stops working',
-    (await loginWithPin('admin', 'ItWillBeOkey666!')) === null,
+    'unknown prior admin password stops working after rotation',
+    (await loginWithPin('admin', 'totally-unknown-xyz-99')) === null,
   )
   ok(
-    'matt survives admin password rotation',
+    'rotation version is stamped after apply',
+    store.get('ramko-track-admin-pw-rotation') === String(ADMIN_PASSWORD_ROTATION),
+  )
+  ok(
+    'matt survives versioned admin password rotation',
     (await loginWithPin('matt', '626262')) !== null,
   )
   ok(
-    'custom users survive admin password rotation',
+    'custom users survive versioned admin password rotation',
     (await loginWithPin('custom-op', 'keep-me')) !== null,
   )
   ok(
-    'peter survives admin password rotation',
+    'peter survives versioned admin password rotation',
     (await loginWithPin('peter', '7391')) !== null,
+  )
+
+  // Once applied, an intentional admin password change must stick.
+  await changeUserPin(adminIdForRotate, 'MyNewAdminPass!', {
+    adminOverride: true,
+  })
+  logout()
+  await ensureSeedUsers()
+  ok(
+    'rotation does not re-fire after intentional change',
+    (await loginWithPin('admin', 'MyNewAdminPass!')) !== null,
+  )
+  ok(
+    'old seed stays rejected after intentional change',
+    (await loginWithPin('admin', ADMIN_SEED)) === null,
   )
 
   await resetUsersToDefaults()
@@ -1067,6 +1091,10 @@ console.log('\nSmoke: print payload generation')
   ok(
     'reset to defaults restores admin seed',
     (await loginWithPin('admin', ADMIN_SEED)) !== null,
+  )
+  ok(
+    'reset stamps the current admin rotation version',
+    store.get('ramko-track-admin-pw-rotation') === String(ADMIN_PASSWORD_ROTATION),
   )
 
   console.log('\nSmoke: word passwords')

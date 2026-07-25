@@ -34,7 +34,7 @@ Everyone with a signed-in account, admins included, can also self-serve under **
 
 **Locked out?** The sign-in screen has **Forgot password — restore default accounts**: it wipes the stored users and reseeds from `SEED_USERS` (locally added accounts are lost; templates and print history are untouched). Admins get the same action as **Govern → Advanced → Reset users to defaults**. No console commands needed.
 
-Users live in `localStorage` under `ramko-track-users-v3`. The key was bumped from `v2` on 2026-07-24 so stations holding stale admin records reseed themselves on the next page load. Later admin seed rotations update only the `admin` hash in place (retired standing credentials) so other accounts stay intact.
+Users live in `localStorage` under `ramko-track-users-v3`. The key was bumped from `v2` on 2026-07-24 so stations holding stale admin records reseed themselves on the next page load. Admin standing-password pushes use a versioned `ramko-track-admin-pw-rotation` flag: when the stored version is behind `ADMIN_PASSWORD_ROTATION`, only the `admin` hash is force-set to the current seed (other accounts stay intact). Once applied, a later intentional admin password change sticks until the rotation constant is bumped again.
 
 ### Master relay (John) — required for multi-station
 
