@@ -32,6 +32,7 @@ import { LabelCanvas } from './components/LabelCanvas'
 import { Inspector } from './components/Inspector'
 import { BatchPrintPanel } from './components/BatchPrintPanel'
 import { BarcodePicker } from './components/BarcodePicker'
+import { ScanDialog } from './components/ScanDialog'
 import { TemplateGallery } from './components/TemplateGallery'
 import { CanvasToolbar } from './components/CanvasToolbar'
 import { LayersPanel } from './components/LayersPanel'
@@ -133,6 +134,7 @@ export default function App() {
   const [barcodePickerMode, setBarcodePickerMode] = useState<'add' | 'edit'>(
     'add',
   )
+  const [scanOpen, setScanOpen] = useState(false)
   const [editFocusKey, setEditFocusKey] = useState(0)
   const [previewData, setPreviewData] = useState<DataRow>(() =>
     buildRowData(restored.saved ?? createDefaultDocument(), undefined, 0),
@@ -442,6 +444,29 @@ export default function App() {
         : at
           ? `Added ${type} at cursor — edit on the right`
           : `Added ${type} — edit on the right`,
+    )
+  }
+
+  /** Place a scanned/OCR value as a new text or barcode asset on the canvas. */
+  function placeScannedAsset(
+    value: string,
+    kind: 'text' | 'barcode',
+    symbology?: BarcodeSymbology,
+  ) {
+    const el = createElementAt(kind, doc.size)
+    if (el.type === 'text') {
+      el.value = value
+    } else if (el.type === 'barcode') {
+      el.value = value
+      if (symbology) el.symbology = symbology
+    }
+    setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
+    setSelectedIds([el.id])
+    setEditFocusKey((k) => k + 1)
+    setStatus(
+      kind === 'barcode'
+        ? `Placed scanned barcode “${value.slice(0, 40)}” on the label`
+        : `Placed scanned text “${value.slice(0, 40)}” on the label`,
     )
   }
 
@@ -1228,6 +1253,7 @@ export default function App() {
             onZoomReset={() => setZoom(null)}
             onAddBarcode={() => addElement('barcode')}
             onAdd={addElement}
+            onScan={() => setScanOpen(true)}
             onPickBarcodeType={() => {
               setBarcodePickerMode(selected?.type === 'barcode' ? 'edit' : 'add')
               setBarcodePickerOpen(true)
@@ -1308,6 +1334,26 @@ export default function App() {
         }
         onClose={() => setBarcodePickerOpen(false)}
         onSelect={handleBarcodePicked}
+      />
+
+      <ScanDialog
+        open={scanOpen}
+        allowPlace
+        onClose={() => setScanOpen(false)}
+        onUse={(value, symbology, mode) => {
+          if (mode === 'text') placeScannedAsset(value, 'text')
+          else if (mode === 'barcode')
+            placeScannedAsset(value, 'barcode', symbology)
+          else if (mode === 'copy')
+            setStatus(`Copied “${value.slice(0, 40)}” — paste into a field or add text and paste`)
+          else if (mode === 'fill' && selected?.type === 'barcode') {
+            updateElement(selected.id, {
+              value,
+              ...(symbology ? { symbology } : {}),
+            })
+            setStatus(`Filled barcode with “${value.slice(0, 40)}”`)
+          }
+        }}
       />
 
       <ImportPicker

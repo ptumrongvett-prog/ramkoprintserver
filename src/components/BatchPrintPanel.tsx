@@ -2028,6 +2028,7 @@ export function BatchPrintPanel({
           target={
             formFields.find((f) => f.key === scanFieldKey)?.label ?? undefined
           }
+          allowPlace={false}
           onClose={() => setScanFieldKey(null)}
           onUse={(scanValue) => {
             if (scanFieldKey) {

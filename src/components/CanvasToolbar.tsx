@@ -22,6 +22,8 @@ type Props = {
   onAdd: (type: ElementType) => void
   /** Open symbology picker (optional — barcode still adds like text/box). */
   onPickBarcodeType?: () => void
+  /** Open Scan / OCR dialog — places result as text or barcode on the label. */
+  onScan?: () => void
   onDuplicate: () => void
   onPaste: () => void
   onDelete: () => void
@@ -50,6 +52,7 @@ export function CanvasToolbar({
   onAddBarcode,
   onAdd,
   onPickBarcodeType,
+  onScan,
   onDuplicate,
   onPaste,
   onDelete,
@@ -87,6 +90,16 @@ export function CanvasToolbar({
         <button type="button" className="mini-btn" onClick={() => onAdd('rfid')}>
           + RFID
         </button>
+        {onScan && (
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={onScan}
+            title="Scan a barcode photo — OCR digits if decode fails, then place as text or barcode"
+          >
+            Scan / OCR…
+          </button>
+        )}
         {onPickBarcodeType && (
           <button
             type="button"

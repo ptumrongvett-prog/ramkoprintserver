@@ -251,6 +251,7 @@ export function Inspector({
             <ScanDialog
               open={scanOpen}
               target="Barcode data"
+              allowPlace={false}
               onClose={() => setScanOpen(false)}
               onUse={(scanValue, symbology?: BarcodeSymbology) => {
                 onElementChange(selected.id, {

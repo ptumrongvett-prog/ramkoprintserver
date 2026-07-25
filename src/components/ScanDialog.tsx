@@ -2,12 +2,24 @@ import { useEffect, useRef, useState } from 'react'
 import type { BarcodeSymbology } from '../types/label'
 import { scanImage, type ScanResult } from '../lib/scan'
 
+export type ScanUseMode = 'fill' | 'text' | 'barcode' | 'copy'
+
 type Props = {
   open: boolean
   /** Optional label shown in the header (e.g. the field name being filled). */
   target?: string
+  /**
+   * When true (default), show "Add as text" / "Add as barcode" / "Copy" so the
+   * result lands on the canvas as a new asset. When false, only "Use value"
+   * (fill the calling field).
+   */
+  allowPlace?: boolean
   onClose: () => void
-  onUse: (value: string, symbology?: BarcodeSymbology) => void
+  onUse: (
+    value: string,
+    symbology: BarcodeSymbology | undefined,
+    mode: ScanUseMode,
+  ) => void
 }
 
 type Phase = 'idle' | 'camera' | 'scanning' | 'result' | 'error'
@@ -15,14 +27,22 @@ type Phase = 'idle' | 'camera' | 'scanning' | 'result' | 'error'
 /**
  * Scan a barcode from an uploaded photo or the camera. Decodes the symbol when
  * possible; otherwise OCRs the printed digits so the value is filled in either
- * way. The user can always correct the value before using it.
+ * way. The user can place the result on the canvas as text/barcode, copy it, or
+ * fill the field that opened the dialog.
  */
-export function ScanDialog({ open, target, onClose, onUse }: Props) {
+export function ScanDialog({
+  open,
+  target,
+  allowPlace = true,
+  onClose,
+  onUse,
+}: Props) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [preview, setPreview] = useState<string>('')
   const [result, setResult] = useState<ScanResult | null>(null)
   const [value, setValue] = useState('')
   const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -40,6 +60,7 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
       setResult(null)
       setValue('')
       setError('')
+      setCopied(false)
     }
   }, [open])
 
@@ -61,6 +82,7 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
   async function runScan(source: string | HTMLVideoElement, previewUrl: string) {
     setPhase('scanning')
     setError('')
+    setCopied(false)
     setPreview(previewUrl)
     try {
       const res = await scanImage(source)
@@ -99,7 +121,6 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
       })
       streamRef.current = stream
       setPhase('camera')
-      // Wait a tick so the video element mounts.
       requestAnimationFrame(() => {
         if (videoRef.current) {
           videoRef.current.srcObject = stream
@@ -122,6 +143,20 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
     const url = canvas.toDataURL('image/png')
     stopCamera()
     await runScan(url, url)
+  }
+
+  function apply(mode: ScanUseMode) {
+    const trimmed = value.trim()
+    if (!trimmed) return
+    if (mode === 'copy') {
+      void navigator.clipboard?.writeText(trimmed).then(() => {
+        setCopied(true)
+        onUse(trimmed, result?.symbology, 'copy')
+      })
+      return
+    }
+    onUse(trimmed, result?.symbology, mode)
+    onClose()
   }
 
   const badge =
@@ -158,7 +193,6 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
         </header>
 
         <div className="scan-body">
-          {/* Preview / camera area */}
           <div className="scan-stage">
             {phase === 'camera' ? (
               <video
@@ -172,7 +206,8 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
             ) : (
               <div className="scan-placeholder hint">
                 Upload a photo of the barcode, or use your camera. If the code
-                can’t be decoded, the printed digits are read instead.
+                can’t be decoded, the printed digits are read instead. Then add
+                the value as a text or barcode on the label.
               </div>
             )}
             {phase === 'scanning' && (
@@ -180,7 +215,6 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
             )}
           </div>
 
-          {/* Controls */}
           <div className="scan-controls">
             <input
               ref={fileRef}
@@ -220,7 +254,6 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
 
           {error && <p className="scan-error">{error}</p>}
 
-          {/* Result */}
           {result && result.text && (
             <div className="scan-result">
               <div className="scan-result-head">
@@ -236,11 +269,12 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
                   )}
               </div>
               <label className="scan-value-field">
-                <span className="hint">Value</span>
+                <span className="hint">Scanned text (edit before placing)</span>
                 <input
                   type="text"
                   value={value}
                   onChange={(e) => setValue(e.target.value)}
+                  autoFocus
                 />
               </label>
               {result.source === 'ocr' &&
@@ -260,6 +294,11 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
                     ))}
                   </div>
                 )}
+              <p className="hint scan-place-hint">
+                {allowPlace
+                  ? 'Choose where it goes: on the label as text or barcode, copy to paste later, or fill the field that opened this.'
+                  : 'Use value fills the field you were editing.'}
+              </p>
             </div>
           )}
         </div>
@@ -268,17 +307,55 @@ export function ScanDialog({ open, target, onClose, onUse }: Props) {
           <button type="button" className="btn btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!value.trim()}
-            onClick={() => {
-              onUse(value.trim(), result?.symbology)
-              onClose()
-            }}
-          >
-            Use value
-          </button>
+          {allowPlace && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                disabled={!value.trim()}
+                onClick={() => apply('copy')}
+                title="Copy to clipboard so you can paste as a new asset"
+              >
+                {copied ? 'Copied!' : 'Copy'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={!value.trim()}
+                onClick={() => apply('text')}
+              >
+                Add as text
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!value.trim()}
+                onClick={() => apply('barcode')}
+              >
+                Add as barcode
+              </button>
+            </>
+          )}
+          {!allowPlace && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!value.trim()}
+              onClick={() => apply('fill')}
+            >
+              Use value
+            </button>
+          )}
+          {allowPlace && target && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={!value.trim()}
+              onClick={() => apply('fill')}
+            >
+              Fill field
+            </button>
+          )}
         </footer>
       </div>
     </div>

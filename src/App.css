@@ -3286,9 +3286,13 @@ button.linkish {
 .scan-candidates .chip:hover {
   border-color: var(--color-accent, #2f6feb);
 }
+.scan-place-hint {
+  margin: 0;
+}
 .scan-footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--color-border);
