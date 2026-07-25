@@ -2,6 +2,13 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — Permanent Firebase Hosting UI
+
+### Added
+- Firebase Hosting on GCP project `a1-ramko-ai-agent` — permanent UI at **https://a1-ramko-ai-agent.web.app** (SPA rewrite to `index.html`).
+- `firebase.json` · `.firebaserc` · npm scripts `deploy` / `deploy:web` (`build` + `firebase deploy --only hosting`).
+- Docs (USER-GUIDE / STATUS / README): permanent URL, redeploy after GitHub push, honest note that master/relay still runs on the Mac.
+
 ## 2026-07-24 — Google OAuth setup finished (one manual step left)
 
 ### Added

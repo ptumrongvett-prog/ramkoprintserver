@@ -16,6 +16,8 @@
     "preview": "vite preview",
     "web:tunnel": "bash scripts/web-tunnel.sh",
     "dev:web": "bash scripts/web-tunnel.sh",
+    "deploy:web": "npm run build && npx firebase-tools deploy --only hosting --project a1-ramko-ai-agent",
+    "deploy": "npm run deploy:web",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"

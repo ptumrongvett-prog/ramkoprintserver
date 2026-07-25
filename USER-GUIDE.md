@@ -32,27 +32,47 @@ npm run dev          # web UI → http://localhost:1420
 | `npm run dev` | Day-to-day design + templates in the browser |
 | `npm run tauri:dev` | Desktop app — OS/Zebra drivers, watch folder, REST print API, direct TCP |
 | `npm run relay` | Master station — shared serials, templates, audit, browser → `:9100` print, Parts DB |
-| `npm run web:tunnel` | Temporary public UI link (Cloudflare → Vite; dies when Mac sleeps) |
-| `npm run build` | Production web build |
+| `npm run deploy` / `npm run deploy:web` | **Publish the permanent UI** to Firebase Hosting (`dist/` → web.app) |
+| `npm run web:tunnel` | Temporary public UI link (Cloudflare → Vite; dies when Mac sleeps) — prefer permanent URL below |
+| `npm run build` | Production web build (also runs inside `deploy`) |
 | `npm run smoke` / `npm run test:relay` | Headless checks (relay proves parallel serials never duplicate) |
 
 **Web day-to-day:** `npm run dev` alone is enough.  
 **Multi-station / never-repeat barcodes / browser network print:** also run `npm run relay` on one host and paste its URL under **Data & Print → Master server URL**.
 
-### Upload when working (GitHub)
+### Permanent public site (Firebase — share this)
 
-John’s path: **develop locally until it works, then upload**. No auto-deploy from GitHub is required.
+| | |
+|---|---|
+| **Permanent UI URL** | **https://a1-ramko-ai-agent.web.app** |
+| Also | `https://a1-ramko-ai-agent.firebaseapp.com` |
+| GCP / Firebase project | `a1-ramko-ai-agent` (`it@ramko.com`) |
 
-1. **Develop locally** — `npm run dev` (and desktop / relay / tunnels as above) until the change works.
-2. **When ready — commit + push** with **GitHub Desktop** (or `git`):
-   - Open the **Ramko-Track** repo in GitHub Desktop
-   - Review **Changes**
-   - Write a short summary → **Commit to main**
-   - **Push origin** (upload to GitHub)
-3. **What that does:** updates the GitHub repo — source of truth / backup of the code.
-4. **What that does *not* do:** a push alone does **not** refresh a Cloudflare quick-tunnel URL. The shared link only updates if this Mac is still running `npm run web:tunnel` (or you pull/rebuild and start the tunnel again). Sleep / stopped tunnel = old or dead link.
+This hosts the **UI only** (design, templates, login). It does **not** replace the Mac master/relay.
 
-Optional later: a hosted static deploy (e.g. Vercel from local `dist`) — see STATUS.md. Until then, the workflow is **upload when working**.
+**Still needs the Mac (or a later permanent relay):**
+
+- Shared serial allocation, Parts DB, audit, browser → `:9100` print
+- Google Sheet PrintTrace auto-append via relay `sheetsSync` + `gcloud`
+- Remote users must paste a **reachable Master server URL + token** in the app (token lives in gitignored `server/relay.config.json` — rotate = edit file + restart relay + update stations)
+
+### Upload when working (GitHub + redeploy)
+
+John’s path: **develop locally until it works → upload → redeploy the permanent site**.
+
+1. **Develop locally** — `npm run dev` (and desktop / relay as needed) until the change works.
+2. **Commit + push** with **GitHub Desktop** (or `git`) — backs up source on GitHub.
+3. **Redeploy the permanent UI** (from this Mac, logged into Firebase / gcloud as `it@ramko.com`):
+
+```bash
+cd ~/Documents/GitHub/Ramko-Track
+npm run deploy
+```
+
+That runs `npm run build` then `firebase deploy --only hosting` of `dist/`. Hard-refresh the browser if you still see an old build.
+
+4. **What push alone does *not* do:** update https://a1-ramko-ai-agent.web.app — you need step 3 (`npm run deploy`).
+5. Optional env at build time (gitignored `.env`): `VITE_GOOGLE_CLIENT_ID`, `VITE_MASTER_URL` — see `.env.example`. Leave unset unless you have a reachable relay URL / OAuth client ready; Mac sheets sync does not need the SPA client ID.
 
 ---
 

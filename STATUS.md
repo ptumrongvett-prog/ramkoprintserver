@@ -83,14 +83,14 @@ There is no API for creating a standard Web OAuth client — Google only exposes
 this in the Console, so it cannot be scripted. Everything else is already done:
 
 1. [Clients](https://console.cloud.google.com/auth/clients?project=a1-ramko-ai-agent) → **Create OAuth client** → Application type **Web application** (name it e.g. `Ramko Track Web`).
-2. **Authorized JavaScript origins** → Add URI twice: `http://localhost:1420` and `http://127.0.0.1:1420` (+ any tunnel origin later). Leave redirect URIs empty — GIS token flow does not use them.
+2. **Authorized JavaScript origins** → Add: `http://localhost:1420`, `http://127.0.0.1:1420`, `https://a1-ramko-ai-agent.web.app`, `https://a1-ramko-ai-agent.firebaseapp.com` (+ any tunnel origin). Leave redirect URIs empty — GIS token flow does not use them.
 3. **Create** → copy the **Client ID**, then:
 
    ```
    npm run set-google-client-id -- <paste-client-id>
    ```
 
-   (writes it to the gitignored `.env`; rejects a pasted secret). Restart `npm run dev`.
+   (writes it to the gitignored `.env`; rejects a pasted secret). Restart `npm run dev`. For the permanent site to include the client ID, also run `npm run deploy` after setting `.env`.
 4. Admin → Govern → Activity → **Connect Google** (it@ramko.com) once.
 
 Until the Client ID is set, Govern → Activity shows a "Connect requires setup"
@@ -120,52 +120,25 @@ Parts are a normal shared data source (no Controlled checkout / serial rules). O
 
 ### Upload when working (GitHub — John’s path)
 
-No auto-deploy from GitHub right now. Workflow: develop locally until it works → **commit + push** (GitHub Desktop or git) → code is backed up on GitHub. Push updates the repo; it does **not** by itself refresh a Cloudflare quick-tunnel URL (Mac must still be running the tunnel / pull+rebuild). Step-by-step: **[USER-GUIDE.md §2 → Upload when working](./USER-GUIDE.md)**.
+Workflow: develop locally until it works → **commit + push** (GitHub Desktop or git) → **`npm run deploy`** to refresh the permanent Firebase UI. Push alone backs up code on GitHub; it does **not** update https://a1-ramko-ai-agent.web.app. Step-by-step: **[USER-GUIDE.md §2 → Upload when working](./USER-GUIDE.md)**.
 
-### Cloud / shareable web link
-
-The UI can be hosted publicly (design, templates, login). LAN printers still need a **reachable relay** — a public UI alone cannot talk to `:9100` printers on the shop floor.
-
-**Current live share (2026-07-24 — quick tunnel; dies when this Mac sleeps / tunnel restarts):**
+### Permanent public UI (Firebase Hosting — share this)
 
 | | |
 |---|---|
-| **App (share this)** | `https://guarantee-dis-dialog-stylish.trycloudflare.com` |
-| Master / relay | `https://longer-playlist-wash-priced.trycloudflare.com` |
-| Local Vite | `http://127.0.0.1:1420` |
-| Local relay | `http://127.0.0.1:17777` |
+| **App (permanent — share this)** | **https://a1-ramko-ai-agent.web.app** |
+| Alias | `https://a1-ramko-ai-agent.firebaseapp.com` |
+| Project | GCP / Firebase `a1-ramko-ai-agent` (`it@ramko.com`) |
+| Config | `firebase.json` (SPA rewrite → `index.html`) · `.firebaserc` |
+| Redeploy | `npm run deploy` (= `npm run build` + `firebase deploy --only hosting`) |
 
-Stale — do not share: `arcade-style-publications-address…`, `storm-decrease-lean-patent…`, `https://clck.ru/3UwEu2` (old tunnels / captcha wall).
+**Honest split:** permanent UI ≠ permanent relay. Serials, Parts DB, audit, Sheet sync, and browser network print still need **`npm run relay` on the Mac** (or a later hosted relay) with a reachable Master URL + token for remote stations. Token is gitignored (`server/relay.config.json`); after rotate, restart relay and update every station.
 
-Popular shorteners (**is.gd / tinyurl / v.gd**) blacklist `*.trycloudflare.com`, and **clck.ru** captcha-walls external users — share the **full** trycloudflare URL, or deploy a permanent host (below). Chrome may also show a **“deceptive site”** interstitial on quick tunnels — expected; prefer a company domain for production. Keep the Mac awake (sleep kills the tunnel). Operator how-to: **[USER-GUIDE.md](./USER-GUIDE.md)**.
+Optional build-time `.env` (gitignored): `VITE_GOOGLE_CLIENT_ID`, `VITE_MASTER_URL` — see `.env.example`. Leave unset if OAuth/relay URL not ready; Mac `sheetsSync` does not need the SPA client ID. Add Firebase origins to the OAuth client when using Govern → Connect Google: `https://a1-ramko-ai-agent.web.app`, `https://a1-ramko-ai-agent.firebaseapp.com`.
 
-**Live share (preferred — HMR on every save):**
+Local defaults: Vite `http://127.0.0.1:1420` · relay `http://127.0.0.1:17777`.
 
-```bash
-npm run web:tunnel
-# → Cloudflare quick tunnel → Vite :1420 (src/ edits hot-update the public URL)
-# Prints full trycloudflare URL (shorteners usually reject these hosts)
-# Optional: VITE_MASTER_URL=https://…relay… npm run web:tunnel
-```
-
-Optional second tunnel for the running relay (`npm run relay` on `:17777`):
-
-```bash
-cloudflared tunnel --url http://localhost:17777
-```
-
-Teammates paste that relay HTTPS URL into **Master server URL**. Print only works if this host can still reach the printers on the LAN.
-
-**Static share (rebuild required):** `npm run build && npx serve dist -l 4173` then `cloudflared tunnel --url http://localhost:4173`.
-
-**Optional later — permanent host (Vercel):** `vercel.json` is ready (SPA fallback). Until then, prefer **upload when working** (GitHub backup) + local/tunnel as needed.
-
-```bash
-npx vercel login
-npx vercel --yes --prod
-```
-
-Repo stays private — deploy from local `dist` / CLI, no need to make the GitHub repo public. Named Cloudflare tunnels also keep a stable hostname.
+**Optional temporary tunnel (HMR demos only):** `npm run web:tunnel` → Cloudflare quick tunnel → Vite; dies when Mac sleeps. Prefer the permanent web.app URL for sharing. Optional second tunnel for relay: `cloudflared tunnel --url http://localhost:17777`.
 
 ---
 

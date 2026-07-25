@@ -17,6 +17,10 @@ dist-ssr
 .env.*
 !.env.example
 
+# Firebase CLI local debug
+firebase-debug.log
+.firebase/
+
 # Editor / OS
 .vscode/*
 !.vscode/extensions.json

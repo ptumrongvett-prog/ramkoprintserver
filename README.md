@@ -33,16 +33,18 @@ npm run dev
 
 Open **http://localhost:1420** (if the UI looks stale, stop whatever is on port 1420 and run `npm run dev` again).
 
-**Public live link** (Cloudflare tunnel → Vite HMR — updates on every save):
+**Permanent public UI** (Firebase Hosting — stays up without the Mac):
 
-```bash
-npm run web:tunnel
-```
+| | |
+|---|---|
+| **Share this** | **https://a1-ramko-ai-agent.web.app** |
+| Redeploy after UI changes | `npm run deploy` (build + Firebase Hosting) |
+
+Master/relay (serials, prints → Sheet, Parts DB) still runs on the Mac via `npm run relay` — permanent UI ≠ permanent relay. Temporary Cloudflare tunnel (`npm run web:tunnel`) is only for live Vite HMR demos.
 
 Templates and saved labels persist in the browser (`localStorage`). Import a BarTender
 `.zip` pack → **Save all as Ramko templates** (or Govern → Saved labels →
 **Import BarTender zip → Ramko templates**) so labels show under **Build → Templates**.
-
 ## Run (desktop — TCP, watch folder, REST API)
 
 ```bash
@@ -63,16 +65,16 @@ Browsers on the LAN can print to :9100, share serial counters, and sync the
 template library (`/templates`) without the desktop app. With no relay the app
 stays fully local-first. See **[server/README.md](./server/README.md)**.
 
-## Build
+## Build & deploy (permanent site)
 
 ```bash
-npm run build
+npm run build          # → dist/
+npm run deploy         # build + Firebase Hosting → https://a1-ramko-ai-agent.web.app
 ```
 
 ## Upload when working (GitHub)
 
-John’s path: develop locally until it works, then **commit + push** (GitHub Desktop or git). That updates the GitHub repo (source of truth / code backup). It does **not** by itself refresh a Cloudflare quick-tunnel URL. Full steps: **[USER-GUIDE.md → Upload when working](./USER-GUIDE.md)**. Optional hosted deploy later (Vercel) is noted in STATUS.md — not required for day-to-day.
-
+John’s path: develop locally until it works → **commit + push** (GitHub Desktop or git) → **`npm run deploy`** to refresh the permanent URL. Push alone backs up code; it does not update Firebase Hosting. Full steps: **[USER-GUIDE.md → Upload when working](./USER-GUIDE.md)**.
 ---
 
 ## What works now
