@@ -499,10 +499,6 @@
 /* —— Template library folders —— */
 .template-library {
   margin: 0 0 var(--space-5);
-  padding: var(--space-3);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
 }
 
 .template-library-head,
@@ -518,60 +514,61 @@
   justify-content: space-between;
 }
 
+/* Section labels in this rail are the small caps eyebrow set by `.templates h2`
+   ("STOCK TEMPLATES", "CUSTOM SIZE") — stay consistent with them. */
 .template-library-head h2 {
   margin: 0;
 }
 
-.library-eyebrow {
-  margin: 0 0 2px;
-  color: var(--color-text-muted);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+.library-lead {
+  margin: 0 0 var(--space-4);
 }
 
 .folder-create-row {
   flex-wrap: wrap;
-  margin: var(--space-3) 0;
+  margin: var(--space-2) 0 0;
 }
 
 /* Rail is ~230px wide: give the input the full row so its placeholder is
-   never clipped, and let the button wrap under it. */
+   never clipped, and let the buttons wrap under it. */
 .folder-create-row .input {
   min-width: 0;
   flex: 1 1 100%;
 }
 
-.folder-create-row .btn {
-  flex: 0 0 auto;
-  margin-left: auto;
+.folder-create-actions {
+  display: flex;
+  flex: 1 1 100%;
+  justify-content: flex-end;
+  gap: var(--space-1);
 }
 
-.folder-import-note,
+.folder-create-toggle {
+  margin-top: var(--space-2);
+  padding-left: var(--space-2);
+  color: var(--color-text-secondary);
+}
+
 .folder-empty {
   margin: var(--space-2) 0 0;
   color: var(--color-text-muted);
   font-size: var(--text-caption);
 }
 
+/* Rows are separated by hairlines inside the library card — no card-in-card. */
 .folder-list {
-  display: grid;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
+  margin-top: var(--space-5);
+  border-top: 1px solid var(--color-border);
 }
 
 .template-folder {
-  overflow: hidden;
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-subtle, var(--color-surface));
+  border-bottom: 1px solid var(--color-border);
 }
 
 .template-folder-head {
   flex-wrap: wrap;
-  min-height: 3rem;
-  padding: 0 var(--space-2) var(--space-2);
+  min-height: var(--control-h-lg);
+  padding: var(--space-1) 0 var(--space-2);
 }
 
 .template-folder-toggle {
@@ -637,8 +634,7 @@
 }
 
 .template-folder-body {
-  padding: 0 var(--space-3) var(--space-3);
-  border-top: 1px solid var(--color-border-default);
+  padding: 0 0 var(--space-3);
 }
 
 /* —— Imported Bartender pack (prominent selection) —— */
@@ -778,10 +774,10 @@
 
 .imported-size-section-title {
   margin: 0;
-  font-size: var(--text-h3);
+  font-size: var(--text-small);
   font-weight: var(--weight-semibold);
   color: var(--color-text-strong);
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-tight);
 }
 
 .imported-size-section-count {
@@ -796,11 +792,11 @@
 
 .imported-template-card {
   display: grid;
-  grid-template-columns: minmax(4.5rem, auto) 56px 1fr;
+  grid-template-columns: 56px minmax(0, 1fr);
   gap: var(--space-3);
   align-items: center;
   width: 100%;
-  padding: var(--space-3);
+  padding: var(--space-2);
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-md);
   background: var(--color-surface);
@@ -861,9 +857,9 @@
 }
 
 .imported-template-name {
-  font-size: var(--text-caption);
-  font-weight: var(--weight-medium);
-  color: var(--color-text-secondary, var(--color-text));
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

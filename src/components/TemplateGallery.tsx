@@ -108,6 +108,9 @@ export function TemplateGallery({
   const [folders, setFolders] = useState<TemplateFolder[]>(() => loadTemplateFolders())
   const [error, setError] = useState('')
   const [folderName, setFolderName] = useState('')
+  const [creatingFolder, setCreatingFolder] = useState(false)
+  /** Folder errors show next to the folder controls, not under Custom size. */
+  const [folderError, setFolderError] = useState('')
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
     () => new Set(loadTemplateFolders().map((folder) => folder.id)),
   )
@@ -190,14 +193,20 @@ export function TemplateGallery({
   const showLibrary = Boolean(onPickLibrary)
   const showImportCta = Boolean(onImportBartenderZip)
 
+  function closeFolderCreate() {
+    setCreatingFolder(false)
+    setFolderName('')
+    setFolderError('')
+  }
+
   function addFolder() {
     try {
       const folder = createTemplateFolder(folderName)
-      setFolderName('')
       setFolders(loadTemplateFolders())
       setExpandedFolders((current) => new Set(current).add(folder.id))
+      closeFolderCreate()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create folder')
+      setFolderError(err instanceof Error ? err.message : 'Could not create folder')
     }
   }
 
@@ -208,7 +217,7 @@ export function TemplateGallery({
       renameTemplateFolder(folder.id, name)
       refreshLibrary()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not rename folder')
+      setFolderError(err instanceof Error ? err.message : 'Could not rename folder')
     }
   }
 
@@ -225,7 +234,7 @@ export function TemplateGallery({
       deleteTemplateFolder(folder.id)
       refreshLibrary()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not delete folder')
+      setFolderError(err instanceof Error ? err.message : 'Could not delete folder')
     }
   }
 
@@ -241,27 +250,18 @@ export function TemplateGallery({
   return (
     <section className="templates">
       {showLibrary && (
-        <div className="template-library">
-          <div className="template-library-head">
-            <div>
-              <p className="library-eyebrow">Template library</p>
-              <h2>My template folders</h2>
-            </div>
-            <button type="button" className="btn btn-subtle btn-sm" onClick={refreshLibrary}>
+        <div className="template-library card">
+          <div className="template-library-head card-head">
+            <h2>Template library</h2>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={refreshLibrary}>
               Refresh
             </button>
           </div>
-          <p className="hint">
-            Organize imported label packs here. Folders are saved in this browser; expand one to browse by size.
-          </p>
-          <div className="folder-create-row">
-            <input className="input" value={folderName} placeholder="Folder name"
-              onChange={(e) => setFolderName(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') addFolder() }} />
-            <button type="button" className="btn btn-outline" onClick={addFolder}>New folder</button>
-          </div>
+          <div className="card-body">
+          <p className="hint library-lead">Imported label packs, saved in this browser.</p>
           {showImportCta && (
-            <label className={`btn btn-primary imported-zip-cta${importBusy ? ' is-disabled' : ''}`}>
+            <label className={`btn btn-primary imported-zip-cta${importBusy ? ' is-disabled' : ''}`}
+              title="Choose a label pack zip. Its filename becomes the folder name unless that folder already exists.">
               {importBusy ? 'Importing label pack…' : 'Import into a folder'}
               <input ref={zipInputRef} type="file" accept=".zip,application/zip,application/x-zip-compressed"
                 hidden disabled={importBusy}
@@ -277,7 +277,24 @@ export function TemplateGallery({
                 }} />
             </label>
           )}
-          <p className="folder-import-note">Choose a label pack zip in the file picker. Its filename becomes the folder name unless that folder already exists.</p>
+          {creatingFolder ? (
+            <div className="folder-create-row">
+              <input className="input" value={folderName} placeholder="Folder name" autoFocus
+                onChange={(e) => setFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') addFolder()
+                  if (e.key === 'Escape') closeFolderCreate()
+                }} />
+              <div className="folder-create-actions">
+                <button type="button" className="btn btn-ghost btn-sm" onClick={closeFolderCreate}>Cancel</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={addFolder}>Create</button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" className="btn btn-ghost btn-sm folder-create-toggle"
+              onClick={() => setCreatingFolder(true)}>+ New folder</button>
+          )}
+          {folderError && <p className="hint warn-hint">{folderError}</p>}
 
           <div className="folder-list">
             {folders.map((folder) => {
@@ -311,19 +328,19 @@ export function TemplateGallery({
                   </div>
                 </header>
                 {expanded && <div className="template-folder-body">
-                  {groups.length > 0 && <div className="imported-size-filters" role="toolbar" aria-label={`Filter ${folder.name} by label size`}>
+                  {groups.length > 1 && <div className="imported-size-filters" role="toolbar" aria-label={`Filter ${folder.name} by label size`}>
                     <button type="button" className={`imported-size-chip${filter === 'all' ? ' is-active' : ''}`} onClick={() => setFolderSizeFilters((state) => ({ ...state, [folder.id]: 'all' }))}>All</button>
                     {groups.map((group) => <button key={group.key} type="button" className={`imported-size-chip${filter === group.key ? ' is-active' : ''}`}
                       onClick={() => setFolderSizeFilters((state) => ({ ...state, [folder.id]: group.key }))}>{group.label}<span className="imported-size-chip-count">{group.entries.length}</span></button>)}
                   </div>}
                   {visible.map((group) => <section key={group.key} className="imported-size-section">
-                    <header className="imported-size-section-head"><h3 className="imported-size-section-title">{group.label}</h3><span className="imported-size-section-count">{group.entries.length} templates</span></header>
+                    <header className="imported-size-section-head"><h3 className="imported-size-section-title">{group.label}</h3><span className="imported-size-section-count">{group.entries.length} template{group.entries.length === 1 ? '' : 's'}</span></header>
                     <div className="imported-template-grid">{group.entries.map((entry) => {
                       const latest = entry.versions[0]; const doc = latest?.doc; const thumb = previewSrcFromDoc(doc); const size = entrySizeLabel(entry)
                       return <button key={entry.id} type="button" className={`imported-template-card${activeName === entry.name ? ' is-active' : ''}`} disabled={!doc || !onPickLibrary}
                         onClick={() => { if (doc && onPickLibrary) onPickLibrary(structuredClone(doc), entry) }}>
-                        <span className="imported-template-size">{size}</span><span className="imported-template-thumb" aria-hidden>{thumb ? <img src={thumb} alt="" /> : <span className="imported-size-badge">{size}</span>}</span>
-                        <span className="imported-template-meta"><span className="imported-template-name">{entry.name}</span><span className="imported-template-blurb">v{latest?.version ?? 1}{doc ? ` · ${doc.size.w.toFixed(1)}×${doc.size.h.toFixed(1)} mm` : ''}</span></span>
+                        <span className="imported-template-thumb" aria-hidden>{thumb ? <img src={thumb} alt="" /> : <span className="imported-size-badge">{size}</span>}</span>
+                        <span className="imported-template-meta"><span className="imported-template-name">{entry.name}</span><span className="imported-template-blurb">{size} · v{latest?.version ?? 1}</span></span>
                       </button>
                     })}</div>
                   </section>)}
@@ -331,6 +348,7 @@ export function TemplateGallery({
                 </div>}
               </section>
             })}
+          </div>
           </div>
         </div>
       )}
