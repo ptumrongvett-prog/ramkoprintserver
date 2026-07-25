@@ -64,8 +64,9 @@ import {
   setSession,
   type AccessSession,
 } from './lib/accessControl'
-import { appendAudit } from './lib/audit'
+import { appendAudit, type AuditMeta } from './lib/audit'
 import { pushAuditEntryOptional } from './lib/auditSync'
+import { stationName } from './lib/relay'
 import { EnterprisePanel } from './components/EnterprisePanel'
 import { LoginGate } from './components/LoginGate'
 import './App.css'
@@ -218,21 +219,35 @@ export default function App() {
     if (opts?.announce) setStatus(opts.announce)
   }
 
-  function audit(action: Parameters<typeof appendAudit>[0]['action'], detail: string) {
+  function audit(
+    action: Parameters<typeof appendAudit>[0]['action'],
+    detail: string,
+    meta?: AuditMeta,
+  ) {
     const s = effectiveSession()
-    const entries = appendAudit({ user: s.name, role: s.role, action, detail })
+    const entries = appendAudit({
+      user: s.name,
+      role: s.role,
+      action,
+      detail,
+      station: stationName(),
+      meta,
+    })
     pushAuditEntryOptional(entries[0]!)
   }
 
   function handleLoggedIn(s: AccessSession) {
     setSession(s)
     setAuthTick((t) => t + 1)
-    appendAudit({
+    const entries = appendAudit({
       user: s.name,
       role: s.role,
       action: 'login',
-      detail: 'password login',
+      detail: `password login · station ${stationName()}`,
+      station: stationName(),
+      meta: { hostname: stationName(), success: true },
     })
+    pushAuditEntryOptional(entries[0]!)
     setStatus(`Signed in as ${s.name}`)
   }
 
@@ -1061,7 +1076,7 @@ export default function App() {
                 onStatus={setStatus}
                 onInsertField={insertField}
                 externalRows={erpRows}
-                onAudit={(action, detail) => audit(action, detail)}
+                onAudit={(action, detail, meta) => audit(action, detail, meta)}
                 onApplyBarcodeValue={(value) => {
                   if (selected?.type === 'barcode') {
                     updateElement(selected.id, { value })

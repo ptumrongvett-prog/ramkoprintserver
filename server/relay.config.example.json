@@ -3,8 +3,11 @@
   "host": "0.0.0.0",
   "stateFile": "./data/ramko-state.json",
   "partsFile": "./data/parts-master.json",
+  "auditDir": "./data/audit",
   "allowOrigin": "*",
   "token": "",
+  "auditKey": "",
+  "auditLimitBytes": 524288000,
   "printTimeoutMs": 8000,
   "printers": [
     {

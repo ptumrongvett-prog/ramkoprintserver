@@ -100,6 +100,8 @@ export const ROLE_PERMS: Record<
     govern: boolean
     /** Master parts database (Govern) — not public; relay + sign-in. */
     parts: boolean
+    /** Indefinite research audit (login/print archive) — admin only. */
+    research: boolean
     manageUsers: boolean
   }
 > = {
@@ -109,6 +111,7 @@ export const ROLE_PERMS: Record<
     automation: true,
     govern: true,
     parts: true,
+    research: true,
     manageUsers: true,
   },
   designer: {
@@ -117,6 +120,7 @@ export const ROLE_PERMS: Record<
     automation: true,
     govern: true,
     parts: true,
+    research: false,
     manageUsers: false,
   },
   operator: {
@@ -125,6 +129,7 @@ export const ROLE_PERMS: Record<
     automation: true,
     govern: false,
     parts: false,
+    research: false,
     manageUsers: false,
   },
   viewer: {
@@ -133,6 +138,7 @@ export const ROLE_PERMS: Record<
     automation: false,
     govern: true,
     parts: false,
+    research: false,
     manageUsers: false,
   },
 }

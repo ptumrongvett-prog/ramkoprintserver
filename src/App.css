@@ -2432,6 +2432,29 @@
   color: var(--color-text-muted);
 }
 
+.govern-research-filters {
+  align-items: flex-end;
+  margin-bottom: var(--space-3);
+}
+
+.govern-kind {
+  display: inline-block;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  margin-right: 0.35rem;
+  color: var(--color-text-muted);
+}
+
+.govern-kind-login {
+  color: var(--color-text-strong);
+}
+
+.govern-kind-print {
+  color: var(--color-accent, #0b6e4f);
+}
+
 .govern-library-list li {
   display: grid;
   gap: var(--space-2);

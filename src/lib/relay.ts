@@ -84,6 +84,16 @@ export type RelayHealth = {
     count: number
     updatedAt: string
   }
+  research?: {
+    bytes: number
+    limitBytes: number
+    entryCount: number
+    files: number
+    encrypted: boolean
+    warn: boolean
+    warnLarge?: boolean
+    message: string
+  }
 }
 
 export type RelayPrinter = {
@@ -595,14 +605,165 @@ export async function heartbeatRelayTemplate(
   )
 }
 
+const AUDIT_QUEUE_KEY = 'ramko-relay-audit-queue-v1'
+const AUDIT_QUEUE_MAX = 500
+
+function loadAuditQueue(): AuditEntry[] {
+  try {
+    const raw = localStorage.getItem(AUDIT_QUEUE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as AuditEntry[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function saveAuditQueue(entries: AuditEntry[]) {
+  try {
+    localStorage.setItem(
+      AUDIT_QUEUE_KEY,
+      JSON.stringify(entries.slice(-AUDIT_QUEUE_MAX)),
+    )
+  } catch {
+    /* quota — drop oldest half */
+    try {
+      localStorage.setItem(
+        AUDIT_QUEUE_KEY,
+        JSON.stringify(entries.slice(-Math.floor(AUDIT_QUEUE_MAX / 2))),
+      )
+    } catch {
+      /* give up */
+    }
+  }
+}
+
+/** Keep a pending entry until the master acknowledges POST /audit. */
+export function queueRelayAudit(entry: AuditEntry): void {
+  const q = loadAuditQueue()
+  if (q.some((e) => e.id === entry.id)) return
+  q.push(entry)
+  saveAuditQueue(q)
+}
+
 /** Fire-and-forget audit mirror — never blocks or breaks the caller. */
-export function pushRelayAudit(entries: AuditEntry[], cfg: RelayConfig = loadRelayConfig()): void {
+export function pushRelayAudit(
+  entries: AuditEntry[],
+  cfg: RelayConfig = loadRelayConfig(),
+): void {
   if (!cfg.url || !entries.length) return
-  void relayFetch('/audit', { method: 'POST', body: JSON.stringify({ entries }) }, cfg).catch(
-    () => {
-      /* audit is best-effort; serials are the thing we block on */
-    },
+  for (const e of entries) queueRelayAudit(e)
+  void flushRelayAuditQueue(cfg)
+}
+
+/** Retry queued research events when the master is reachable. */
+export async function flushRelayAuditQueue(
+  cfg: RelayConfig = loadRelayConfig(),
+): Promise<{ sent: number }> {
+  if (!cfg.url) return { sent: 0 }
+  const q = loadAuditQueue()
+  if (!q.length) return { sent: 0 }
+  try {
+    await relayFetch(
+      '/audit',
+      { method: 'POST', body: JSON.stringify({ entries: q }), timeoutMs: 8000 },
+      cfg,
+    )
+    saveAuditQueue([])
+    return { sent: q.length }
+  } catch {
+    return { sent: 0 }
+  }
+}
+
+export type ResearchAuditQuery = {
+  action?: string
+  user?: string
+  since?: string
+  until?: string
+  q?: string
+  offset?: number
+  limit?: number
+}
+
+export type ResearchAuditPage = {
+  ok: boolean
+  entries: AuditEntry[]
+  total: number
+  offset: number
+  limit: number
+  dir?: string
+  files?: string[] | number
+  bytes?: number
+  limitBytes?: number
+  entryCount?: number
+  encrypted?: boolean
+  warn?: boolean
+  warnLarge?: boolean
+  warnBytes?: number
+  message?: string
+}
+
+/** Paginated indefinite research log from the master (JSONL on disk). */
+export async function fetchResearchAudit(
+  query: ResearchAuditQuery = {},
+  cfg: RelayConfig = loadRelayConfig(),
+): Promise<ResearchAuditPage> {
+  const params = new URLSearchParams()
+  if (query.action) params.set('action', query.action)
+  if (query.user) params.set('user', query.user)
+  if (query.since) params.set('since', query.since)
+  if (query.until) params.set('until', query.until)
+  if (query.q) params.set('q', query.q)
+  if (query.offset != null) params.set('offset', String(query.offset))
+  if (query.limit != null) params.set('limit', String(query.limit))
+  const qs = params.toString()
+  return relayFetch<ResearchAuditPage>(
+    `/audit/research${qs ? `?${qs}` : ''}`,
+    { timeoutMs: 15000 },
+    cfg,
   )
+}
+
+/** Download full research export (CSV / JSON / JSONL) from the master. */
+export async function exportResearchAudit(
+  opts: ResearchAuditQuery & { format?: 'csv' | 'json' | 'jsonl' } = {},
+  cfg: RelayConfig = loadRelayConfig(),
+): Promise<{ blob: Blob; filename: string; warnLarge: boolean }> {
+  if (!cfg.url) throw new Error('Master server URL required to export research log')
+  const params = new URLSearchParams()
+  params.set('format', opts.format || 'csv')
+  if (opts.action) params.set('action', opts.action)
+  if (opts.user) params.set('user', opts.user)
+  if (opts.since) params.set('since', opts.since)
+  if (opts.until) params.set('until', opts.until)
+  if (opts.q) params.set('q', opts.q)
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 60000)
+  const headers: Record<string, string> = { Accept: '*/*', 'Cache-Control': 'no-store' }
+  if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`
+  try {
+    const res = await fetch(`${cfg.url}/audit/research/export?${params}`, {
+      headers,
+      signal: controller.signal,
+      cache: 'no-store',
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => null)
+      throw new Error(
+        (err as { error?: string } | null)?.error ?? `Export failed HTTP ${res.status}`,
+      )
+    }
+    const disposition = res.headers.get('Content-Disposition') || ''
+    const match = /filename="([^"]+)"/.exec(disposition)
+    const filename = match?.[1] || `ramko-research-audit.${opts.format || 'csv'}`
+    const warnLarge = res.headers.get('X-Ramko-Research-Warn-Large') === '1'
+    const blob = await res.blob()
+    return { blob, filename, warnLarge }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Stable-ish label for this browser, used as the "who took it" hint. */

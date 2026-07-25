@@ -23,6 +23,7 @@ import {
   getAuditSyncUrl,
   getLastAuditSyncAt,
   loadSsoConfig,
+  pushAuditEntryOptional,
   saveSsoConfig,
   setAuditSyncToken,
   setAuditSyncUrl,
@@ -77,6 +78,8 @@ import {
   builtInMasterUrl,
   checkRelayHealth,
   detectLocalRelay,
+  exportResearchAudit,
+  fetchResearchAudit,
   fetchRelayCounters,
   isMasterBound,
   isMasterLocked,
@@ -86,7 +89,9 @@ import {
   masterStatusLabel,
   peekCentralNext,
   saveRelayConfig,
+  stationName,
   type RelayConfig,
+  type ResearchAuditPage,
 } from '../lib/relay'
 import { counterIdForDoc, formatSerialValue } from '../lib/serial'
 import {
@@ -127,7 +132,7 @@ const VIEWS: { id: GovernView; label: string; blurb: string }[] = [
   {
     id: 'activity',
     label: 'Activity',
-    blurb: 'Who did what — prints, saves, imports',
+    blurb: 'Research audit — logins & prints (admin)',
   },
   {
     id: 'saved',
@@ -170,11 +175,27 @@ function actionLabel(action: string): string {
     automation_run: 'Automation',
     permission_denied: 'Blocked',
     settings: 'Settings',
-    clear_log: 'Cleared log',
+    clear_log: 'Cleared local recent',
     login: 'Signed in',
+    login_failed: 'Sign-in failed',
     logout: 'Signed out',
   }
   return map[action] ?? action
+}
+
+function kindBadge(action: string): 'login' | 'print' | 'other' {
+  if (action === 'login' || action === 'login_failed' || action === 'logout') {
+    return 'login'
+  }
+  if (action === 'print' || action === 'reprint') return 'print'
+  return 'other'
+}
+
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 1024) return `${n || 0} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 export function EnterprisePanel({
@@ -193,9 +214,23 @@ export function EnterprisePanel({
   const [library, setLibrary] = useState<LibraryEntry[]>(() => loadLibrary())
   const [relayCfg, setRelayCfg] = useState<RelayConfig>(() => loadRelayConfig())
   const relayShared = isRelayConfigured(relayCfg)
+  const canResearch = can(session, 'research')
   const [masterKind, setMasterKind] = useState<'linked' | 'offline' | 'unlinked'>(
     () => (isMasterBound(relayCfg) ? 'linked' : 'unlinked'),
   )
+  const [research, setResearch] = useState<ResearchAuditPage | null>(null)
+  const [researchLoading, setResearchLoading] = useState(false)
+  const [researchErr, setResearchErr] = useState('')
+  const [filterAction, setFilterAction] = useState<'all' | 'login' | 'print'>('all')
+  const [filterUser, setFilterUser] = useState('')
+  const [filterQ, setFilterQ] = useState('')
+  const [filterSince, setFilterSince] = useState('')
+  const [sizeAlert, setSizeAlert] = useState<{
+    warn: boolean
+    message: string
+    bytes: number
+    limitBytes: number
+  } | null>(null)
   const [rules, setRules] = useState<AutomationRule[]>(() =>
     loadAutomationRules(),
   )
@@ -254,8 +289,19 @@ export function EnterprisePanel({
         setRelayCfg(cfg)
       }
       try {
-        await checkRelayHealth(cfg)
-        if (!cancelled) setMasterKind('linked')
+        const health = await checkRelayHealth(cfg)
+        if (!cancelled) {
+          setMasterKind('linked')
+          const r = health.research
+          if (r) {
+            setSizeAlert({
+              warn: Boolean(r.warn || r.warnLarge),
+              message: r.message || '',
+              bytes: Number(r.bytes) || 0,
+              limitBytes: Number(r.limitBytes) || 0,
+            })
+          }
+        }
       } catch {
         if (!cancelled) setMasterKind('offline')
       }
@@ -265,6 +311,50 @@ export function EnterprisePanel({
       cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    if (!canResearch || view !== 'activity' || masterKind !== 'linked') return
+    let cancelled = false
+    setResearchLoading(true)
+    setResearchErr('')
+    void fetchResearchAudit({
+      action: filterAction === 'all' ? undefined : filterAction,
+      user: filterUser.trim() || undefined,
+      q: filterQ.trim() || undefined,
+      since: filterSince ? new Date(filterSince).toISOString() : undefined,
+      limit: 200,
+      offset: 0,
+    })
+      .then((page) => {
+        if (cancelled) return
+        setResearch(page)
+        setSizeAlert({
+          warn: Boolean(page.warn || page.warnLarge),
+          message: page.message || '',
+          bytes: Number(page.bytes) || 0,
+          limitBytes: Number(page.limitBytes) || 0,
+        })
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setResearch(null)
+        setResearchErr(err instanceof Error ? err.message : 'Could not load research log')
+      })
+      .finally(() => {
+        if (!cancelled) setResearchLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    canResearch,
+    view,
+    masterKind,
+    filterAction,
+    filterUser,
+    filterQ,
+    filterSince,
+  ])
 
   useEffect(() => {
     const onChange = () => setLibrary(loadLibrary())
@@ -330,14 +420,40 @@ export function EnterprisePanel({
     detail: string,
   ) {
     const s = effectiveSession()
-    setAudit(
-      appendAudit({
-        user: s.name,
-        role: s.role,
-        action,
-        detail,
-      }),
-    )
+    const entries = appendAudit({
+      user: s.name,
+      role: s.role,
+      action,
+      detail,
+      station: stationName(),
+    })
+    setAudit(entries)
+    pushAuditEntryOptional(entries[0]!)
+  }
+
+  async function downloadResearch(format: 'csv' | 'json' | 'jsonl') {
+    try {
+      const { blob, filename, warnLarge } = await exportResearchAudit({
+        format,
+        action: filterAction === 'all' ? undefined : filterAction,
+        user: filterUser.trim() || undefined,
+        q: filterQ.trim() || undefined,
+        since: filterSince ? new Date(filterSince).toISOString() : undefined,
+      })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      a.click()
+      URL.revokeObjectURL(url)
+      onStatus(
+        warnLarge
+          ? `Exported ${filename} — research log is over the soft size limit (not deleted)`
+          : `Exported ${filename}`,
+      )
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Export failed')
+    }
   }
 
   async function handleChangeOwnPassword() {
@@ -704,57 +820,191 @@ export function EnterprisePanel({
 
       <p className="govern-view-blurb">{activeView.blurb}</p>
 
+      {canResearch && sizeAlert?.warn && (
+        <p className="govern-note" role="alert">
+          <strong>Research log size alert:</strong>{' '}
+          {sizeAlert.message ||
+            `${formatBytes(sizeAlert.bytes)} of ${formatBytes(sizeAlert.limitBytes)} soft limit. Export/archive manually — nothing is auto-deleted.`}
+        </p>
+      )}
+
       {view === 'activity' && (
         <section className="govern-card">
-          <h3>Activity log</h3>
-          <p className="section-lead">
-            A simple history on this computer — prints, saves, imports.
-          </p>
-          <div className="govern-actions">
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() => {
-                downloadText(exportAuditCsv(audit), 'ramko-audit.csv')
-                onStatus('Downloaded activity CSV')
-              }}
-            >
-              Download CSV
-            </button>
-            <button
-              type="button"
-              className="btn btn-subtle"
-              onClick={() => {
-                clearAuditLog()
-                setAudit([])
-                log('clear_log', 'audit cleared')
-              }}
-            >
-              Clear history
-            </button>
-          </div>
-          <ul className="govern-activity-list">
-            {audit.slice(0, 50).map((e) => (
-              <li key={e.id}>
-                <div className="govern-activity-main">
-                  <strong>{actionLabel(e.action)}</strong>
-                  <span>{e.detail}</span>
-                </div>
-                <div className="govern-activity-meta">
-                  {e.user} · {new Date(e.at).toLocaleString()}
-                </div>
-              </li>
-            ))}
-            {!audit.length && (
-              <li className="hint">Nothing yet — print or save a label first.</li>
-            )}
-          </ul>
-          <p className="hint">
-            Recent printer jobs: {printLog.length}
-            {printLog[0]
-              ? ` · last “${printLog[0].labelName}” — reprint from Data & Print`
-              : ''}
-          </p>
+          <h3>Research audit</h3>
+          {!canResearch ? (
+            <p className="section-lead">
+              Only an <strong>admin</strong> can open the research archive
+              (logins, prints, exports). Ask an admin if you need a report.
+            </p>
+          ) : (
+            <>
+              <p className="section-lead">
+                Indefinite login &amp; print history on the master relay
+                (<code>server/data/audit/</code>). Never auto-deleted. Local
+                recent list below is a short cache only.
+              </p>
+              {sizeAlert?.warn && (
+                <p className="govern-note" role="alert">
+                  <strong>Size alert:</strong> {sizeAlert.message ||
+                    `Research log is ${formatBytes(sizeAlert.bytes)} (soft limit ${formatBytes(sizeAlert.limitBytes)}). Export/archive manually — nothing is deleted.`}
+                </p>
+              )}
+              {masterKind !== 'linked' && (
+                <p className="hint">
+                  Link Master server URL (with token) for the full research
+                  archive. Until then, only this station’s recent events are
+                  shown.
+                </p>
+              )}
+              {masterKind === 'linked' && !relayCfg.token.trim() && (
+                <p className="hint">
+                  Tip: set a relay <strong>token</strong> before any internet
+                  tunnel, and <code>auditKey</code> on the master for AES-GCM
+                  encryption at rest.
+                </p>
+              )}
+              <div className="govern-actions govern-research-filters">
+                <label className="field-stack govern-field">
+                  Type
+                  <select
+                    className="input"
+                    value={filterAction}
+                    onChange={(e) =>
+                      setFilterAction(e.target.value as 'all' | 'login' | 'print')
+                    }
+                  >
+                    <option value="all">All</option>
+                    <option value="login">Login</option>
+                    <option value="print">Print</option>
+                  </select>
+                </label>
+                <label className="field-stack govern-field">
+                  User
+                  <input
+                    className="input"
+                    value={filterUser}
+                    onChange={(e) => setFilterUser(e.target.value)}
+                    placeholder="name"
+                  />
+                </label>
+                <label className="field-stack govern-field">
+                  Since
+                  <input
+                    className="input"
+                    type="date"
+                    value={filterSince}
+                    onChange={(e) => setFilterSince(e.target.value)}
+                  />
+                </label>
+                <label className="field-stack govern-field">
+                  Search
+                  <input
+                    className="input"
+                    value={filterQ}
+                    onChange={(e) => setFilterQ(e.target.value)}
+                    placeholder="sku, label, detail…"
+                  />
+                </label>
+              </div>
+              <div className="govern-actions">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={masterKind !== 'linked'}
+                  onClick={() => void downloadResearch('csv')}
+                >
+                  Export CSV
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={masterKind !== 'linked'}
+                  onClick={() => void downloadResearch('json')}
+                >
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-subtle"
+                  onClick={() => {
+                    downloadText(exportAuditCsv(audit), 'ramko-local-recent.csv')
+                    onStatus('Downloaded local recent CSV (not full archive)')
+                  }}
+                >
+                  Local recent CSV
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-subtle"
+                  onClick={() => {
+                    clearAuditLog()
+                    setAudit([])
+                    log('clear_log', 'local recent cleared (research archive untouched)')
+                  }}
+                >
+                  Clear local recent
+                </button>
+              </div>
+              {researchLoading && <p className="hint">Loading research log…</p>}
+              {researchErr && <p className="login-error">{researchErr}</p>}
+              {research && (
+                <p className="hint">
+                  Master archive: {research.total} matching ·{' '}
+                  {formatBytes(Number(research.bytes) || 0)}
+                  {research.encrypted ? ' · encrypted at rest' : ''}
+                  {sizeAlert && !sizeAlert.warn
+                    ? ` · ${sizeAlert.message}`
+                    : ''}
+                </p>
+              )}
+              <ul className="govern-activity-list">
+                {(research?.entries?.length
+                  ? research.entries
+                  : masterKind === 'linked'
+                    ? []
+                    : audit.slice(0, 50)
+                ).map((e) => {
+                  const kind = kindBadge(e.action)
+                  return (
+                    <li key={e.id}>
+                      <div className="govern-activity-main">
+                        <strong>
+                          <span className={`govern-kind govern-kind-${kind}`}>
+                            {kind === 'login'
+                              ? 'Login'
+                              : kind === 'print'
+                                ? 'Print'
+                                : 'Event'}
+                          </span>{' '}
+                          {actionLabel(e.action)}
+                        </strong>
+                        <span>{e.detail}</span>
+                      </div>
+                      <div className="govern-activity-meta">
+                        {e.user}
+                        {e.role ? ` (${e.role})` : ''}
+                        {e.station ? ` · ${e.station}` : ''} ·{' '}
+                        {new Date(e.at).toLocaleString()}
+                        {e.meta?.success === false ? ' · failed' : ''}
+                      </div>
+                    </li>
+                  )
+                })}
+                {!researchLoading &&
+                  !(research?.entries?.length || (!relayShared && audit.length)) && (
+                    <li className="hint">
+                      Nothing yet — sign in or print a label with Master linked.
+                    </li>
+                  )}
+              </ul>
+              <p className="hint">
+                Recent printer jobs on this PC: {printLog.length}
+                {printLog[0]
+                  ? ` · last “${printLog[0].labelName}” — reprint from Data & Print`
+                  : ''}
+              </p>
+            </>
+          )}
         </section>
       )}
 

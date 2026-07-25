@@ -29,7 +29,10 @@ dist-ssr
 *.sw?
 
 # Relay: central state file + per-site printer config (see server/README.md)
-server/data/
+server/data/**
+!server/data/audit/
+server/data/audit/**
+!server/data/audit/.gitkeep
 server/relay.config.json
 
 # Tauri / Rust

@@ -84,6 +84,7 @@ import {
   loadPrintLog,
   type PrintLogEntry,
 } from '../lib/printLog'
+import { summarizePrintRows, type AuditMeta } from '../lib/audit'
 import {
   finalizeWatchFile,
   getPrintApiStatus,
@@ -121,8 +122,12 @@ type Props = {
   onApplyBarcodeValue: (value: string) => void
   /** Rows pushed from ERP connector (Govern tab). */
   externalRows?: DataRow[] | null
-  /** Who/what/when for Govern audit trail */
-  onAudit?: (action: 'print' | 'reprint', detail: string) => void
+  /** Who/what/when for Govern audit trail (+ research meta on the master) */
+  onAudit?: (
+    action: 'print' | 'reprint',
+    detail: string,
+    meta?: AuditMeta,
+  ) => void
 }
 
 export function BatchPrintPanel({
@@ -796,6 +801,7 @@ export function BatchPrintPanel({
     copies: number,
     rows: DataRow[],
     note?: string,
+    success = true,
   ) {
     setLog(
       appendPrintLog({
@@ -808,15 +814,46 @@ export function BatchPrintPanel({
         note,
       }),
     )
+    const rowMeta = summarizePrintRows(rows)
+    const target = `${host}:${port}`
     onAudit?.(
       'print',
-      `${doc.name} · ${method} · ${copies} label(s)${note ? ` · ${note}` : ''}`,
+      `${success ? '' : 'FAILED · '}${doc.name} · ${method} · ${copies} label(s) · ${target}${note ? ` · ${note}` : ''}${rowMeta.rowsSummary ? ` · ${rowMeta.rowsSummary}` : ''}`,
+      {
+        labelName: doc.name,
+        method,
+        copies,
+        host,
+        port,
+        printer: target,
+        success,
+        ...rowMeta,
+      },
     )
     try {
       registerFromPrintRows(rows, { note: `print:${method}` })
     } catch {
       /* ledger optional */
     }
+  }
+
+  function auditPrintFailure(method: string, err: unknown, copies = 0) {
+    const why = err instanceof Error ? err.message : String(err)
+    const target = `${host}:${port}`
+    onAudit?.(
+      'print',
+      `FAILED · ${doc.name} · ${method} · ${target} · ${why}`,
+      {
+        labelName: doc.name,
+        method,
+        copies,
+        host,
+        port,
+        printer: target,
+        success: false,
+        rowsSummary: why.slice(0, 200),
+      },
+    )
   }
 
   /** Preview/count only — does not advance the durable counter. */
@@ -962,6 +999,7 @@ export function BatchPrintPanel({
         `Sent ${rows.length} label(s) via ${sent.method === 'relay' ? 'central server' : 'TCP'} → ${sent.detail}`,
       )
     } catch (err) {
+      auditPrintFailure('tcp', err)
       onStatus(err instanceof Error ? err.message : 'TCP print failed')
     } finally {
       setBusy(false)
@@ -981,6 +1019,7 @@ export function BatchPrintPanel({
       logJob('tcp', payload, rows.length, rows, detail)
       onStatus(`Sent ${rows.length} label(s) — ${detail}`)
     } catch (err) {
+      auditPrintFailure('usb-serial', err)
       onStatus(err instanceof Error ? err.message : 'USB serial print failed')
     } finally {
       setBusy(false)
@@ -1016,6 +1055,7 @@ export function BatchPrintPanel({
       logJob('tcp', payload, rows.length, rows, `os-driver:${target}`)
       onStatus(`Sent ${rows.length} label(s) via OS driver → ${target}`)
     } catch (err) {
+      auditPrintFailure('os-driver', err)
       onStatus(err instanceof Error ? err.message : 'OS driver print failed')
     } finally {
       setBusy(false)
@@ -1046,6 +1086,7 @@ export function BatchPrintPanel({
         `Printed ${rows.length} label(s) via ${result.method} (${result.detail})`,
       )
     } catch (err) {
+      auditPrintFailure(printerConn || 'print', err)
       onStatus(err instanceof Error ? err.message : 'Print failed')
     } finally {
       setBusy(false)
@@ -1089,6 +1130,7 @@ export function BatchPrintPanel({
       logJob('browser-print', zpl, rows.length, rows, name)
       onStatus(`Sent ${rows.length} labels via Browser Print → ${name}`)
     } catch (err) {
+      auditPrintFailure('browser-print', err)
       onStatus(err instanceof Error ? err.message : 'Browser Print failed')
     } finally {
       setBusy(false)
@@ -1111,9 +1153,20 @@ export function BatchPrintPanel({
             note: `reprint of ${entry.id}`,
           }),
         )
+        const target = `${entry.host || host}:${entry.port || port}`
         onAudit?.(
           'reprint',
-          `${entry.labelName} · reprint of ${entry.id} · ${entry.copies} label(s)`,
+          `${entry.labelName} · reprint of ${entry.id} · ${entry.copies} label(s) · ${target}`,
+          {
+            labelName: entry.labelName,
+            method: 'tcp',
+            copies: entry.copies,
+            host: entry.host || host,
+            port: entry.port || port,
+            printer: target,
+            success: true,
+            rowsSummary: `reprint of ${entry.id}`,
+          },
         )
         onStatus(`Reprinted ${entry.copies} label(s)`)
       } else {
@@ -1121,6 +1174,7 @@ export function BatchPrintPanel({
         onStatus('Desktop required for TCP reprint — downloaded ZPL instead')
       }
     } catch (err) {
+      auditPrintFailure('reprint', err, entry.copies)
       onStatus(err instanceof Error ? err.message : 'Reprint failed')
     } finally {
       setBusy(false)

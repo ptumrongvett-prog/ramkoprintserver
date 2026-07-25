@@ -115,10 +115,24 @@ const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ramko-relay-test-'))
 const stateFile = path.join(dataDir, 'ramko-state.json')
 const port = await freePort()
 const base = `http://127.0.0.1:${port}`
+const RELAY_BIN = path.join(ROOT, 'server', 'relay.mjs')
+/** Clear site config token/auditKey so unauthenticated LAN tests stay green. */
+function openRelayArgs(extra: string[] = []) {
+  return [
+    RELAY_BIN,
+    '--host',
+    '127.0.0.1',
+    '--token',
+    '',
+    '--audit-key',
+    '',
+    ...extra,
+  ]
+}
 
 const relay = spawn(
   process.execPath,
-  [path.join(ROOT, 'server', 'relay.mjs'), '--port', String(port), '--host', '127.0.0.1', '--state', stateFile],
+  openRelayArgs(['--port', String(port), '--state', stateFile]),
   { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
 )
 let relayLog = ''
@@ -234,7 +248,7 @@ try {
   await new Promise((r) => relay.once('exit', r))
   const relay2 = spawn(
     process.execPath,
-    [path.join(ROOT, 'server', 'relay.mjs'), '--port', String(port), '--host', '127.0.0.1', '--state', stateFile],
+    openRelayArgs(['--port', String(port), '--state', stateFile]),
     { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   relay2.stdout.on('data', (d) => (relayLog += d))
@@ -255,7 +269,7 @@ try {
   console.log('\nRelay: second writer is refused')
   const clash = spawn(
     process.execPath,
-    [path.join(ROOT, 'server', 'relay.mjs'), '--port', String(await freePort()), '--state', stateFile],
+    openRelayArgs(['--port', String(await freePort()), '--state', stateFile]),
     { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   let clashOut = ''
@@ -330,6 +344,121 @@ try {
     'audit ids unique overall',
     new Set(auditRead.entries.map((e: any) => e.id)).size === auditRead.entries.length,
   )
+
+  console.log('\nRelay: indefinite research JSONL (append + export + no wipe)')
+  const researchPage = await fetch(`${base}/audit/research?limit=50`).then((r) => r.json() as any)
+  ok('research query ok', researchPage.ok === true && Array.isArray(researchPage.entries))
+  const researchIds = new Set(
+    (researchPage.entries as any[]).filter((e) => /^a\d+$/.test(e.id)).map((e) => e.id),
+  )
+  ok('research includes posted print ids', researchIds.size >= 1, String(researchIds.size))
+  const statusRes = await fetch(`${base}/audit/status`).then((r) => r.json() as any)
+  ok(
+    'audit status has bytes + soft limit',
+    typeof statusRes.bytes === 'number' &&
+      typeof statusRes.limitBytes === 'number' &&
+      statusRes.limitBytes >= 1024 * 1024,
+  )
+  ok('status does not auto-delete', statusRes.warn === false || typeof statusRes.message === 'string')
+  const exportCsv = await fetch(`${base}/audit/research/export?format=csv`)
+  const exportText = await exportCsv.text()
+  ok('export csv ok', exportCsv.status === 200 && exportText.includes('at,user,role,action'))
+  ok('export includes a print user', /u\d+/.test(exportText))
+  // Re-read after export — archive must not shrink or wipe.
+  const afterExport = await fetch(`${base}/audit/status`).then((r) => r.json() as any)
+  ok(
+    'export does not wipe research',
+    afterExport.entryCount >= statusRes.entryCount,
+    `${afterExport.entryCount} vs ${statusRes.entryCount}`,
+  )
+  const auditDir = path.join(dataDir, 'audit')
+  const jsonlNames = await fs.readdir(auditDir).catch(() => [] as string[])
+  ok(
+    'research jsonl on disk',
+    jsonlNames.some((n) => n.endsWith('.jsonl')),
+    jsonlNames.join(','),
+  )
+  const rawLine = (
+    await fs.readFile(path.join(auditDir, jsonlNames.find((n) => n.endsWith('.jsonl'))!), 'utf8')
+  )
+    .split('\n')
+    .find((l) => l.trim())
+  // No auditKey on this relay → plaintext v0 lines (LAN test).
+  ok('plaintext line has action when no auditKey', /"action"\s*:/.test(rawLine || ''))
+
+  console.log('\nRelay: research AES-GCM at rest + token-gated read')
+  const encDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ramko-audit-enc-'))
+  const encState = path.join(encDir, 'ramko-state.json')
+  const encPort = await freePort()
+  const encBase = `http://127.0.0.1:${encPort}`
+  const encRelay = spawn(
+    process.execPath,
+    [
+      path.join(ROOT, 'server', 'relay.mjs'),
+      '--port',
+      String(encPort),
+      '--host',
+      '127.0.0.1',
+      '--state',
+      encState,
+      '--token',
+      'research-secret',
+      '--audit-key',
+      'audit-enc-key-test',
+      '--audit-limit-bytes',
+      String(1024 * 1024),
+    ],
+    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  process.on('exit', () => encRelay.kill('SIGTERM'))
+  await waitForHealth(encBase)
+  const encDenied = await fetch(`${encBase}/audit/research`)
+  ok('research without token → 401', encDenied.status === 401)
+  const encAuth = { Authorization: 'Bearer research-secret' }
+  const encPost = await post(
+    encBase,
+    '/audit',
+    {
+      entries: [
+        {
+          id: 'enc1',
+          at: new Date().toISOString(),
+          user: 'alice',
+          role: 'admin',
+          action: 'login',
+          detail: 'secret login detail',
+          station: 'line-1',
+        },
+      ],
+    },
+    encAuth,
+  )
+  ok('encrypted audit post ok', encPost.status === 200 && encPost.json.ok === true)
+  const encQuery = await req(encBase, 'GET', '/audit/research?action=login', undefined, encAuth)
+  ok(
+    'decrypts login for authorized reader',
+    encQuery.status === 200 &&
+      encQuery.json.entries?.some(
+        (e: any) => e.id === 'enc1' && e.detail === 'secret login detail',
+      ),
+  )
+  const encAuditDir = path.join(encDir, 'audit')
+  const encFiles = await fs.readdir(encAuditDir)
+  const encRaw = await fs.readFile(
+    path.join(encAuditDir, encFiles.find((n) => n.endsWith('.jsonl'))!),
+    'utf8',
+  )
+  ok('disk line is ciphertext envelope', /"alg"\s*:\s*"aes-256-gcm"/.test(encRaw))
+  ok('disk does not store plaintext detail', !encRaw.includes('secret login detail'))
+  const encHealth = await fetch(`${encBase}/health`).then((r) => r.json() as any)
+  ok('health research.encrypted', encHealth.research?.encrypted === true)
+  ok(
+    'health exposes soft limit fields',
+    encHealth.research?.limitBytes === 1024 * 1024 && typeof encHealth.research?.bytes === 'number',
+  )
+  encRelay.kill('SIGTERM')
+  await new Promise((r) => encRelay.once('exit', r))
+  await fs.rm(encDir, { recursive: true, force: true }).catch(() => {})
 
   console.log('\nRelay: Controlled checkout exclusivity + Shared skip')
   const controlledTpl = await post(base, '/templates', {
@@ -484,7 +613,7 @@ try {
   await new Promise((r) => relay2.once('exit', r))
   const relay3 = spawn(
     process.execPath,
-    [path.join(ROOT, 'server', 'relay.mjs'), '--port', String(port), '--host', '127.0.0.1', '--state', stateFile],
+    openRelayArgs(['--port', String(port), '--state', stateFile]),
     { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   relay3.stdout.on('data', (d) => (relayLog += d))

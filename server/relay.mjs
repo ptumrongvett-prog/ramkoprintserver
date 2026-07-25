@@ -19,6 +19,7 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { CentralStore, HttpError } from './store.mjs'
 import { PartsStore, parsePartsTable } from './parts-store.mjs'
+import { ResearchLog } from './research-log.mjs'
 import { sendRawTcp } from './tcp.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -27,7 +28,16 @@ const MAX_BODY = 8 * 1024 * 1024
 
 const argv = parseArgs(process.argv.slice(2))
 const config = await loadConfig(argv)
-const store = new CentralStore(config.stateFile)
+const researchSecret = config.auditKey || config.token || ''
+const researchLog = new ResearchLog(config.auditDir, {
+  secret: researchSecret,
+  limitBytes: config.auditLimitBytes,
+})
+await researchLog.open().catch((err) => {
+  console.error(`\n  ✗ research log: ${err.message}\n`)
+  process.exit(1)
+})
+const store = new CentralStore(config.stateFile, { researchLog })
 const partsStore = new PartsStore(config.partsFile)
 
 await store.open({ force: argv.force }).catch((err) => {
@@ -38,6 +48,17 @@ await partsStore.open().catch((err) => {
   console.error(`\n  ✗ parts: ${err.message}\n`)
   process.exit(1)
 })
+
+if (!config.token) {
+  console.warn(
+    '  ! auth off — research read/export is open on the LAN. Set token (+ auditKey) before any internet tunnel.',
+  )
+}
+if (!researchSecret) {
+  console.warn(
+    '  ! research audit is plaintext on disk — set auditKey (or token) in relay.config.json for AES-GCM at rest.',
+  )
+}
 
 const startedAt = Date.now()
 
@@ -57,8 +78,14 @@ server.listen(config.port, config.host, () => {
   for (const url of listenUrls(config)) console.log(`  ${url}`)
   console.log(`  state    ${s.file}`)
   console.log(
-    `  loaded   ${s.counters} counter(s), ${s.templates} template(s), ${s.audit} audit entr(ies)`,
+    `  loaded   ${s.counters} counter(s), ${s.templates} template(s), ${s.audit} recent audit entr(ies)`,
   )
+  void researchLog.status().then((rs) => {
+    console.log(
+      `  research ${rs.dir} (${rs.entryCount} entr(ies), ${rs.files.length} file(s), ${formatBytes(rs.bytes)} / ${formatBytes(rs.limitBytes)}${rs.encrypted ? ', AES-GCM' : ', plaintext'})`,
+    )
+    if (rs.warn) console.warn(`  ! ${rs.message}`)
+  })
   console.log(`  parts    ${p.file} (${p.count} row(s))`)
   console.log(`  printers ${config.printers.length} configured (${config.configFile})`)
   if (!config.token) {
@@ -99,7 +126,9 @@ async function handle(req, res) {
 
   switch (route) {
     case 'GET /':
-    case 'GET /health':
+    case 'GET /health': {
+      // Size/alert metadata only — never entry payloads on the open health route.
+      const research = await researchLog.status()
       return send(res, 200, {
         ok: true,
         service: 'ramko-relay',
@@ -109,8 +138,19 @@ async function handle(req, res) {
         printers: config.printers.length,
         state: store.summary(),
         parts: partsStore.summary(),
+        research: {
+          bytes: research.bytes,
+          limitBytes: research.limitBytes,
+          entryCount: research.entryCount,
+          files: research.files?.length ?? 0,
+          encrypted: research.encrypted,
+          warn: research.warn,
+          warnLarge: research.warnLarge,
+          message: research.message,
+        },
         time: new Date().toISOString(),
       })
+    }
 
     case 'GET /printers':
       return send(res, 200, {
@@ -207,6 +247,7 @@ async function handle(req, res) {
     }
 
     case 'GET /audit': {
+      requireResearchReadAuth(req)
       const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 200, 1), 5000)
       return send(res, 200, { ok: true, entries: store.state.audit.slice(0, limit) })
     }
@@ -214,7 +255,64 @@ async function handle(req, res) {
     case 'POST /audit': {
       const body = await readJson(req)
       const result = await store.appendAudit(body.entries ?? body)
+      const research = await researchLog.status()
+      return send(res, 200, {
+        ok: true,
+        ...result,
+        research: {
+          entryCount: research.entryCount,
+          bytes: research.bytes,
+          limitBytes: research.limitBytes,
+          warn: research.warn,
+          warnLarge: research.warnLarge,
+          message: research.message,
+          encrypted: research.encrypted,
+        },
+      })
+    }
+
+    case 'GET /audit/status': {
+      requireResearchReadAuth(req)
+      const research = await researchLog.status()
+      return send(res, 200, { ok: true, ...research })
+    }
+
+    case 'GET /audit/research': {
+      requireResearchReadAuth(req)
+      const result = await researchLog.query({
+        action: url.searchParams.get('action') ?? '',
+        user: url.searchParams.get('user') ?? '',
+        since: url.searchParams.get('since') ?? '',
+        until: url.searchParams.get('until') ?? '',
+        q: url.searchParams.get('q') ?? '',
+        offset: url.searchParams.get('offset') ?? 0,
+        limit: url.searchParams.get('limit') ?? 100,
+      })
       return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'GET /audit/research/export': {
+      requireResearchReadAuth(req)
+      const exported = await researchLog.exportAll({
+        format: url.searchParams.get('format') ?? 'jsonl',
+        action: url.searchParams.get('action') ?? '',
+        user: url.searchParams.get('user') ?? '',
+        since: url.searchParams.get('since') ?? '',
+        until: url.searchParams.get('until') ?? '',
+        q: url.searchParams.get('q') ?? '',
+      })
+      const body = exported.body
+      res.writeHead(200, {
+        'Content-Type': exported.contentType,
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+        'Content-Disposition': `attachment; filename="${exported.filename}"`,
+        'X-Ramko-Research-Count': String(exported.count),
+        'X-Ramko-Research-Bytes': String(exported.bytes),
+        'X-Ramko-Research-Warn-Large': exported.warn ? '1' : '0',
+      })
+      res.end(body)
+      return
     }
 
     case 'GET /parts': {
@@ -414,6 +512,16 @@ function requireAuth(req) {
   if (supplied !== config.token) throw new HttpError(401, 'Bad or missing relay token')
 }
 
+/**
+ * Research archive read/export — same Bearer gate as the rest of the API
+ * when `token` is set (required before any internet tunnel). With no token,
+ * LAN-only mode still serves research; boot prints a warning. Encryption at
+ * rest (auditKey) protects the JSONL files on disk either way.
+ */
+function requireResearchReadAuth(req) {
+  requireAuth(req)
+}
+
 function resolveTarget(body) {
   const named = String(body.printer ?? '').trim()
   if (named) {
@@ -489,6 +597,12 @@ function serverId() {
   return `${os.hostname()}:${config.port}`
 }
 
+function formatBytes(n) {
+  if (!Number.isFinite(n) || n < 1024) return `${n || 0} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
 function parseArgs(args) {
   const out = { force: false }
   for (let i = 0; i < args.length; i++) {
@@ -536,11 +650,39 @@ async function loadConfig(args) {
       parsed.partsFile ??
       path.join(path.dirname(stateFile), 'parts-master.json'),
   )
+  const auditDir = path.resolve(
+    HERE,
+    args.audit ??
+      process.env.RAMKO_RELAY_AUDIT ??
+      parsed.auditDir ??
+      path.join(path.dirname(stateFile), 'audit'),
+  )
+  const auditKey = String(
+    args['audit-key'] ??
+      process.env.RAMKO_AUDIT_KEY ??
+      process.env.AUDIT_KEY ??
+      parsed.auditKey ??
+      '',
+  ).trim()
+  const auditLimitBytes = Math.max(
+    1024 * 1024,
+    Math.floor(
+      Number(
+        args['audit-limit-bytes'] ??
+          process.env.RAMKO_AUDIT_LIMIT_BYTES ??
+          parsed.auditLimitBytes ??
+          500 * 1024 * 1024,
+      ) || 500 * 1024 * 1024,
+    ),
+  )
 
   return {
     configFile,
     stateFile,
     partsFile,
+    auditDir,
+    auditKey,
+    auditLimitBytes,
     port: Number(args.port ?? process.env.RAMKO_RELAY_PORT ?? parsed.port ?? 17777),
     host: String(args.host ?? process.env.RAMKO_RELAY_HOST ?? parsed.host ?? '0.0.0.0'),
     allowOrigin: String(parsed.allowOrigin ?? '*'),

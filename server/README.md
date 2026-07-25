@@ -59,7 +59,8 @@ especially `/parts*`, which holds the customer parts catalog. `--parts` (or
 | `GET /templates` · `POST /templates` · `DELETE /templates?id=` | `{ id, name, doc }` | Shared label library. |
 | `GET /parts` · `POST /parts` · `PUT /parts` · `PATCH /parts/:id` · `DELETE /parts/:id` | JSON rows | Master parts CRUD (`Cache-Control: no-store`). |
 | `POST /parts/import` · `GET /parts/export` | `{ csv/text/rows, replace? }` / CSV | Merge or replace import; CSV download. |
-| `GET /audit?limit=` · `POST /audit` | `{ entries: [...] }` | Shared audit trail, deduplicated by entry id. |
+| `GET /audit?limit=` · `POST /audit` | `{ entries: [...] }` | Recent audit ring in state.json + append to research JSONL. |
+| `GET /audit/status` · `GET /audit/research` · `GET /audit/research/export` | filters / `format=` | Indefinite research archive (`data/audit/*.jsonl`). Soft size alert only — never auto-deletes. |
 | `GET /state` | — | Whole serial/template file, for backup or debugging. |
 
 Errors come back as `{ ok: false, error }` with a real status code. `/print`
@@ -86,6 +87,17 @@ printer returns "refused the connection" instead of hanging the request.
   "audit": [{ "id": "au_…", "at": "…", "user": "…", "action": "print", "detail": "…" }]
 }
 ```
+
+### Research audit (indefinite)
+
+Separate append-only files under `server/data/audit/` (default; override with `auditDir`):
+
+| File | Role |
+|------|------|
+| `research.jsonl` | Active append target |
+| `audit-YYYY.jsonl` | Yearly rotation (kept forever) |
+
+Each event is one JSON line. When `auditKey` (or env `AUDIT_KEY` / `RAMKO_AUDIT_KEY`) is set — or when only `token` is set — payloads are **AES-256-GCM** encrypted; `id` + `at` stay in the clear for dedupe/rotation. Set a non-empty `token` before any Cloudflare/public tunnel so read/export requires Bearer auth. Soft limit `auditLimitBytes` (default 500MB) surfaces `warn` + `message` on `/health` and `/audit/status` — **never auto-deletes**. Back up the whole `audit/` folder with state + parts.
 
 Back it up like any other file — it is plain JSON and safe to copy while the
 relay runs, because writes never modify it in place.

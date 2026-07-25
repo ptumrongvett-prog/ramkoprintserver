@@ -2,6 +2,16 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — Indefinite research audit (encrypted, admin)
+
+### Added
+- Append-only research log on the relay: `server/data/audit/research.jsonl` (+ yearly `audit-YYYY.jsonl`), separate from serials/parts state.
+- Endpoints: `GET /audit/research` (paginated filters), `GET /audit/research/export`, `GET /audit/status`; `POST /audit` dual-writes recent ring + research JSONL.
+- Per-event **AES-256-GCM** when `auditKey` / `AUDIT_KEY` (or relay `token`) is set; Bearer auth for read/export when `token` is configured.
+- Soft size limit (`auditLimitBytes`, default 500MB) — admin alert in Govern + `/health.research`; **never auto-deletes**.
+- Govern → Activity: **admin-only** research archive with login/print filters and CSV/JSON export; local recent remains a short cache.
+- Login success/failure and print success/failure push detailed events (station, copies, serials, sku/part, printer target).
+
 ## 2026-07-24 — Master parts database (protected)
 
 ### Added

@@ -21,6 +21,7 @@ import path from 'node:path'
 import os from 'node:os'
 
 const STATE_VERSION = 1
+/** Recent in-memory / state.json audit ring (UI convenience). Research JSONL is uncapped. */
 const MAX_AUDIT = 5000
 /** Exclusive edit lease: reclaim if no heartbeat within this window. */
 export const CHECKOUT_LEASE_MS = 45 * 60 * 1000
@@ -69,14 +70,22 @@ function normalizeState(raw) {
 }
 
 export class CentralStore {
-  /** @param {string} file absolute path to the central JSON file */
-  constructor(file) {
+  /**
+   * @param {string} file absolute path to the central JSON file
+   * @param {{ researchLog?: { append: (entries: unknown) => Promise<unknown> } }} [opts]
+   */
+  constructor(file, opts = {}) {
     this.file = file
     this.lockFile = `${file}.lock`
     this.state = emptyState()
     this.holdsLock = false
     this.writes = 0
+    /** @type {{ append: (entries: unknown) => Promise<unknown> } | null} */
+    this.researchLog = opts.researchLog ?? null
   }
+
+  /** @type {object[]} pending research rows flushed after persist */
+  #researchPending = []
 
   /** Load (or create) the state file and take the single-writer lock. */
   async open({ force = false } = {}) {
@@ -213,16 +222,14 @@ export class CentralStore {
         updatedAt: new Date().toISOString(),
         lastBy: String(by || '').slice(0, 64),
       }
-      this.state.audit.unshift({
-        id: auditId(),
-        at: new Date().toISOString(),
+      this.#appendAuditLocked({
         user: String(by || 'relay'),
         role: 'admin',
         action: 'settings',
         detail: `serial ${id}: next ${prev ?? '—'} → ${value}`,
       })
-      this.state.audit.length = Math.min(this.state.audit.length, MAX_AUDIT)
       await this.#persist()
+      await this.#flushResearch()
       return { counterId: id, next: value, previous: prev }
     })
   }
@@ -294,6 +301,7 @@ export class CentralStore {
           : `check-in Shared template ${key} v${this.state.templates[key].revision}`,
       })
       await this.#persist()
+      await this.#flushResearch()
       return this.state.templates[key]
     })
   }
@@ -302,7 +310,13 @@ export class CentralStore {
     const key = String(id || '').trim()
     if (!key) throw new HttpError(400, 'id is required')
     return withLock(async () => {
-      if (reclaimStale) this.#reclaimStaleLocked()
+      if (reclaimStale) {
+        const changed = this.#reclaimStaleLocked()
+        if (changed) {
+          await this.#persist()
+          await this.#flushResearch()
+        }
+      }
       const t = this.state.templates[key]
       if (!t) throw new HttpError(404, `Template "${key}" not found`)
       return t
@@ -313,7 +327,10 @@ export class CentralStore {
     return withLock(async () => {
       if (reclaimStale) {
         const changed = this.#reclaimStaleLocked()
-        if (changed) await this.#persist()
+        if (changed) {
+          await this.#persist()
+          await this.#flushResearch()
+        }
       }
       return Object.values(this.state.templates)
     })
@@ -351,6 +368,7 @@ export class CentralStore {
           detail: `checkout conflict ${key} — held by ${holder}`,
         })
         await this.#persist()
+        await this.#flushResearch()
         const err = new HttpError(
           409,
           `Checked out by ${holder} — exclusive edit until they check in or the lease expires`,
@@ -373,6 +391,7 @@ export class CentralStore {
         detail: `checkout Controlled ${key} session ${sid}`,
       })
       await this.#persist()
+      await this.#flushResearch()
       return t
     })
   }
@@ -431,6 +450,7 @@ export class CentralStore {
           : `released checkout ${key}`,
       })
       await this.#persist()
+      await this.#flushResearch()
       return t
     })
   }
@@ -506,15 +526,42 @@ export class CentralStore {
   }
 
   #appendAuditLocked(entry) {
-    this.state.audit.unshift({
-      id: auditId(),
-      at: new Date().toISOString(),
+    const full = {
+      id: String(entry.id || auditId()),
+      at: String(entry.at || new Date().toISOString()),
       user: String(entry.user || 'unknown'),
       role: String(entry.role || ''),
       action: String(entry.action || 'settings'),
       detail: String(entry.detail || ''),
+      ...(entry.station != null ? { station: String(entry.station) } : {}),
+      ...(entry.meta && typeof entry.meta === 'object' ? { meta: entry.meta } : {}),
+    }
+    this.state.audit.unshift({
+      id: full.id,
+      at: full.at,
+      user: full.user,
+      role: full.role,
+      action: full.action,
+      detail: full.detail,
     })
     this.state.audit.length = Math.min(this.state.audit.length, MAX_AUDIT)
+    this.#researchPending.push(full)
+  }
+
+  async #flushResearch() {
+    if (!this.researchLog || !this.#researchPending.length) {
+      this.#researchPending = []
+      return
+    }
+    const batch = this.#researchPending
+    this.#researchPending = []
+    try {
+      await this.researchLog.append(batch)
+    } catch (err) {
+      // Put back so a later flush can retry — never silently drop research rows.
+      this.#researchPending = batch.concat(this.#researchPending)
+      console.error(`research log append failed: ${err.message || err}`)
+    }
   }
 
   appendAudit(entries) {
@@ -530,19 +577,16 @@ export class CentralStore {
         const id = String(entry.id || auditId())
         if (known.has(id)) continue
         known.add(id)
-        this.state.audit.unshift({
-          id,
-          at: String(entry.at || new Date().toISOString()),
-          user: String(entry.user || 'unknown'),
-          role: String(entry.role || ''),
-          action: String(entry.action || 'settings'),
-          detail: String(entry.detail || ''),
-        })
+        this.#appendAuditLocked({ ...entry, id })
+        // #appendAuditLocked always pushes; undo double-count in ring by not re-adding
         added++
       }
       this.state.audit.sort((a, b) => (a.at < b.at ? 1 : -1))
       this.state.audit.length = Math.min(this.state.audit.length, MAX_AUDIT)
-      if (added) await this.#persist()
+      if (added) {
+        await this.#persist()
+        await this.#flushResearch()
+      }
       return { added, total: this.state.audit.length }
     })
   }

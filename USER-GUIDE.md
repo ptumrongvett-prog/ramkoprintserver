@@ -97,8 +97,8 @@ Users are stored in browser `localStorage` (`ramko-track-users-v3`).
 | Shared / open | Anyone can open; no exclusive lock; local serials OK offline |
 | Controlled / sequential | Always from server · **exclusive checkout** while editing · sequential numbers never repeat · offline sequential print **blocked** |
 | Master sources refresh | Lists refresh ~every 25s; **Pull shared labels** brings other stations’ Shared templates |
-| Audit | Local + optional relay audit sync |
-| Users / passwords | Advanced → Login (admin set password / reset defaults) |
+| Research audit | **Admin only** — Govern → Activity. Indefinite login/print archive on the master (`server/data/audit/`). Filter + export CSV/JSON. Soft size alert only (never auto-deletes). |
+| Users / passwords | Advanced → Login (admin set password / reset defaults). Credentials live in STATUS.md for admins — not listed here. |
 | Parts DB | Live Part # / Description / Customer catalog on the relay (admin + designer). Needs Master URL |
 
 ---
@@ -116,9 +116,10 @@ npm run relay
 | State file | `server/data/ramko-state.json` (gitignored) |
 | Lock file | `server/data/ramko-state.json.lock` — one relay owns one state file |
 | Parts live file | `server/data/parts-master.json` (gitignored), seeded from `server/seed/parts-master.csv` |
+| Research audit | `server/data/audit/*.jsonl` (gitignored) — append-only login/print archive; separate from serials/parts |
 | Default port | `17777` |
 
-**Back up `ramko-state.json`** (and `parts-master.json`) like any other critical file. Writes are atomic (temp → fsync → rename), so a copy while the relay runs is usually safe.
+**Back up `ramko-state.json`**, `parts-master.json`, and the whole **`server/data/audit/`** folder. Set a relay `token` before any public tunnel; optional `auditKey` encrypts research events at rest (AES-GCM). Soft disk-size alerts appear in Govern for admins — nothing is auto-deleted.
 
 **Always-on host:** the Mac (or PC) running the relay must stay up for Controlled serials and Parts DB. Sleep / crash / tunnel death = stations cannot allocate Controlled numbers.
 
@@ -284,12 +285,12 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 
 ## 11. Quick reference — roles
 
-| Role | Design | Print | Govern | Parts DB | Manage users |
-|---|---|---|---|---|---|
-| admin | ✓ | ✓ | ✓ | ✓ | ✓ |
-| designer | ✓ | ✓ | ✓ | ✓ | — |
-| operator | — | ✓ | — | — | — |
-| viewer | — | — | view | — | — |
+| Role | Design | Print | Govern | Parts DB | Research audit | Manage users |
+|---|---|---|---|---|---|---|
+| admin | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| designer | ✓ | ✓ | ✓ | ✓ | — | — |
+| operator | — | ✓ | — | — | — | — |
+| viewer | — | — | view | — | — | — |
 
 ---
 

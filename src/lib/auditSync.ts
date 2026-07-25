@@ -1,11 +1,15 @@
 /**
- * Optional shared audit: POST local events to your server.
- * Not full SSO — pair with your IdP later; this syncs accountability off-device.
+ * Optional shared audit: POST local events to master relay / custom sync URL.
+ * Research source of truth is relay `server/data/audit/*.jsonl` (indefinite).
  */
 
 import type { AuditEntry } from './audit'
 import { loadAuditLog } from './audit'
-import { pushRelayAudit } from './relay'
+import {
+  flushRelayAuditQueue,
+  pushRelayAudit,
+  queueRelayAudit,
+} from './relay'
 
 const URL_KEY = 'ramko-audit-sync-url'
 const TOKEN_KEY = 'ramko-audit-sync-token'
@@ -40,9 +44,7 @@ export async function syncAuditToServer(): Promise<{
   if (!url) throw new Error('Set a sync URL first')
   const last = getLastAuditSyncAt()
   const all = loadAuditLog()
-  const batch = last
-    ? all.filter((e) => e.at > last)
-    : all
+  const batch = last ? all.filter((e) => e.at > last) : all
   if (!batch.length) return { sent: 0, status: 204 }
 
   const headers: Record<string, string> = {
@@ -60,10 +62,7 @@ export async function syncAuditToServer(): Promise<{
     }),
   })
   if (!res.ok) throw new Error(`Sync failed HTTP ${res.status}`)
-  const newest = batch.reduce(
-    (a, e) => (e.at > a ? e.at : a),
-    batch[0]!.at,
-  )
+  const newest = batch.reduce((a, e) => (e.at > a ? e.at : a), batch[0]!.at)
   localStorage.setItem(LAST_KEY, newest)
   return { sent: batch.length, status: res.status }
 }
@@ -108,9 +107,14 @@ export function beginSsoLogin(cfg: SsoConfig = loadSsoConfig()) {
   window.open(url.toString(), '_blank', 'noopener,noreferrer')
 }
 
+/**
+ * Fire-and-forget mirror to the master research log (+ optional custom URL).
+ * Failures are queued for retry — never blocks login/print UX.
+ */
 export function pushAuditEntryOptional(entry: AuditEntry) {
-  // Fire-and-forget on both paths — do not block UI
+  queueRelayAudit(entry)
   pushRelayAudit([entry])
+  void flushRelayAuditQueue()
   const url = getAuditSyncUrl().trim()
   if (!url) return
   void syncAuditToServer().catch(() => {

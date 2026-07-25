@@ -10,7 +10,9 @@ import {
   validatePassword,
   type AccessSession,
 } from '../lib/accessControl'
-import { beginSsoLogin, loadSsoConfig } from '../lib/auditSync'
+import { appendAudit } from '../lib/audit'
+import { beginSsoLogin, loadSsoConfig, pushAuditEntryOptional } from '../lib/auditSync'
+import { stationName } from '../lib/relay'
 
 type Props = {
   onLoggedIn: (session: AccessSession) => void
@@ -45,6 +47,15 @@ export function LoginGate({ onLoggedIn }: Props) {
     setError('')
     const session = await loginWithPin(name, pin)
     if (!session) {
+      const entries = appendAudit({
+        user: name.trim() || 'unknown',
+        role: '',
+        action: 'login_failed',
+        detail: `failed password login · station ${stationName()}`,
+        station: stationName(),
+        meta: { hostname: stationName(), success: false },
+      })
+      pushAuditEntryOptional(entries[0]!)
       setError('Wrong user or password')
       return
     }
