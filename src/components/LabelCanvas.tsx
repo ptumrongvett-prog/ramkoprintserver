@@ -1357,14 +1357,20 @@ export function LabelCanvas({
                       <Text
                         x={mmToPx(box.glyphX)}
                         y={mmToPx(box.glyphY)}
-                        width={mmToPx(box.textW)}
+                        width={
+                          box.textW === undefined
+                            ? undefined
+                            : mmToPx(box.textW)
+                        }
                         height={
                           box.textH === undefined
                             ? undefined
                             : mmToPx(box.textH)
                         }
-                        // Already sized to the glyphs — never let a rounding
-                        // difference against Konva's own metrics reflow it.
+                        // A fixed width is a guillotine in Konva: anything
+                        // past it is cut and thrown away. A single-line run
+                        // gets none, so no rounding disagreement against
+                        // Konva's own metrics can eat the last character.
                         wrap={box.tight ? 'none' : 'word'}
                         text={display}
                         fontSize={mmToPx(box.fontSize)}

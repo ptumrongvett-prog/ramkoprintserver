@@ -1,11 +1,10 @@
 /** Real glyph measurement so selection chrome hugs the text that is painted. */
 
 import { measureTextWidthApprox } from './textAutoFit'
+import { SCREEN_PX_PER_MM } from './units'
 
 /** Konva Text default lineHeight — our box has to agree with what it paints. */
 const LINE_HEIGHT = 1
-/** Measure once at a large size and keep the ratio, so the cache is size-free. */
-const REF_PX = 100
 const CACHE_LIMIT = 4000
 
 export type TextStyle = {
@@ -22,7 +21,7 @@ export type TextBox = {
 }
 
 let sharedCtx: CanvasRenderingContext2D | null | undefined
-const emCache = new Map<string, number>()
+const widthCache = new Map<string, number>()
 
 function context(): CanvasRenderingContext2D | null {
   if (sharedCtx === undefined) {
@@ -35,28 +34,63 @@ function context(): CanvasRenderingContext2D | null {
   return sharedCtx
 }
 
-function fontSpec(style: TextStyle): string {
-  const italic = style.italic ? 'italic ' : ''
-  const bold = style.bold ? 'bold ' : ''
-  return `${italic}${bold}${REF_PX}px ${style.fontFamily || 'Arial'}`
+/**
+ * Konva quotes any family that contains a space; match it or the two
+ * contexts can resolve different fonts for the same element.
+ */
+function normalizeFontFamily(family: string): string {
+  return family
+    .split(',')
+    .map((part) => {
+      const name = part.trim()
+      const quoted = name.includes('"') || name.includes("'")
+      return name.includes(' ') && !quoted ? `"${name}"` : name
+    })
+    .join(', ')
 }
 
-/** Width of one line expressed in ems, so it scales with any font size. */
-function lineWidthEm(line: string, style: TextStyle): number {
-  const font = fontSpec(style)
+function konvaFontStyle(style: TextStyle): string {
+  if (style.bold && style.italic) return 'italic bold'
+  if (style.bold) return 'bold'
+  if (style.italic) return 'italic'
+  return 'normal'
+}
+
+/** Byte-for-byte the string Konva Text feeds its own measuring context. */
+function fontSpec(sizePx: number, style: TextStyle): string {
+  const family = normalizeFontFamily(style.fontFamily || 'Arial')
+  return `${konvaFontStyle(style)} normal ${sizePx}px ${family}`
+}
+
+/**
+ * Width of one line in mm, measured at the size it will actually be painted.
+ *
+ * Measuring once at a reference size and scaling the ratio looks tempting but
+ * is wrong: glyph advances are rounded per glyph, so a run measured at 100px
+ * and scaled down lands several percent narrower than the same run measured
+ * at 14px. Konva then treats that undersized width as a hard limit and drops
+ * the trailing characters, so the measurement has to happen at render size.
+ */
+function lineWidthMm(
+  line: string,
+  fontSizeMm: number,
+  style: TextStyle,
+): number {
+  const sizePx = fontSizeMm * SCREEN_PX_PER_MM
+  const font = fontSpec(sizePx, style)
   const key = `${font}\u0000${line}`
-  const hit = emCache.get(key)
+  const hit = widthCache.get(key)
   if (hit !== undefined) return hit
 
   const ctx = context()
   // No canvas (headless smoke tests) — the approximation is close enough.
-  const em = ctx
-    ? ((ctx.font = font), ctx.measureText(line).width / REF_PX)
-    : measureTextWidthApprox(line, 1, style.bold)
+  const mm = ctx
+    ? ((ctx.font = font), ctx.measureText(line).width / SCREEN_PX_PER_MM)
+    : measureTextWidthApprox(line, fontSizeMm, style.bold)
 
-  if (emCache.size > CACHE_LIMIT) emCache.clear()
-  emCache.set(key, em)
-  return em
+  if (widthCache.size > CACHE_LIMIT) widthCache.clear()
+  widthCache.set(key, mm)
+  return mm
 }
 
 /**
@@ -69,12 +103,12 @@ export function measureTextBox(
   style: TextStyle = {},
 ): TextBox {
   const lines = (text ?? '').split('\n')
-  let widestEm = 0
+  let widest = 0
   for (const line of lines) {
-    widestEm = Math.max(widestEm, lineWidthEm(line, style))
+    widest = Math.max(widest, lineWidthMm(line, fontSize, style))
   }
   return {
-    w: widestEm * fontSize,
+    w: widest,
     h: Math.max(1, lines.length) * fontSize * LINE_HEIGHT,
   }
 }

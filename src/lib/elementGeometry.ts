@@ -56,8 +56,18 @@ export type TextGlyphBox = {
   frameY: number
   frameW: number
   frameH: number
-  /** Width for the Konva Text node; height auto-sizes when left undefined. */
-  textW: number
+  /**
+   * Width for the Konva Text node, or undefined to let it auto-size.
+   *
+   * Konva treats a fixed width as a hard limit: whatever does not fit is
+   * dropped on the floor, silently and without an ellipsis. Only ever set
+   * this where wrapping inside the stored box is the intended layout.
+   */
+  textW?: number
+  /**
+   * Height for the Konva Text node. Always undefined — a fixed height makes
+   * Konva delete whole overflowing lines instead of letting them show.
+   */
   textH?: number
   /** True once the frame hugs the glyphs instead of the stored box. */
   tight: boolean
@@ -75,6 +85,11 @@ export function textGlyphBox(
   el: TextLikeElement,
   display: string,
 ): TextGlyphBox {
+  const style = {
+    fontFamily: el.fontFamily,
+    bold: el.bold,
+    italic: el.italic,
+  }
   const fontSize = el.autoFit
     ? autoFitFontSize({
         text: display,
@@ -83,13 +98,13 @@ export function textGlyphBox(
         preferred: el.fontSize,
         minSize: el.minFontSize ?? 1.2,
         bold: el.bold,
+        // Fit against the glyphs Konva will really paint, not an average
+        // advance — the approximation runs narrow and leaves the run
+        // overflowing the box it was supposed to have been fitted into.
+        measure: (text, size) => measureTextBox(text, size, style).w,
       })
     : el.fontSize
-  const natural = measureTextBox(display, fontSize, {
-    fontFamily: el.fontFamily,
-    bold: el.bold,
-    italic: el.italic,
-  })
+  const natural = measureTextBox(display, fontSize, style)
   // Text that wraps already fills the stored width. Only hug when it fits on
   // one run, where dropping the spare width provably cannot reflow anything.
   const tight =
@@ -109,8 +124,11 @@ export function textGlyphBox(
       frameY: 0,
       frameW: w,
       frameH: h,
+      // Wrapping inside the stored width is the layout contract here, so the
+      // width stands — but the height must not, or Konva throws away every
+      // line past the last one that fits.
       textW: el.w,
-      textH: el.h,
+      textH: undefined,
       tight: false,
     }
   }
@@ -131,7 +149,10 @@ export function textGlyphBox(
     frameY: -pad,
     frameW: natural.w + pad * 2,
     frameH: natural.h + pad * 2,
-    textW: natural.w,
+    // The run is painted as one unbroken line, so Konva needs no width at
+    // all. Handing it our own measurement instead would make every glyph
+    // past the first rounding disagreement disappear.
+    textW: undefined,
     tight: true,
   }
 }

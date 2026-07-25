@@ -28,6 +28,7 @@ import {
   TEXT_BOX_PAD_MM,
   textGlyphBox,
 } from '../src/lib/elementGeometry.ts'
+import { measureTextBox } from '../src/lib/textMetrics.ts'
 import { renderThumbSvg, thumbDataUri } from '../src/lib/renderThumb.ts'
 import {
   MIN_CROP_MM,
@@ -360,6 +361,202 @@ console.log('\nSmoke: selection box + resize geometry')
   ok(
     'square symbology stays square',
     squareGrown.w === squareGrown.h && squareGrown.w === 24,
+  )
+}
+
+console.log('\nSmoke: text renders every character')
+{
+  /**
+   * Konva Text._setTextData, transcribed. A fixed `width` is a hard limit:
+   * the overflow is cut and discarded, with no ellipsis unless asked for and
+   * no warning either way. Reproducing it here is the only way to prove
+   * headlessly that a config cannot swallow a glyph.
+   */
+  function konvaPaints(
+    text: string,
+    cfg: {
+      width?: number
+      height?: number
+      wrap: 'none' | 'word' | 'char'
+      fontSize: number
+      measure: (s: string) => number
+    },
+  ): string[] {
+    const painted: string[] = []
+    const lineH = cfg.fontSize
+    const fixedWidth = cfg.width !== undefined
+    const fixedHeight = cfg.height !== undefined
+    const maxWidth = cfg.width ?? 0
+    const maxHeight = cfg.height ?? 0
+    const shouldWrap = cfg.wrap !== 'none'
+    const wrapAtWord = cfg.wrap !== 'char' && shouldWrap
+    let usedHeight = 0
+
+    for (const paragraph of text.split('\n')) {
+      let line = paragraph
+      if (fixedWidth && cfg.measure(line) > maxWidth) {
+        while (line.length > 0) {
+          let low = 0
+          let high = line.length
+          let match = ''
+          let matchWidth = 0
+          while (low < high) {
+            const mid = (low + high) >>> 1
+            const substr = line.slice(0, mid + 1)
+            const substrWidth = cfg.measure(substr)
+            if (substrWidth <= maxWidth) {
+              low = mid + 1
+              match = substr
+              matchWidth = substrWidth
+            } else {
+              high = mid
+            }
+          }
+          // Not even one glyph fits — Konva abandons the whole line.
+          if (!match) break
+          if (wrapAtWord) {
+            const nextChar = line[match.length]
+            const wrapIndex =
+              (nextChar === ' ' || nextChar === '-') && matchWidth <= maxWidth
+                ? match.length
+                : Math.max(match.lastIndexOf(' '), match.lastIndexOf('-')) + 1
+            if (wrapIndex > 0) {
+              low = wrapIndex
+              match = line.slice(0, low)
+            }
+          }
+          painted.push(match.trimEnd())
+          usedHeight += lineH
+          // The guillotine: wrap 'none' stops here and the rest is gone.
+          if (!shouldWrap || (fixedHeight && usedHeight + lineH > maxHeight)) {
+            break
+          }
+          line = line.slice(low).trimStart()
+          if (line.length > 0 && cfg.measure(line) <= maxWidth) {
+            painted.push(line)
+            usedHeight += lineH
+            break
+          }
+        }
+      } else {
+        painted.push(line)
+        usedHeight += lineH
+      }
+      if (fixedHeight && usedHeight + lineH > maxHeight) break
+    }
+    return painted
+  }
+
+  const glyphs = (s: string) => s.replace(/\s+/g, '')
+
+  const sample: TextElement = {
+    id: 'el_input',
+    type: 'text',
+    x: 3,
+    y: 3,
+    w: 19.4,
+    h: 8,
+    value: 'imput',
+    fontSize: 3.5,
+    fontFamily: 'Arial',
+  }
+
+  // Glyph advances round per glyph, so Konva measuring at 14px lands a few
+  // percent wider than anything derived from a larger reference size. Chrome
+  // put "imput" at 36.7px against our 33.4px — this is that gap, in mm.
+  const konvaIsWiderBy = 1.1
+  const painted = (el: TextElement, display = el.value) => {
+    const box = textGlyphBox(el, display)
+    return konvaPaints(display, {
+      width: box.textW,
+      height: box.textH,
+      wrap: box.tight ? 'none' : 'word',
+      fontSize: box.fontSize,
+      measure: (s) =>
+        measureTextBox(s, box.fontSize, { fontFamily: el.fontFamily }).w *
+        konvaIsWiderBy,
+    })
+  }
+
+  ok(
+    'short line keeps its last character',
+    painted(sample).join('') === 'imput',
+    `painted "${painted(sample).join('')}"`,
+  )
+  ok(
+    'all-caps run keeps its last character',
+    painted({ ...sample, value: 'INPUT' }).join('') === 'INPUT',
+  )
+  ok(
+    'the reported WORDS case survives',
+    painted({ ...sample, value: 'WORDS' }).join('') === 'WORDS',
+  )
+
+  // The regression itself: the old config handed Konva our own measurement
+  // as a fixed width, and any disagreement ate the trailing glyph.
+  const legacy = konvaPaints('imput', {
+    width: measureTextBox('imput', 3.5, { fontFamily: 'Arial' }).w,
+    wrap: 'none',
+    fontSize: 3.5,
+    measure: (s) =>
+      measureTextBox(s, 3.5, { fontFamily: 'Arial' }).w * konvaIsWiderBy,
+  })
+  ok(
+    'the old fixed width did drop it (guard for this test)',
+    legacy.join('') === 'impu',
+    `legacy painted "${legacy.join('')}"`,
+  )
+
+  // Too narrow to hug: the run wraps, but nothing may be deleted.
+  const cramped: TextElement = { ...sample, w: 6, h: 4, value: 'INPUTWORDS' }
+  ok(
+    'a box far too narrow wraps instead of truncating',
+    glyphs(painted(cramped).join('')) === 'INPUTWORDS',
+    `painted "${painted(cramped).join('|')}"`,
+  )
+  ok(
+    'a cramped box needs more than one line',
+    painted(cramped).length > 1,
+  )
+
+  // Auto-fit shrinks to the box, and still may not lose anything.
+  const fits: TextElement = {
+    ...sample,
+    w: 12,
+    h: 5,
+    value: 'INPUTWORDS',
+    autoFit: true,
+  }
+  const fitBox = textGlyphBox(fits, fits.value)
+  ok('auto-fit shrinks below the preferred size', fitBox.fontSize < 3.5)
+  ok(
+    'auto-fit keeps every character',
+    glyphs(painted(fits).join('')) === 'INPUTWORDS',
+  )
+
+  // A fixed height is the other silent eraser: it deletes whole lines.
+  ok(
+    'no text node is given a clipping height',
+    textGlyphBox(sample, sample.value).textH === undefined &&
+      fitBox.textH === undefined &&
+      textGlyphBox(cramped, cramped.value).textH === undefined,
+  )
+  ok(
+    'a hugged run is given no width to be cut against',
+    textGlyphBox(sample, sample.value).textW === undefined,
+  )
+
+  // Multi-line values must survive intact, wrapped or not.
+  const stacked: TextElement = {
+    ...sample,
+    w: 19.4,
+    h: 4,
+    value: 'LOT-9\nSN-000001',
+  }
+  ok(
+    'both hard lines are painted',
+    glyphs(painted(stacked).join('')) === glyphs('LOT-9\nSN-000001'),
+    `painted "${painted(stacked).join('|')}"`,
   )
 }
 
