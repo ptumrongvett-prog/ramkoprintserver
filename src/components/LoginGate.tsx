@@ -175,9 +175,11 @@ export function LoginGate({ onLoggedIn }: Props) {
         />
         <h1>Sign in</h1>
         <p className="login-lead">
-          Enter your password to use Ramko Track on this station. Team
-          passwords are listed for admins in <strong>STATUS.md</strong> —
-          designers are asked to pick their own on first sign-in.
+          Passwords stay in <strong>this browser only</strong> — a new site
+          URL (for example Firebase) starts with the team defaults, not a
+          password you set on localhost. Designers must pick their own on
+          first sign-in. Locked out? Use{' '}
+          <strong>Forgot password</strong> below to restore defaults.
         </p>
         <label className="field-stack">
           User
@@ -214,9 +216,11 @@ export function LoginGate({ onLoggedIn }: Props) {
             <strong>Restore the default accounts?</strong>
             <p>
               Recreates {SEED_USERS.map((u) => u.name).join(', ')} with the
-              default seed passwords. Accounts added on this station are
-              permanently removed. Templates, labels and print history are not
-              touched. Ask your admin for the current defaults.
+              team seed passwords from this app build. Any password you changed
+              on this browser is wiped; accounts you added here are removed.
+              Templates, labels and print history stay. Then sign in as{' '}
+              <strong>admin</strong> with the seed password (ask your admin if
+              you do not have it).
             </p>
             <div className="govern-actions" style={{ marginTop: 8 }}>
               <button
