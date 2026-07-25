@@ -262,7 +262,7 @@ export function TemplateGallery({
           </div>
           {showImportCta && (
             <label className={`btn btn-primary imported-zip-cta${importBusy ? ' is-disabled' : ''}`}>
-              {importBusy ? 'Importing label pack…' : 'Import zip into a folder'}
+              {importBusy ? 'Importing label pack…' : 'Import into a folder'}
               <input ref={zipInputRef} type="file" accept=".zip,application/zip,application/x-zip-compressed"
                 hidden disabled={importBusy}
                 onChange={(e) => {
@@ -277,7 +277,7 @@ export function TemplateGallery({
                 }} />
             </label>
           )}
-          <p className="folder-import-note">Choose a zip in the browser picker. Its filename becomes the folder name unless that folder already exists.</p>
+          <p className="folder-import-note">Choose a label pack zip in the file picker. Its filename becomes the folder name unless that folder already exists.</p>
 
           <div className="folder-list">
             {folders.map((folder) => {
