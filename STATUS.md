@@ -25,7 +25,7 @@ Live UI: **https://a1-ramko-ai-agent.web.app** · `data-ui-version` progressed t
 ### Worked (shipped / verified)
 
 - **Logo HARD RULE hardened** — `RAMKO-UI-DEFAULTS.md` + SAC (md folder / iCloud) now forbid downloading `ramko-logo.png`; copy only from `public/assets/ramko-logo.png`.
-- **SAC HARD GATES** — canonical playbook (md folder) now has **HARD GATES — stop the first-try failures** (verify-before-done checklist from today's misses). Repo root `SUPER-APP-CREATION.md` is a stub that points there.
+- **SAC HARD GATES** — canonical playbook (md folder) now has **HARD GATES — stop the first-try failures** (verify-before-done checklist from today's misses). Repo root `SUPER-APP-CREATION.md` is a stub that points there. **Local-first default:** deploy/public URL is optional how-to, not a required done step.
 - **Text clipping fix** (`47f8d98`) — Konva was dropping the last character (`INPUT`→`INPU`, `WORDS`→`WORD`). Root cause: width measured at 100px then scaled; glyph rounding made the box too narrow, and a fixed Konva `width` hard-clips overflow. Fix: measure at real paint size; single-line text gets **no** fixed width.
 - **Font catalog** (`7984f40`) then real **FontPicker** with live typeface previews, **29 fonts** (`632cbfa`). Closed control shows the active face; list rows render in their own typeface.
 - **Admin seed rotated** via versioned one-shot (`028d64f` / `8c77242`, after failed first attempt `9afaf6e`) — `ADMIN_PASSWORD_ROTATION` force-sets only the `admin` hash to the current seed when the station is behind; other accounts untouched. Ask John / see `SEED_USERS` in `accessControl.ts` (not published here). Forgot-password restore still reseeds from those defaults.
