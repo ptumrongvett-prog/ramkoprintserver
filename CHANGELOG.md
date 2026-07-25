@@ -2,6 +2,15 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — Template Library folder row no longer collides
+
+### Fixed
+- Folder rows in **Design → Template library**: the count badge, "Import here", chevron and "Rename"/"Delete" labels painted on top of each other in the ~230px rail — `.btn` is `white-space: nowrap` with no `flex-shrink: 0`, so a non-wrapping head squeezed every box below its text width and `.folder-title` collapsed to zero (folder name invisible). The head now wraps: name + count + chevron on row 1, date + actions on row 2.
+- "New folder name" placeholder was clipped to "New folder ⌐" next to the **New folder** button. The input now takes the full row; placeholder shortened to "Folder name" so it no longer duplicates the button label.
+
+### Docs
+- **[TEMPLATE-LIBRARY-UI.md](./TEMPLATE-LIBRARY-UI.md)** — prioritized P0→P3 plan for the panel (P1–P3 not started, awaiting approval). Confirms the `57c752b` import-CTA copy is live; older copy in a screenshot means a stale browser tab.
+
 ## 2026-07-24 — Permanent Firebase Hosting UI
 
 ### Added

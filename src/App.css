@@ -532,12 +532,20 @@
 }
 
 .folder-create-row {
+  flex-wrap: wrap;
   margin: var(--space-3) 0;
 }
 
+/* Rail is ~230px wide: give the input the full row so its placeholder is
+   never clipped, and let the button wrap under it. */
 .folder-create-row .input {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 100%;
+}
+
+.folder-create-row .btn {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .folder-import-note,
@@ -561,13 +569,14 @@
 }
 
 .template-folder-head {
+  flex-wrap: wrap;
   min-height: 3rem;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-2) var(--space-2);
 }
 
 .template-folder-toggle {
   display: flex;
-  flex: 1;
+  flex: 1 1 100%;
   align-items: center;
   min-width: 0;
   gap: var(--space-2);
@@ -580,12 +589,20 @@
   text-align: left;
 }
 
+.folder-icon,
+.folder-chevron,
+.imported-count-badge {
+  flex: 0 0 auto;
+}
+
 .folder-icon {
   color: var(--color-accent);
   font-size: 1.1rem;
 }
 
 .folder-title {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   font-weight: var(--weight-semibold);
   text-overflow: ellipsis;
@@ -593,7 +610,8 @@
 }
 
 .folder-date {
-  margin-left: auto;
+  flex: 0 0 auto;
+  margin-right: auto;
   color: var(--color-text-muted);
   font-size: var(--text-caption);
   white-space: nowrap;
@@ -604,9 +622,18 @@
   font-size: 1.2rem;
 }
 
+/* Actions sit on their own row and wrap; nowrap button labels must never be
+   squeezed out of their box or they paint over the folder name. */
 .folder-actions {
   display: flex;
-  gap: 2px;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.folder-actions .btn {
+  flex: 0 0 auto;
 }
 
 .template-folder-body {

@@ -255,7 +255,7 @@ export function TemplateGallery({
             Organize imported label packs here. Folders are saved in this browser; expand one to browse by size.
           </p>
           <div className="folder-create-row">
-            <input className="input" value={folderName} placeholder="New folder name"
+            <input className="input" value={folderName} placeholder="Folder name"
               onChange={(e) => setFolderName(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') addFolder() }} />
             <button type="button" className="btn btn-outline" onClick={addFolder}>New folder</button>
@@ -293,10 +293,10 @@ export function TemplateGallery({
                     <span className="folder-icon" aria-hidden>▰</span>
                     <span className="folder-title">{folder.name}</span>
                     <span className="imported-count-badge">{entries.length}</span>
-                    <span className="folder-date">{new Date(folder.createdAt).getTime() > 0 ? new Date(folder.createdAt).toLocaleDateString() : 'Imported'}</span>
                     <span className="folder-chevron" aria-hidden>{expanded ? '⌄' : '›'}</span>
                   </button>
                   <div className="folder-actions">
+                    <span className="folder-date">{new Date(folder.createdAt).getTime() > 0 ? new Date(folder.createdAt).toLocaleDateString() : 'Imported'}</span>
                     {showImportCta && <label className={`btn btn-subtle btn-sm${importBusy ? ' is-disabled' : ''}`}>
                       Import here
                       <input type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden disabled={importBusy}
