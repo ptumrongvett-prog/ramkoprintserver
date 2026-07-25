@@ -132,7 +132,7 @@ Users are stored in browser `localStorage` (`ramko-track-users-v3`).
 | Shared / open | Anyone can open; no exclusive lock; local serials OK offline |
 | Controlled / sequential | Always from server · **exclusive checkout** while editing · sequential numbers never repeat · offline sequential print **blocked** |
 | Master sources refresh | Lists refresh ~every 25s; **Pull shared labels** brings other stations’ Shared templates |
-| Research / print trace | **Admin only** — top bar **Open print log Sheet**, or Govern → Activity. Local archive on the master + durable **Google Sheet** (MasterDataBaseGH → **PrintTrace** / **Users**). Connect Google once (or keep Mac relay `sheetsSync` on). New users auto-appear in **Users**; their prints append to **PrintTrace**. Serials still only from the master relay. |
+| Research / print trace | **Admin only** — top bar **Open print log Sheet**, or Govern → Activity. Durable **Google Sheet** (MasterDataBaseGH → **PrintTrace** / **Users**). Connect Google once. **Controlled serials** live in the **cloud** (Firestore) — no Mac required; they never repeat across stations. |
 | Users / passwords | Advanced → Login: **Add user**, set password, reset defaults. Passwords never go to the Sheet. |
 | Parts DB | Live Part # / Description / Customer catalog on the relay (admin + designer). Needs Master URL |
 
@@ -208,7 +208,8 @@ Roles with access: **admin** and **designer** (not operator/viewer).
 
 1. **Don’t `git stash drop` (or discard) work you haven’t pushed** — label/serial work is hard to reconstruct; commit or push WIP branches.
 2. **Don’t run two relays on the same `ramko-state.json`** — breaks serial safety. Stop the other process, or only use `npm run relay -- --force` if the previous relay crashed and left a stale lock.
-3. **Don’t rely on local serial fallback for Controlled templates** — when a Controlled label is linked to the master, offline master **blocks** sequential print on purpose. Clearing the master URL to “just print locally” can create **duplicate barcodes**.
+3. **Don’t rely on local serial fallback for Controlled templates** — Controlled numbers come from the **cloud**. If the cloud is unreachable, print is **blocked** on purpose. Forcing a local counter can create **duplicate barcodes**.
+4. **Mac relay is optional** — only needed for raw LAN printer forwarding, not for serial uniqueness.
 4. **Don’t expose an unauthenticated relay tunnel** — especially `/parts*` (customer catalog).
 5. **Don’t demo live print on unvalidated hardware** as “proven” — ZPL/TSPL are generated; real Zebra/Godex validation is still a backlog item (see STATUS).
 
@@ -268,7 +269,7 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 
 1. **Serialization** off → barcode text is **static** (typed value / merge fields).
 2. Turn on **Auto-increment** → show “Next number to print”; print once (or PDF) and show the counter advanced.
-3. For a **Controlled** template: emphasize numbers come from the master and **never repeat**; offline = blocked.
+3. For a **Controlled** template: emphasize numbers come from the **cloud** and **never repeat**; no Mac required; offline cloud = blocked.
 
 ### Lesson 8 — Print network / OS / PDF *(5 min)*
 

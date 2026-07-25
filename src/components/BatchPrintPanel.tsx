@@ -30,7 +30,6 @@ import {
   builtInMasterUrl,
   checkRelayHealth,
   detectLocalRelay,
-  fetchRelayCounters,
   fetchRelayTemplate,
   isMasterBound,
   isMasterLocked,
@@ -319,7 +318,8 @@ export function BatchPrintPanel({
       }
 
       if (usesControlledSerials(controlled, nextCfg) && doc.serial) {
-        await fetchRelayCounters(nextCfg).catch(() => ({}))
+        const { refreshCloudPeek } = await import('../lib/serial')
+        await refreshCloudPeek(doc).catch(() => null)
         setCentralNext(peekDocCentralNext(doc))
       }
       if (announce) onStatus(`Master ready — ${health.state.file}`)
@@ -334,25 +334,12 @@ export function BatchPrintPanel({
   }
 
   function printReadiness(): { ok: boolean; detail: string } {
-    // Controlled serial jobs only: offline master ⇒ block (PDF included).
-    if (
-      doc.serial &&
-      usesControlledSerials(controlled, relayCfg) &&
-      relayState.kind === 'down'
-    ) {
+    // Controlled serials live in the cloud (Firestore) — Mac relay optional.
+    if (doc.serial && usesControlledSerials(controlled, relayCfg)) {
       return {
-        ok: false,
-        detail: `Master offline — Controlled sequential print blocked at ${relayCfg.url}`,
-      }
-    }
-    if (
-      doc.serial &&
-      usesControlledSerials(controlled, relayCfg) &&
-      relayState.kind === 'checking'
-    ) {
-      return {
-        ok: false,
-        detail: 'Checking master before Controlled serial print…',
+        ok: true,
+        detail:
+          'Ready — Controlled serials from cloud master (never repeat, no Mac)',
       }
     }
     if (easyMode === 'pdf') {
@@ -907,25 +894,20 @@ export function BatchPrintPanel({
         expanded,
         { controlled },
       )
-      if (source === 'central') {
+      if (source === 'cloud' || source === 'central') {
         setCentralNext(nextAfter)
-        setRelayState((s) => (s.kind === 'down' ? { kind: 'ok', detail: 'Connected' } : s))
-        // Update the server-read preview after an allocation; this never
-        // influences the allocation itself.
-        await fetchRelayCounters(relayCfg)
-        setCentralNext(peekDocCentralNext(printDoc))
+        // Refresh preview cache after allocation; never influences next allocate.
+        const { refreshCloudPeek } = await import('../lib/serial')
+        await refreshCloudPeek(printDoc).catch(() => null)
+        setCentralNext(peekDocCentralNext(printDoc) ?? nextAfter)
       } else {
         onDocChange({ serial: { ...printDoc.serial, start: nextAfter } })
       }
       return rows
     } catch (err) {
       // Controlled refuses to guess locally — see lib/serial.ts.
-      const why = err instanceof Error ? err.message : 'Master server unreachable'
+      const why = err instanceof Error ? err.message : 'Cloud serial master unreachable'
       if (usesControlledSerials(controlled, relayCfg)) {
-        setRelayState({
-          kind: 'down',
-          detail: `${masterStatusLabel('offline', relayCfg)} — ${why}`,
-        })
         throw new Error(
           `Nothing printed — Controlled serial numbers unavailable. ${why}`,
         )
@@ -1437,8 +1419,9 @@ export function BatchPrintPanel({
       <section className="data-section">
         <h2>Master server</h2>
         <p className="section-lead">
-          Every station must link to John&apos;s master relay (
-          <code>server/data/ramko-state.json</code>). Auto-detect tries{' '}
+          <strong>Controlled serial numbers live in the cloud</strong> (Firebase /
+          Google) — stations do <em>not</em> need this Mac. The optional URL
+          below is only for LAN printer relay. Auto-detect tries{' '}
           {LOCAL_RELAY_URL}
           {builtInMasterUrl() ? (
             <>
@@ -1446,10 +1429,7 @@ export function BatchPrintPanel({
               then the shared default (<code>{builtInMasterUrl()}</code>)
             </>
           ) : null}
-          . On a public share link, localhost is <em>your</em> machine — paste
-          the relay tunnel URL if auto-detect misses. Once linked, sequential
-          barcodes <strong>always</strong> come from the master; offline = print
-          blocked.
+          .
         </p>
         <label className="field-stack">
           Master server URL
@@ -1646,14 +1626,20 @@ export function BatchPrintPanel({
             {centralSerials && nextSerial === null ? (
               <div className="print-inline-actions">
                 <span className="hint" role="status">
-                  The central server issues the next number at print time.
+                  Cloud master issues the next number at print time (no Mac).
                 </span>
                 <button
                   type="button"
                   className="btn btn-subtle btn-sm"
-                  onClick={() => void testRelay(relayCfg, false)}
+                  onClick={() => {
+                    void (async () => {
+                      const { refreshCloudPeek } = await import('../lib/serial')
+                      const n = await refreshCloudPeek(doc)
+                      setCentralNext(n)
+                    })()
+                  }}
                 >
-                  Check server
+                  Refresh cloud counter
                 </button>
               </div>
             ) : (

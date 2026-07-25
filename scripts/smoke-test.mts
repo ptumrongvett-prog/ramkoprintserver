@@ -482,33 +482,32 @@ console.log('\nSmoke: print payload generation')
   )
 
   console.log(
-    '\nSmoke: Controlled + master → local forbidden + offline blocks; Shared stays local',
+    '\nSmoke: Controlled → cloud serials (no Mac); Shared stays local',
   )
   const { usesControlledSerials } = await import('../src/lib/relay.ts')
+  const { allocateCloudSerials } = await import('../src/lib/cloudSerials.ts')
   saveRelayConfig({
     ...loadRelayConfig(),
-    url: 'http://127.0.0.1:1',
-    centralSerials: false, // must be forced ON by save
-    masterLocked: true,
+    url: '',
+    centralSerials: false,
+    masterLocked: false,
   })
-  const boundCfg = loadRelayConfig()
-  ok('master bound when URL set', isMasterBound(boundCfg) === true)
-  ok('central forced ON when master bound', boundCfg.centralSerials === true)
-  ok('master lock persisted', boundCfg.masterLocked === true)
+  const unboundCfg = loadRelayConfig()
+  ok('master unbound still OK for Controlled cloud', isMasterBound(unboundCfg) === false)
   ok(
-    'Shared (not controlled) does not use server serials',
-    usesControlledSerials(false, boundCfg) === false,
+    'Shared (not controlled) does not use cloud serials',
+    usesControlledSerials(false, unboundCfg) === false,
   )
   ok(
-    'Controlled + master uses server serials',
-    usesControlledSerials(true, boundCfg) === true,
+    'Controlled uses cloud serials without Mac URL',
+    usesControlledSerials(true, unboundCfg) === true,
   )
   let sharedLocalOk = false
   try {
     const sharedAlloc = allocLocal(
       { ...serialDoc, serial: synced! },
       [{ sku: 'X' }],
-      boundCfg,
+      unboundCfg,
       { controlled: false },
     )
     sharedLocalOk =
@@ -516,39 +515,75 @@ console.log('\nSmoke: print payload generation')
   } catch {
     sharedLocalOk = false
   }
-  ok('Shared local allocate OK with master linked', sharedLocalOk)
+  ok('Shared local allocate OK without master', sharedLocalOk)
 
   let localForbidden = false
   try {
     allocLocal(
       { ...serialDoc, serial: synced! },
       [{ sku: 'X' }],
-      boundCfg,
+      unboundCfg,
       { controlled: true },
     )
   } catch (e) {
     localForbidden =
       e instanceof Error && /local serial allocation is forbidden/i.test(e.message)
   }
-  ok('Controlled local allocate throws when master bound', localForbidden)
-  let blocked = false
-  let blockMsg = ''
+  ok('Controlled local allocate throws (cloud only)', localForbidden)
+
+  // Live cloud allocate + uniqueness under concurrency
+  const cloudId = `smoke-cloud-${Date.now()}`
+  let cloudOk = false
+  let cloudDetail = ''
   try {
-    await allocateJobSerials(
-      { ...serialDoc, serial: synced! },
-      [{ sku: 'F' }],
+    const a = await allocateCloudSerials({
+      counterId: cloudId,
+      count: 3,
+      step: 1,
+      start: 100,
+      by: 'smoke-a',
+    })
+    const b = await allocateCloudSerials({
+      counterId: cloudId,
+      count: 2,
+      step: 1,
+      start: 100,
+      by: 'smoke-b',
+    })
+    const all = [...a.values, ...b.values]
+    const unique = new Set(all)
+    cloudOk =
+      a.source === 'cloud' &&
+      b.source === 'cloud' &&
+      a.values[0] === 100 &&
+      all.length === 5 &&
+      unique.size === 5 &&
+      b.values[0] === a.next
+    cloudDetail = `a=${a.values.join(',')} next=${a.next} b=${b.values.join(',')}`
+  } catch (e) {
+    cloudDetail = e instanceof Error ? e.message : String(e)
+  }
+  ok('Cloud allocate never overlaps', cloudOk, cloudDetail)
+
+  let jobCloudOk = false
+  let jobCloudDetail = ''
+  try {
+    const job = await allocateJobSerials(
+      {
+        ...serialDoc,
+        name: `smoke-job-${Date.now()}`,
+        serial: { field: 'serial', kind: 'numeric', start: 1, step: 1, pad: 6 },
+      },
+      [{ sku: 'F' }, { sku: 'G' }],
       { controlled: true },
     )
+    jobCloudOk = job.source === 'cloud' && job.values.length === 2
+    jobCloudDetail = `${job.source} ${job.values.join(',')}`
   } catch (e) {
-    blocked = true
-    blockMsg = e instanceof Error ? e.message : String(e)
+    jobCloudDetail = e instanceof Error ? e.message : String(e)
   }
-  ok('Controlled + master offline blocks job allocate', blocked, blockMsg)
-  ok(
-    'block message mentions master/unreachable',
-    /master|unreachable|timed out|refused|Controlled/i.test(blockMsg),
-    blockMsg,
-  )
+  ok('Controlled job allocate uses cloud (no Mac)', jobCloudOk, jobCloudDetail)
+
   let sharedJobOk = false
   try {
     const sharedJob = await allocateJobSerials(
@@ -560,7 +595,7 @@ console.log('\nSmoke: print payload generation')
   } catch {
     sharedJobOk = false
   }
-  ok('Shared job allocate works offline with master URL set', sharedJobOk)
+  ok('Shared job allocate stays local', sharedJobOk)
   // Restore unbound for any later checks
   saveRelayConfig({
     ...priorRelay,

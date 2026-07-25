@@ -265,15 +265,15 @@ export function isCentralSerialMode(cfg: RelayConfig = loadRelayConfig()): boole
 }
 
 /**
- * Never-repeat server serials apply only to Controlled templates, and only
- * when this station is linked to the master relay. Shared / open templates
- * keep local (or no) serials and still print when the master is offline.
+ * Never-repeat serials apply to Controlled templates.
+ * Numbers come from the **cloud** (Firestore), not a Mac relay.
+ * Shared / open templates keep local (or no) serials.
  */
 export function usesControlledSerials(
   controlled: boolean,
-  cfg: RelayConfig = loadRelayConfig(),
+  _cfg: RelayConfig = loadRelayConfig(),
 ): boolean {
-  return Boolean(controlled) && isMasterBound(cfg)
+  return Boolean(controlled)
 }
 
 /** True when an admin has locked the master URL on this station. */

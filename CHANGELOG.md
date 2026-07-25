@@ -2,6 +2,17 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Controlled serials moved to the cloud (no Mac)
+
+### Changed
+- **Controlled template serials** now allocate from **Firestore** in project `a1-ramko-ai-agent` (`src/lib/cloudSerials.ts`). Stations do **not** need John's Mac or `npm run relay` for never-repeat numbers.
+- Allocate is a Firestore **transaction** (read → reserve → write) so two browsers cannot get the same block. An append-only `serialAllocations` ledger keeps every grant.
+- If the cloud is unreachable, Controlled print is **blocked** (still never falls back to localStorage).
+- Optional Mac relay URL is only for LAN printer forwarding — copy in Data & Print updated.
+
+### Added
+- `firestore.rules` / `firestore.indexes.json` · Firebase web app config in `src/lib/firebaseApp.ts`.
+
 ## 2026-07-25 — Scan / OCR barcode capture
 
 ### Added

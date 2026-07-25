@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Controlled template serial counters — cloud master, no Mac.
+    // Transactions in the app guarantee no duplicate allocates.
+    match /serialCounters/{counterId} {
+      allow read: if true;
+      allow create: if request.resource.data.next is int
+        && request.resource.data.next >= 0;
+      allow update: if request.resource.data.next is int
+        && request.resource.data.next >= 0;
+      allow delete: if false;
+    }
+
+    // Append-only allocation ledger (audit / research).
+    match /serialAllocations/{id} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if false;
+    }
+  }
+}
