@@ -226,9 +226,12 @@ const BUILTIN_STOCK_KEY = 'ramko-track-show-builtin-stock-v1'
 
 function loadShowBuiltInStock(): boolean {
   try {
-    return localStorage.getItem(BUILTIN_STOCK_KEY) === '1'
+    const raw = localStorage.getItem(BUILTIN_STOCK_KEY)
+    // Default ON so stock blanks are open at launch; user can Hide.
+    if (raw === null) return true
+    return raw === '1'
   } catch {
-    return false
+    return true
   }
 }
 
@@ -287,7 +290,7 @@ export function TemplateGallery({
   /** Folder id currently under a dragged file, or 'library' for the card itself. */
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
-    () => new Set(loadTemplateFolders().map((folder) => folder.id)),
+    () => new Set(),
   )
   const [folderSizeFilters, setFolderSizeFilters] = useState<Record<string, string>>({})
   const [stockSizeFilter, setStockSizeFilter] = useState('all')
@@ -310,18 +313,13 @@ export function TemplateGallery({
 
   useEffect(() => {
     refreshLibrary()
-    const next = loadTemplateFolders()
-    setExpandedFolders(new Set(next.map((folder) => folder.id)))
+    // Keep loaded pack folders collapsed — user opens the ones they need.
   }, [libraryEpoch])
 
   useEffect(() => {
     if (importBusy) return
     setBusyFolderId(null)
-    // After a pack import, expand every folder so size folders (1x0.5, 4x2…) are visible.
-    const next = loadTemplateFolders()
-    setFolders(next)
-    setLibrary(loadLibrary())
-    setExpandedFolders(new Set(next.map((folder) => folder.id)))
+    refreshLibrary()
   }, [importBusy])
 
   function sizeMm(): { w: number; h: number } | null {
@@ -798,7 +796,7 @@ export function TemplateGallery({
       <h2>{packDrivesStock ? 'Shop templates' : 'Stock templates'}</h2>
       <p className="hint">
         {packDrivesStock
-          ? 'Your shop pack by size. Default blanks stay tucked below.'
+          ? 'Loaded pack sizes stay closed until you open one. Default stock is open below.'
           : 'Sizes come from each layout’s document. Custom size builder is below.'}
       </p>
       {stockSizeChips.length > 1 && (
@@ -830,13 +828,12 @@ export function TemplateGallery({
       {packDrivesStock && (
         <div className="stock-pack-groups">
           {visiblePackGroups.map((group) => {
-            const isOpen =
-              expandedStockSizes.has(group.key) || stockSizeFilter === group.key
+            // Never auto-open loaded pack sizes — only when the user hits the dropdown.
+            const isOpen = expandedStockSizes.has(group.key)
             const shown = !isOpen
               ? []
               : group.entries.length > STOCK_PREVIEW_PER_SIZE &&
-                  !expandedStockSizes.has(`${group.key}::all`) &&
-                  stockSizeFilter !== group.key
+                  !expandedStockSizes.has(`${group.key}::all`)
                 ? group.entries.slice(0, STOCK_PREVIEW_PER_SIZE)
                 : group.entries
             return (
@@ -851,8 +848,12 @@ export function TemplateGallery({
                   onClick={() =>
                     setExpandedStockSizes((current) => {
                       const next = new Set(current)
-                      if (next.has(group.key)) next.delete(group.key)
-                      else next.add(group.key)
+                      if (next.has(group.key)) {
+                        next.delete(group.key)
+                        next.delete(`${group.key}::all`)
+                      } else {
+                        next.add(group.key)
+                      }
                       return next
                     })
                   }
