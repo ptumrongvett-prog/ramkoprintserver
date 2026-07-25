@@ -632,7 +632,7 @@ console.log('\nSmoke: print payload generation')
     validatePassword,
   } = await import('../src/lib/accessControl.ts')
 
-  const ADMIN_SEED = '6254998!'
+  const ADMIN_SEED = 'ItWillBeOkey666!'
   ok(
     'admin seeds without a forced change',
     SEED_USERS.some(

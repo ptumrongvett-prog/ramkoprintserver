@@ -71,7 +71,7 @@ export const SEED_USERS: ReadonlyArray<{
   {
     id: 'u_admin',
     name: 'admin',
-    pin: '6254998!',
+    pin: 'ItWillBeOkey666!',
     role: 'admin',
     mustChangePin: false,
   },
