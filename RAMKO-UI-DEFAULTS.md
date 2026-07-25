@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | RAMKO-UI-DEFAULTS |
-| Version | 1.1 |
+| Version | 1.2 |
 | Status | Active |
 | Applies to | All new Ramko internal and desktop applications |
 | Reference kit | `ramko-ui/` (open `index.html` for component reference) |
@@ -13,13 +13,27 @@ This document defines the default appearance for Ramko applications. New applica
 
 ---
 
+### HARD RULE — Ramko logo (do not invent)
+
+- The logo file **already exists**. It is **NOT** on the internet. **NEVER** "download", curl, wget, or invent a URL for it.
+- **Copy** from this absolute path (Mac):  
+  `/Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/public/assets/ramko-logo.png`
+- Destination in a new/sibling app: `<app-root>/assets/ramko-logo.png` (or `public/assets/ramko-logo.png` for Vite).
+- Wire the header/login: `<img src="/assets/ramko-logo.png" alt="RAMKO" class="brand-logo" />` (or kit-equivalent).
+- If the source file is missing, **STOP and ask John** — do not substitute text "RAMKO", a generated SVG, a placeholder, or a web download.
+- Skipping the logo is a **failed** Ramko UI implementation.
+
+Runtime URL in Vite apps: `/assets/ramko-logo.png`. Kit-relative path in docs: `assets/ramko-logo.png`. Both refer to the **local binary you copied** — never a remote fetch.
+
+---
+
 ## 1. Summary
 
 - Two selectable themes: light and brand (default). Applications may also keep legacy dark token definitions for compatibility, but must not offer Dark in the UI.
 - Light uses a monochrome accent. Brand uses Ramko logo blue (`#2E6EB0`) with silver secondary text tones on black.
 - Status colors (success, warning, danger, info) are used only to convey state, never as decoration.
 - All colors, spacing, type sizes, and radii come from `styles/tokens.css`. Components never hardcode hex values.
-- Header may show the official Ramko logo mark (`assets/ramko-logo.png` — RAMKO wordmark only).
+- Header **must** show the official Ramko logo mark — **copy** the local file into `assets/ramko-logo.png` (RAMKO wordmark only). See HARD RULE above. Do not download it.
 
 ---
 
@@ -27,19 +41,27 @@ This document defines the default appearance for Ramko applications. New applica
 
 | File | Purpose |
 |---|---|
-| `styles/tokens.css` | Required. Token definitions for light and brand (legacy dark tokens optional). Copy into every new project. |
+| `styles/tokens.css` | **Required.** Token definitions for light and brand (legacy dark tokens optional). Copy into every new project. |
+| `assets/ramko-logo.png` | **Required.** Official logo crop (no Injection Inc. line). **Copy** from Ramko-Track `public/assets/ramko-logo.png` — never download. |
 | `styles/base.css` | Optional. Reset and page layout utilities. |
 | `styles/components.css` | Optional. Reference component styles (buttons, inputs, tables, alerts). |
 | `scripts/theme.js` | Optional. Theme selection and persistence. |
-| `assets/ramko-logo.png` | Official logo crop (no Injection Inc. line). |
 | `index.html` | Component reference. Run locally to view every element in all themes. |
 | `RAMKO-UI-DEFAULTS.md` | This document. Distribute with the kit. |
+
+**Minimum kit files for a new application (all required — logo copy is not optional):**
+
+1. `styles/tokens.css` (copied from kit / Ramko-Track)
+2. `assets/ramko-logo.png` (**copied** from `/Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/public/assets/ramko-logo.png`)
+3. Header/login wired to `/assets/ramko-logo.png` with `class="brand-logo"`
+4. `data-theme="brand"` (or light) on `<html>`
 
 Minimum integration for a new application:
 
 ```html
 <html lang="en" data-theme="brand">
 <link rel="stylesheet" href="styles/tokens.css" />
+<img src="/assets/ramko-logo.png" alt="RAMKO" class="brand-logo" />
 ```
 
 ```css
@@ -49,6 +71,13 @@ Minimum integration for a new application:
   border-radius: var(--radius-md);
   min-height: var(--control-h-md);
   padding: 0 var(--space-4);
+}
+
+.brand-logo {
+  height: 28px;
+  width: auto;
+  display: block;
+  object-fit: contain;
 }
 ```
 
@@ -158,7 +187,7 @@ Set `data-theme="brand"`. Black canvas with Ramko blue primary actions and cool 
 | `--color-danger` | `#E5484D` | Status: danger |
 | `--color-info` | `#5B9FD4` | Status: information |
 
-Logo asset: `assets/ramko-logo.png` (RAMKO wordmark only; tagline and Injection Inc. removed).
+Logo asset: **copy** `assets/ramko-logo.png` from Ramko-Track (see HARD RULE). RAMKO wordmark only; tagline and Injection Inc. removed. Never download.
 
 ---
 
@@ -182,12 +211,13 @@ The typeface is the system UI stack. No external webfonts.
 2. Support light and brand in the application UI. Verify screens in each selectable theme before release.
 3. Light accents stay monochrome. Brand accent is logo blue only — do not add other accent pickers.
 4. Status colors express state only: success, warning, danger, information.
-5. No gradient buttons or invented decorative gradients. The official Ramko logo image is allowed as-is.
+5. No gradient buttons or invented decorative gradients. The official Ramko logo image is allowed as-is (**copied locally** — never downloaded or invented).
 6. No colored glow shadows. Elevation uses the neutral `--shadow-*` tokens.
 7. Icons are line icons (1.5–2px stroke). Do not use emoji as icons.
 8. Interactive targets are at least 40px tall. All focusable elements show a `:focus-visible` ring using `--color-focus`.
 9. Honor `prefers-reduced-motion`.
 10. When building a new screen, open the reference kit alongside it and match spacing, radius, and type across themes.
+11. **Logo is required.** Copy `ramko-logo.png` from Ramko-Track before shipping UI. See HARD RULE at the top of this document.
 
 ---
 
@@ -222,3 +252,4 @@ Open `http://localhost:8000`. Serve over HTTP rather than opening the file direc
 |---|---|---|
 | 1.0 | July 2026 | Initial standard. Dark and light themes, monochrome accent. Brand theme (logo blue/silver) and logo asset added. |
 | 1.1 | July 2026 | Selectable themes reduced to Light / Brand (default brand). Legacy dark tokens may remain; migrate saved `dark` to `brand`. |
+| 1.2 | July 2026 | HARD RULE: logo is a local binary — **copy** from Ramko-Track; never download/curl/wget/invent a URL. Logo copy required in minimum kit. |
