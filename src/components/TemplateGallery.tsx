@@ -11,8 +11,10 @@ import {
 } from '../lib/customSizePresets'
 import { formatSizeInches } from '../lib/import/btw'
 import { LABEL_TEMPLATES, buildBlankCustomSize, type LabelTemplate } from '../lib/templates'
+import { ContextMenu } from './ContextMenu'
 import {
   createTemplateFolder,
+  DEFAULT_IMPORTED_FOLDER_ID,
   deleteTemplateFolder,
   isImportedLibraryEntry,
   loadLibrary,
@@ -35,6 +37,50 @@ type Props = {
 }
 
 type Unit = 'in' | 'mm'
+
+/** Compact geometric icons, same 16×16 currentColor set as DesignRibbon. */
+const I = {
+  folder: (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path fill="currentColor" d="M1.5 3.5A1.5 1.5 0 0 1 3 2h3.1l1.4 1.5H13A1.5 1.5 0 0 1 14.5 5v6A1.5 1.5 0 0 1 13 12.5H3A1.5 1.5 0 0 1 1.5 11z" />
+    </svg>
+  ),
+  chevron: (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path fill="currentColor" d="M6 3.5 10.5 8 6 12.5 4.9 11.4 8.3 8 4.9 4.6z" />
+    </svg>
+  ),
+  kebab: (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path fill="currentColor" d="M8 2.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm0 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm0 4a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z" />
+    </svg>
+  ),
+  upload: (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path fill="currentColor" d="M8 1.5 12 5.5h-2.5v4h-3v-4H4zM2.5 11h11v3.5h-11z" />
+    </svg>
+  ),
+  refresh: (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path fill="currentColor" d="M8 2.5A5.5 5.5 0 1 0 13.5 8h-1.6A3.9 3.9 0 1 1 8 4.1V6l3-2.5L8 1z" />
+    </svg>
+  ),
+  search: (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path fill="currentColor" d="M7 1.5a5.5 5.5 0 0 1 4.3 8.9l3.1 3.2-1.1 1.1-3.2-3.1A5.5 5.5 0 1 1 7 1.5zm0 1.6a3.9 3.9 0 1 0 0 7.8 3.9 3.9 0 0 0 0-7.8z" />
+    </svg>
+  ),
+  rename: (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path fill="currentColor" d="M11.4 1.6 14.4 4.6 6 13H3v-3zM2 14.2h12v1.3H2z" />
+    </svg>
+  ),
+  trash: (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <path fill="currentColor" d="M6 1.5h4l.6 1.2H14v1.5H2V2.7h3.4zM3.3 5.5h9.4l-.7 9H4z" />
+    </svg>
+  ),
+}
 
 type SizeGroup = {
   key: string
@@ -111,6 +157,9 @@ export function TemplateGallery({
   const [creatingFolder, setCreatingFolder] = useState(false)
   /** Folder errors show next to the folder controls, not under Custom size. */
   const [folderError, setFolderError] = useState('')
+  const [folderMenu, setFolderMenu] = useState<{ folder: TemplateFolder; x: number; y: number } | null>(null)
+  /** Folder receiving the current import, so its body can show skeleton rows. */
+  const [busyFolderId, setBusyFolderId] = useState<string | null>(null)
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
     () => new Set(loadTemplateFolders().map((folder) => folder.id)),
   )
@@ -190,8 +239,24 @@ export function TemplateGallery({
 
   const preview = sizeMm()
   const otherSaved = library.filter((e) => !e.folderId && !isImportedLibraryEntry(e))
+  /** Nothing imported and no folders of the user's own — show the empty state. */
+  const showLibraryEmpty =
+    folders.length <= 1 &&
+    !library.some((entry) => Boolean(entry.folderId)) &&
+    !importBusy
   const showLibrary = Boolean(onPickLibrary)
   const showImportCta = Boolean(onImportBartenderZip)
+
+  /** Shared by every "import into this folder" affordance (row menu, empty state). */
+  function importIntoFolder(input: HTMLInputElement, folder: TemplateFolder) {
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file || !onImportBartenderZip) return
+    setBusyFolderId(folder.id)
+    setExpandedFolders((current) => new Set(current).add(folder.id))
+    setFolderMenu(null)
+    onImportBartenderZip(file, folder)
+  }
 
   function closeFolderCreate() {
     setCreatingFolder(false)
@@ -253,8 +318,9 @@ export function TemplateGallery({
         <div className="template-library card">
           <div className="template-library-head card-head">
             <h2>Template library</h2>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={refreshLibrary}>
-              Refresh
+            <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={refreshLibrary}
+              aria-label="Reload the library from this browser" title="Reload the library from this browser">
+              {I.refresh}
             </button>
           </div>
           <div className="card-body">
@@ -262,6 +328,7 @@ export function TemplateGallery({
           {showImportCta && (
             <label className={`btn btn-primary imported-zip-cta${importBusy ? ' is-disabled' : ''}`}
               title="Choose a label pack zip. Its filename becomes the folder name unless that folder already exists.">
+              {importBusy && <span className="spinner spinner-inline" aria-hidden />}
               {importBusy ? 'Importing label pack…' : 'Import into a folder'}
               <input ref={zipInputRef} type="file" accept=".zip,application/zip,application/x-zip-compressed"
                 hidden disabled={importBusy}
@@ -296,7 +363,11 @@ export function TemplateGallery({
           )}
           {folderError && <p className="hint warn-hint">{folderError}</p>}
 
-          <div className="folder-list">
+          {showLibraryEmpty ? <div className="empty library-empty">
+            <span className="library-empty-icon" aria-hidden>{I.folder}</span>
+            <p className="library-empty-lead">No label packs yet</p>
+            <p className="folder-empty-note">Import a zip and its filename becomes your first folder.</p>
+          </div> : <div className="folder-list">
             {folders.map((folder) => {
               const entries = library.filter((entry) => entry.folderId === folder.id)
               const groups = groupImportedBySize(entries)
@@ -304,28 +375,19 @@ export function TemplateGallery({
               const visible = filter === 'all' ? groups : groups.filter((group) => group.key === filter)
               const expanded = expandedFolders.has(folder.id)
               return <section key={folder.id} className="template-folder">
-                <header className="template-folder-head">
+                <header className={`template-folder-head${expanded ? ' is-expanded' : ''}`}>
                   <button type="button" className="template-folder-toggle" onClick={() => toggleFolder(folder.id)}
                     aria-expanded={expanded}>
-                    <span className="folder-icon" aria-hidden>▰</span>
+                    <span className="folder-chevron" aria-hidden>{I.chevron}</span>
                     <span className="folder-title">{folder.name}</span>
                     <span className="imported-count-badge">{entries.length}</span>
-                    <span className="folder-chevron" aria-hidden>{expanded ? '⌄' : '›'}</span>
                   </button>
-                  <div className="folder-actions">
-                    <span className="folder-date">{new Date(folder.createdAt).getTime() > 0 ? new Date(folder.createdAt).toLocaleDateString() : 'Imported'}</span>
-                    {showImportCta && <label className={`btn btn-subtle btn-sm${importBusy ? ' is-disabled' : ''}`}>
-                      Import here
-                      <input type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden disabled={importBusy}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0]
-                          if (file && onImportBartenderZip) onImportBartenderZip(file, folder)
-                          e.target.value = ''
-                        }} />
-                    </label>}
-                    <button type="button" className="btn btn-subtle btn-sm" onClick={() => renameFolder(folder)}>Rename</button>
-                    {folder.id !== 'imported-packs' && <button type="button" className="btn btn-subtle btn-sm" onClick={() => removeFolder(folder)}>Delete</button>}
-                  </div>
+                  <button type="button" className="btn btn-ghost btn-sm btn-icon folder-menu-btn"
+                    aria-label={`Actions for ${folder.name}`} aria-haspopup="menu"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect()
+                      setFolderMenu({ folder, x: r.right - 200, y: r.bottom + 4 })
+                    }}>{I.kebab}</button>
                 </header>
                 {expanded && <div className="template-folder-body">
                   {groups.length > 1 && <div className="imported-size-filters" role="toolbar" aria-label={`Filter ${folder.name} by label size`}>
@@ -344,12 +406,46 @@ export function TemplateGallery({
                       </button>
                     })}</div>
                   </section>)}
-                  {!entries.length && <p className="folder-empty">Empty folder. Import a label pack to add templates.</p>}
+                  {busyFolderId === folder.id && importBusy && <div className="folder-loading" aria-live="polite">
+                    <span className="sr-only">Importing label pack…</span>
+                    {[0, 1, 2].map((i) => <span key={i} className="skeleton folder-loading-row" aria-hidden />)}
+                  </div>}
+                  {!entries.length && !(busyFolderId === folder.id && importBusy) && <div className="empty folder-empty">
+                    <p className="folder-empty-lead">Empty folder</p>
+                    {showImportCta
+                      ? <label className={`btn btn-secondary btn-sm${importBusy ? ' is-disabled' : ''}`}>
+                        {I.upload} Import a label pack
+                        <input type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden disabled={importBusy}
+                          onChange={(e) => importIntoFolder(e.target, folder)} />
+                      </label>
+                      : <p className="folder-empty-note">Import a label pack to add templates.</p>}
+                  </div>}
                 </div>}
               </section>
             })}
+          </div>}
           </div>
-          </div>
+          {folderMenu && <ContextMenu x={folderMenu.x} y={folderMenu.y} onClose={() => setFolderMenu(null)}>
+            <div className="cm-title">{folderMenu.folder.name}</div>
+            <div className="cm-note">
+              {new Date(folderMenu.folder.createdAt).getTime() > 0
+                ? `Added ${new Date(folderMenu.folder.createdAt).toLocaleDateString()}`
+                : 'Default folder'}
+            </div>
+            {showImportCta && <label className={`cm-item cm-item-icon${importBusy ? ' is-disabled' : ''}`}>
+              {I.upload} Import here
+              <input type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden disabled={importBusy}
+                onChange={(e) => importIntoFolder(e.target, folderMenu.folder)} />
+            </label>}
+            <button type="button" className="cm-item cm-item-icon"
+              onClick={() => { const f = folderMenu.folder; setFolderMenu(null); renameFolder(f) }}>
+              {I.rename} Rename…
+            </button>
+            {folderMenu.folder.id !== DEFAULT_IMPORTED_FOLDER_ID && <button type="button" className="cm-item cm-item-icon danger"
+              onClick={() => { const f = folderMenu.folder; setFolderMenu(null); removeFolder(f) }}>
+              {I.trash} Delete folder…
+            </button>}
+          </ContextMenu>}
         </div>
       )}
 
