@@ -687,6 +687,11 @@ async function loadConfig(args) {
     ),
   )
 
+  const sheetsSync =
+    parsed.sheetsSync && typeof parsed.sheetsSync === 'object'
+      ? parsed.sheetsSync
+      : {}
+
   return {
     configFile,
     stateFile,
@@ -694,6 +699,7 @@ async function loadConfig(args) {
     auditDir,
     auditKey,
     auditLimitBytes,
+    sheetsSync,
     port: Number(args.port ?? process.env.RAMKO_RELAY_PORT ?? parsed.port ?? 17777),
     host: String(args.host ?? process.env.RAMKO_RELAY_HOST ?? parsed.host ?? '0.0.0.0'),
     allowOrigin: String(parsed.allowOrigin ?? '*'),
