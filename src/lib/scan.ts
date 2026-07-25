@@ -21,11 +21,30 @@ export type ScanResult = {
   source: ScanSource
   /** Guessed symbology when we truly decoded the barcode. */
   symbology?: BarcodeSymbology
-  /** OCR confidence 0–100 (only for source === 'ocr'). */
+  /** OCR confidence 0–100 when OCR ran. */
   confidence?: number
   /** Other tokens OCR found, so the UI can offer alternatives. */
   candidates?: string[]
+  /**
+   * Extra human-readable text from OCR (e.g. product name under a barcode)
+   * when it differs from the decoded value.
+   */
+  ocrText?: string
 }
+
+/** One canvas asset the scanner thinks should be created. */
+export type DetectedAsset =
+  | {
+      kind: 'barcode'
+      value: string
+      symbology: BarcodeSymbology
+      reason: string
+    }
+  | {
+      kind: 'text'
+      value: string
+      reason: string
+    }
 
 export type ScanInput =
   | File
@@ -176,11 +195,113 @@ async function getOcrWorker() {
   return worker
 }
 
+/** Normalize for comparing barcode payload vs OCR line. */
+function normalizeCode(s: string): string {
+  return s.replace(/[\s\-_()]/g, '').toUpperCase()
+}
+
+/** Prefer a non-barcode OCR line (product name / title) when present. */
+export function extractHumanReadable(
+  raw: string,
+  barcodeValue?: string,
+): string | undefined {
+  const barcodeNorm = barcodeValue ? normalizeCode(barcodeValue) : ''
+  const lines = raw
+    .split(/\n/)
+    .map((l) => l.replace(/[^0-9A-Za-z\s\-.]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((l) => l.length >= 2)
+
+  for (const line of lines) {
+    if (barcodeNorm && normalizeCode(line) === barcodeNorm) continue
+    if (barcodeNorm && barcodeNorm.includes(normalizeCode(line))) continue
+    // Prefer lines that look like words, not just another digit dump.
+    if (/[A-Za-z]{2,}/.test(line)) return line
+  }
+  return undefined
+}
+
+/** Digit-heavy / code-like strings should become barcode assets. */
+export function looksLikeBarcodeValue(text: string): boolean {
+  const t = text.trim()
+  if (t.length < 4 || t.length > 80) return false
+  if (/^https?:\/\//i.test(t)) return true
+  if (/^\(\d{2}\)/.test(t)) return true // GS1 AI
+  const digits = (t.match(/\d/g) || []).length
+  const ratio = digits / t.length
+  if (ratio >= 0.7 && digits >= 6) return true
+  if (/^[A-Z0-9][A-Z0-9\-./+$%]{5,}$/i.test(t) && !/\s/.test(t)) return true
+  return false
+}
+
+/** Best-effort symbology from the string shape when ZXing didn't decode. */
+export function guessSymbologyFromText(text: string): BarcodeSymbology {
+  const t = text.trim()
+  if (/^https?:\/\//i.test(t)) return 'qrcode'
+  if (/^\(\d{2}\)/.test(t)) return 'gs1-128'
+  const digits = t.replace(/\D/g, '')
+  if (digits.length === 12 && /^\d+$/.test(digits)) return 'upca'
+  if (digits.length === 13 && /^\d+$/.test(digits)) return 'ean13'
+  if (digits.length === 14 && /^\d+$/.test(digits)) return 'itf14'
+  if (digits.length === 8 && /^\d+$/.test(digits)) return 'ean8'
+  return 'code128'
+}
+
+/**
+ * Decide which canvas assets to create from a scan result.
+ * Pass `editedValue` when the user corrected the primary value in the dialog.
+ */
+export function planAssetsFromScan(
+  result: ScanResult,
+  editedValue?: string,
+): DetectedAsset[] {
+  const value = (editedValue ?? result.text).trim()
+  if (!value) return []
+
+  const assets: DetectedAsset[] = []
+
+  if (result.source === 'barcode') {
+    assets.push({
+      kind: 'barcode',
+      value,
+      symbology: result.symbology ?? guessSymbologyFromText(value),
+      reason: `Decoded ${result.symbology ?? 'barcode'}`,
+    })
+    const ocr = result.ocrText?.trim()
+    if (ocr && normalizeCode(ocr) !== normalizeCode(value)) {
+      assets.push({
+        kind: 'text',
+        value: ocr,
+        reason: 'Human-readable text near barcode',
+      })
+    }
+    return assets
+  }
+
+  // OCR-only: codes → barcode, words → text.
+  if (looksLikeBarcodeValue(value)) {
+    assets.push({
+      kind: 'barcode',
+      value,
+      symbology: guessSymbologyFromText(value),
+      reason: 'OCR digits look like a barcode',
+    })
+  } else {
+    assets.push({
+      kind: 'text',
+      value,
+      reason: 'OCR text',
+    })
+  }
+  return assets
+}
+
 /** OCR the printed characters and return the best barcode-like token. */
 export async function ocrDigits(input: ScanInput): Promise<{
   text: string
   confidence: number
   candidates: string[]
+  raw: string
+  humanReadable?: string
 } | undefined> {
   const { url, revoke } = await toImageUrl(input)
   try {
@@ -188,12 +309,16 @@ export async function ocrDigits(input: ScanInput): Promise<{
       recognize: (img: string) => Promise<{ data: { text: string; confidence: number } }>
     }
     const { data } = await worker.recognize(url)
-    const candidates = extractBarcodeCandidates(data.text || '')
-    if (candidates.length === 0) return undefined
+    const raw = data.text || ''
+    const candidates = extractBarcodeCandidates(raw)
+    const humanReadable = extractHumanReadable(raw)
+    if (candidates.length === 0 && !humanReadable) return undefined
     return {
-      text: candidates[0],
+      text: candidates[0] ?? humanReadable ?? '',
       confidence: Math.round(data.confidence || 0),
       candidates,
+      raw,
+      humanReadable,
     }
   } catch {
     return undefined
@@ -203,24 +328,52 @@ export async function ocrDigits(input: ScanInput): Promise<{
 }
 
 /**
- * Full pipeline: decode first, OCR fallback. Throws only on hard load errors;
+ * Full pipeline: decode + OCR in parallel so we can place a barcode *and*
+ * any human-readable text we find. Throws only on hard load errors;
  * a "found nothing" outcome is returned as an empty-text result.
  */
 export async function scanImage(input: ScanInput): Promise<ScanResult> {
-  const decoded = await decodeBarcode(input)
-  if (decoded?.text) {
-    return { text: decoded.text, source: 'barcode', symbology: decoded.symbology }
-  }
-  const ocr = await ocrDigits(input)
-  if (ocr?.text) {
-    return {
-      text: ocr.text,
-      source: 'ocr',
-      confidence: ocr.confidence,
-      candidates: ocr.candidates,
+  // Share one URL so File/Blob isn't read twice.
+  const { url, revoke } = await toImageUrl(input)
+  try {
+    const [decoded, ocr] = await Promise.all([
+      decodeBarcode(url),
+      ocrDigits(url),
+    ])
+
+    if (decoded?.text) {
+      const ocrText =
+        ocr?.humanReadable &&
+        normalizeCode(ocr.humanReadable) !== normalizeCode(decoded.text)
+          ? ocr.humanReadable
+          : ocr?.text &&
+              normalizeCode(ocr.text) !== normalizeCode(decoded.text) &&
+              /[A-Za-z]{2,}/.test(ocr.text)
+            ? ocr.text
+            : undefined
+      return {
+        text: decoded.text,
+        source: 'barcode',
+        symbology: decoded.symbology,
+        confidence: ocr?.confidence,
+        candidates: ocr?.candidates,
+        ocrText,
+      }
     }
+
+    if (ocr?.text) {
+      return {
+        text: ocr.text,
+        source: 'ocr',
+        confidence: ocr.confidence,
+        candidates: ocr.candidates,
+        ocrText: ocr.humanReadable,
+      }
+    }
+    return { text: '', source: 'ocr', candidates: [] }
+  } finally {
+    if (revoke) URL.revokeObjectURL(url)
   }
-  return { text: '', source: 'ocr', candidates: [] }
 }
 
 /** Release the OCR worker (call on unmount if you like; optional). */

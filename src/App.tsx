@@ -49,6 +49,7 @@ import {
   type ImportResult,
 } from './lib/import'
 import { ensureDefaultLabelPack } from './lib/seedDefaultPack'
+import type { DetectedAsset } from './lib/scan'
 import { ImportPicker } from './components/ImportPicker'
 import type { ActiveLibrarySource, TemplateFolder } from './lib/templateLibrary'
 import {
@@ -447,26 +448,45 @@ export default function App() {
     )
   }
 
-  /** Place a scanned/OCR value as a new text or barcode asset on the canvas. */
-  function placeScannedAsset(
-    value: string,
-    kind: 'text' | 'barcode',
-    symbology?: BarcodeSymbology,
-  ) {
-    const el = createElementAt(kind, doc.size)
-    if (el.type === 'text') {
-      el.value = value
-    } else if (el.type === 'barcode') {
-      el.value = value
-      if (symbology) el.symbology = symbology
+  /** Place a planned set of assets (barcode + optional text) stacked on the label. */
+  function placeDetectedAssets(assets: DetectedAsset[]) {
+    if (!assets.length) return
+    const created: LabelElement[] = []
+    let y = 3
+    const gap = 1.5
+    for (const asset of assets) {
+      if (asset.kind === 'text') {
+        const el = createElementAt('text', doc.size)
+        if (el.type !== 'text') continue
+        el.x = 3
+        el.y = Math.min(y, Math.max(1, doc.size.h - el.h - 1))
+        el.value = asset.value
+        el.w = Math.max(12, doc.size.w - 6)
+        created.push(el)
+        y = el.y + el.h + gap
+      } else {
+        const el = createElementAt('barcode', doc.size)
+        if (el.type !== 'barcode') continue
+        el.x = 3
+        el.y = Math.min(y, Math.max(1, doc.size.h - el.h - 1))
+        el.value = asset.value
+        el.symbology = asset.symbology
+        el.w = Math.min(el.w, doc.size.w - 6)
+        el.humanReadable = true
+        created.push(el)
+        y = el.y + el.h + gap
+      }
     }
-    setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
-    setSelectedIds([el.id])
+    setDoc((d) => ({ ...d, elements: [...d.elements, ...created] }))
+    setSelectedIds(created.map((e) => e.id))
     setEditFocusKey((k) => k + 1)
+    const summary = assets
+      .map((a) =>
+        a.kind === 'barcode' ? `barcode (${a.symbology})` : 'text',
+      )
+      .join(' + ')
     setStatus(
-      kind === 'barcode'
-        ? `Placed scanned barcode “${value.slice(0, 40)}” on the label`
-        : `Placed scanned text “${value.slice(0, 40)}” on the label`,
+      `Created ${summary} from scan — Undo (⌘Z) if wrong`,
     )
   }
 
@@ -1340,12 +1360,12 @@ export default function App() {
         open={scanOpen}
         allowPlace
         onClose={() => setScanOpen(false)}
+        onPlaceAssets={placeDetectedAssets}
         onUse={(value, symbology, mode) => {
-          if (mode === 'text') placeScannedAsset(value, 'text')
-          else if (mode === 'barcode')
-            placeScannedAsset(value, 'barcode', symbology)
-          else if (mode === 'copy')
-            setStatus(`Copied “${value.slice(0, 40)}” — paste into a field or add text and paste`)
+          if (mode === 'copy')
+            setStatus(
+              `Copied “${value.slice(0, 40)}” — paste into a field or add text and paste`,
+            )
           else if (mode === 'fill' && selected?.type === 'barcode') {
             updateElement(selected.id, {
               value,
