@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | RAMKO-UI-DEFAULTS |
-| Version | 1.0 |
+| Version | 1.1 |
 | Status | Active |
 | Applies to | All new Ramko internal and desktop applications |
 | Reference kit | `ramko-ui/` (open `index.html` for component reference) |
@@ -15,8 +15,8 @@ This document defines the default appearance for Ramko applications. New applica
 
 ## 1. Summary
 
-- Three themes: dark (default), light, and brand. All three must be supported in the reference kit; applications may default to dark or brand.
-- Dark and light use a monochrome accent. Brand uses Ramko logo blue (`#2E6EB0`) with silver secondary text tones on black.
+- Two selectable themes: light and brand (default). Applications may also keep legacy dark token definitions for compatibility, but must not offer Dark in the UI.
+- Light uses a monochrome accent. Brand uses Ramko logo blue (`#2E6EB0`) with silver secondary text tones on black.
 - Status colors (success, warning, danger, info) are used only to convey state, never as decoration.
 - All colors, spacing, type sizes, and radii come from `styles/tokens.css`. Components never hardcode hex values.
 - Header may show the official Ramko logo mark (`assets/ramko-logo.png` — RAMKO wordmark only).
@@ -27,7 +27,7 @@ This document defines the default appearance for Ramko applications. New applica
 
 | File | Purpose |
 |---|---|
-| `styles/tokens.css` | Required. Token definitions for dark, light, and brand. Copy into every new project. |
+| `styles/tokens.css` | Required. Token definitions for light and brand (legacy dark tokens optional). Copy into every new project. |
 | `styles/base.css` | Optional. Reset and page layout utilities. |
 | `styles/components.css` | Optional. Reference component styles (buttons, inputs, tables, alerts). |
 | `scripts/theme.js` | Optional. Theme selection and persistence. |
@@ -38,7 +38,7 @@ This document defines the default appearance for Ramko applications. New applica
 Minimum integration for a new application:
 
 ```html
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="brand">
 <link rel="stylesheet" href="styles/tokens.css" />
 ```
 
@@ -56,18 +56,18 @@ Minimum integration for a new application:
 
 ## 3. Themes
 
-The theme is set with `data-theme="dark"`, `data-theme="light"`, or `data-theme="brand"` on the `<html>` element.
+The theme is set with `data-theme="light"` or `data-theme="brand"` on the `<html>` element.
 
-- Dark is the default.
-- On first launch, follow the saved preference if one exists, otherwise the operating system appearance (maps to light/dark only), otherwise dark.
+- Brand is the default.
+- On first launch, follow the saved preference if one exists and is `light` or `brand`; otherwise use brand. If a legacy saved value is `dark`, migrate to `brand` and persist.
 - Persist the user's choice (web: `localStorage` key `ramko-theme`; macOS: `UserDefaults`).
-- Provide a visible Dark / Light / Brand control, labeled with text.
+- Provide a visible Light / Brand control, labeled with text. Do not offer Dark.
 
 Switching the theme changes token values only. Component CSS must not branch on theme.
 
 ---
 
-## 4. Color tokens — dark theme (default)
+## 4. Color tokens — dark theme (legacy, not selectable)
 
 | Token | Value | Use |
 |---|---|---|
@@ -179,8 +179,8 @@ The typeface is the system UI stack. No external webfonts.
 ## 8. Rules
 
 1. Use token variables for every color, size, and radius. No hardcoded hex values in component styles.
-2. Support dark, light, and brand in the kit. Verify screens in each theme before release.
-3. Dark and light accents stay monochrome. Brand accent is logo blue only — do not add other accent pickers.
+2. Support light and brand in the application UI. Verify screens in each selectable theme before release.
+3. Light accents stay monochrome. Brand accent is logo blue only — do not add other accent pickers.
 4. Status colors express state only: success, warning, danger, information.
 5. No gradient buttons or invented decorative gradients. The official Ramko logo image is allowed as-is.
 6. No colored glow shadows. Elevation uses the neutral `--shadow-*` tokens.
@@ -212,7 +212,7 @@ cd ramko-ui
 python3 -m http.server 8000
 ```
 
-Open `http://localhost:8000`. Serve over HTTP rather than opening the file directly. The Dark / Light / Brand control in the top bar is live; all other components are static reference specimens.
+Open `http://localhost:8000`. Serve over HTTP rather than opening the file directly. The Light / Brand control in the top bar is live; all other components are static reference specimens.
 
 ---
 
@@ -221,3 +221,4 @@ Open `http://localhost:8000`. Serve over HTTP rather than opening the file direc
 | Version | Date | Change |
 |---|---|---|
 | 1.0 | July 2026 | Initial standard. Dark and light themes, monochrome accent. Brand theme (logo blue/silver) and logo asset added. |
+| 1.1 | July 2026 | Selectable themes reduced to Light / Brand (default brand). Legacy dark tokens may remain; migrate saved `dark` to `brand`. |

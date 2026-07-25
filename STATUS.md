@@ -142,7 +142,7 @@ See **`PLAN.md`** for editions/pricing, architecture thesis, and phased roadmap.
 | Platforms | **Web + Windows desktop** (Tauri v2 shell) |
 | Stack | React + TypeScript + Vite 5 · Konva · bwip-js · pdf-lib · xlsx · Tauri (Rust) |
 | Printer language (v1) | **ZPL** (Zebra-class); **TSPL** v1 (Godex/TSC); DPI default **203** |
-| UI | Must follow **RAMKO-UI-DEFAULTS** — Dark / Light / Brand, tokens only, official logo |
+| UI | Must follow **RAMKO-UI-DEFAULTS** — Light / Brand, tokens only, official logo |
 | Licensing story | No printer-based lock; templates = open JSON |
 
 ---
@@ -289,7 +289,7 @@ npm run test:relay   # boots a relay, proves 50 parallel allocations never dupli
 
 ### 5.4 Ramko UI integration
 - [x] Kit tokens/components + logo
-- [x] Dark / Light / Brand (`localStorage` `ramko-theme`)
+- [x] Light / Brand (`localStorage` `ramko-theme`; legacy `dark` migrates to `brand`)
 - [x] Token-driven layout CSS (no decorative green gradients)
 
 ---

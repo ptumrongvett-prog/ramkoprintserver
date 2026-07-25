@@ -1022,7 +1022,7 @@ export default function App() {
             PDF
           </button>
           <div className="segmented" role="group" aria-label="Theme">
-            {(['dark', 'light', 'brand'] as const).map((t) => (
+            {(['light', 'brand'] as const).map((t) => (
               <button
                 key={t}
                 type="button"
@@ -1030,7 +1030,7 @@ export default function App() {
                 aria-pressed={theme === t}
                 onClick={() => changeTheme(t)}
               >
-                {t === 'dark' ? 'Dark' : t === 'light' ? 'Light' : 'Brand'}
+                {t === 'light' ? 'Light' : 'Brand'}
               </button>
             ))}
           </div>

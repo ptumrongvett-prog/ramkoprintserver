@@ -1,6 +1,7 @@
 /* Ramko UI — internal design standard, version 1.0
    Default token set for Ramko applications.
-   Theme: data-theme="dark|light|brand" on <html>. Dark is default.
+   Theme: data-theme="light|brand" on <html> (selectable). Brand is default.
+   Legacy data-theme="dark" tokens remain for compatibility but are not offered in the UI.
    Dark & Light use monochrome accent. Brand uses Ramko logo blue/silver.
    Status colors carry meaning only.
 */

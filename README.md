@@ -10,7 +10,7 @@
 | **[STATUS.md](./STATUS.md)** | Full handoff — what’s done, backlog, gotchas |
 | **[CHANGELOG.md](./CHANGELOG.md)** | What shipped by date |
 | **[PLAN.md](./PLAN.md)** | Research & long-term roadmap |
-| **[RAMKO-UI-DEFAULTS.md](./RAMKO-UI-DEFAULTS.md)** | Dark / Light / Brand UI standard |
+| **[RAMKO-UI-DEFAULTS.md](./RAMKO-UI-DEFAULTS.md)** | Light / Brand UI standard |
 | **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)** | Migrate BarTender `.btw`, BTXML, ZPL |
 | **[BARTENDER-GAP.md](./BARTENDER-GAP.md)** | What’s missing vs BarTender (honest gap list) |
 | **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF + browser print bridge |

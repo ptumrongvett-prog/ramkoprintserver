@@ -1,7 +1,14 @@
-export type RamkoTheme = 'dark' | 'light' | 'brand'
+export type RamkoTheme = 'light' | 'brand'
 
 const THEME_KEY = 'ramko-theme'
-const THEMES = new Set<RamkoTheme>(['dark', 'light', 'brand'])
+const THEMES = new Set<RamkoTheme>(['light', 'brand'])
+const DEFAULT_THEME: RamkoTheme = 'brand'
+
+function resolveTheme(raw: string | null | undefined): RamkoTheme {
+  if (raw === 'light' || raw === 'brand') return raw
+  // Legacy `dark` (and anything else) → brand
+  return DEFAULT_THEME
+}
 
 export function initTheme(): RamkoTheme {
   const root = document.documentElement
@@ -15,12 +22,12 @@ export function initTheme(): RamkoTheme {
   ].forEach((k) => localStorage.removeItem(k))
 
   const saved = localStorage.getItem(THEME_KEY)
-  const osLight = window.matchMedia('(prefers-color-scheme: light)').matches
-  const theme: RamkoTheme = THEMES.has(saved as RamkoTheme)
-    ? (saved as RamkoTheme)
-    : osLight
-      ? 'light'
-      : 'dark'
+  const theme = resolveTheme(saved)
+
+  // Persist migration away from removed `dark` (or invalid values)
+  if (saved !== theme) {
+    localStorage.setItem(THEME_KEY, theme)
+  }
 
   root.dataset.theme = theme
   root.dataset.ui = 'ramko'
@@ -39,7 +46,7 @@ export function setTheme(next: RamkoTheme) {
 
 export function getTheme(): RamkoTheme {
   const t = document.documentElement.dataset.theme
-  return THEMES.has(t as RamkoTheme) ? (t as RamkoTheme) : 'dark'
+  return resolveTheme(t)
 }
 
 /** Resolve a CSS custom property to a concrete color for canvas libs. */
