@@ -508,6 +508,53 @@
   color: var(--color-text-muted);
 }
 
+/* —— Stock templates driven by an imported pack —— */
+.stock-pack-groups {
+  display: grid;
+  gap: var(--space-4);
+  margin-bottom: var(--space-3);
+}
+
+.stock-show-all {
+  margin-top: var(--space-2);
+}
+
+.stock-builtins {
+  margin-bottom: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.stock-builtins-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-label);
+  text-align: left;
+  cursor: pointer;
+}
+
+.stock-builtins-toggle:hover {
+  color: var(--color-text-strong);
+}
+
+.stock-builtins-toggle .imported-count-badge {
+  margin-left: auto;
+}
+
+.stock-builtins-toggle.is-expanded .folder-chevron {
+  transform: rotate(90deg);
+}
+
 /* —— Template library folders —— */
 .template-library {
   margin: 0 0 var(--space-5);

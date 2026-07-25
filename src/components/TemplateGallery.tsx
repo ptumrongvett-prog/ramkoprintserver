@@ -218,6 +218,9 @@ function packSizesFromLibrary(library: LibraryEntry[]): {
   return [...map.values()].sort((a, b) => a.area - b.area || a.label.localeCompare(b.label))
 }
 
+/** Templates shown per size before "Show all" — a 29-label pack must stay scannable. */
+const STOCK_PREVIEW_PER_SIZE = 4
+
 function stockCardsFromTemplates(): StockCard[] {
   return LABEL_TEMPLATES.map((tpl) => {
     const doc = tpl.build()
@@ -268,6 +271,9 @@ export function TemplateGallery({
   )
   const [folderSizeFilters, setFolderSizeFilters] = useState<Record<string, string>>({})
   const [stockSizeFilter, setStockSizeFilter] = useState('all')
+  /** Pack sizes whose full template list the user asked for. */
+  const [expandedStockSizes, setExpandedStockSizes] = useState<Set<string>>(new Set())
+  const [showBuiltInStock, setShowBuiltInStock] = useState(false)
   const zipInputRef = useRef<HTMLInputElement>(null)
 
   function refreshLibrary() {
@@ -345,7 +351,7 @@ export function TemplateGallery({
   const otherSaved = library.filter((e) => !e.folderId && !isImportedLibraryEntry(e))
   const designStockCards = useMemo(() => stockCardsFromTemplates(), [])
   const packBlankSizes = useMemo(() => packSizesFromLibrary(library), [library])
-  const stockCards = useMemo((): StockCard[] => {
+  const builtInStockCards = useMemo((): StockCard[] => {
     const designIds = new Set(designStockCards.map((c) => c.sizeLabel))
     const blanks: StockCard[] = packBlankSizes
       .filter((s) => !designIds.has(s.label))
@@ -362,9 +368,31 @@ export function TemplateGallery({
       (a, b) => a.area - b.area || a.name.localeCompare(b.name),
     )
   }, [designStockCards, packBlankSizes])
+  /**
+   * Imported packs drive Stock: their real labels, grouped by the size read
+   * from each file's contents. Built-in blanks move under them, and come back
+   * as the whole list when nothing is imported.
+   */
+  const packStockGroups = useMemo(
+    () =>
+      groupImportedBySize(
+        library.filter(
+          (entry) => isImportedLibraryEntry(entry) && Boolean(entry.versions[0]?.doc),
+        ),
+      ),
+    [library],
+  )
+  const packDrivesStock = packStockGroups.length > 0
   const stockSizeChips = useMemo(() => {
+    if (packDrivesStock) {
+      return packStockGroups.map((group) => ({
+        key: group.key,
+        label: group.label,
+        count: group.entries.length,
+      }))
+    }
     const map = new Map<string, { key: string; label: string; area: number; count: number }>()
-    for (const card of stockCards) {
+    for (const card of builtInStockCards) {
       const existing = map.get(card.sizeLabel)
       if (existing) existing.count++
       else {
@@ -376,12 +404,24 @@ export function TemplateGallery({
         })
       }
     }
-    return [...map.values()].sort((a, b) => a.area - b.area || a.label.localeCompare(b.label))
-  }, [stockCards])
-  const visibleStockCards =
+    return [...map.values()]
+      .sort((a, b) => a.area - b.area || a.label.localeCompare(b.label))
+      .map(({ key, label, count }) => ({ key, label, count }))
+  }, [packDrivesStock, packStockGroups, builtInStockCards])
+  /** Pack chips key on w×h; built-in cards key on the printed size label. */
+  const activeSizeLabel =
     stockSizeFilter === 'all'
-      ? stockCards
-      : stockCards.filter((c) => c.sizeLabel === stockSizeFilter)
+      ? null
+      : packDrivesStock
+        ? (packStockGroups.find((g) => g.key === stockSizeFilter)?.label ?? null)
+        : stockSizeFilter
+  const visibleStockCards = activeSizeLabel
+    ? builtInStockCards.filter((c) => c.sizeLabel === activeSizeLabel)
+    : builtInStockCards
+  const visiblePackGroups =
+    stockSizeFilter === 'all'
+      ? packStockGroups
+      : packStockGroups.filter((group) => group.key === stockSizeFilter)
 
   useEffect(() => {
     if (stockSizeFilter === 'all') return
@@ -507,6 +547,38 @@ export function TemplateGallery({
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : 'Could not delete folder')
     }
+  }
+
+  function stockCardGrid(cards: StockCard[]) {
+    return (
+      <div className="template-grid">
+        {cards.map((card) => {
+          const active =
+            card.kind === 'design'
+              ? activeName === card.tpl?.name
+              : activeName === card.name
+          return (
+            <button
+              key={card.id}
+              type="button"
+              className={`template-card${active ? ' is-active' : ''}`}
+              onClick={() => {
+                if (card.kind === 'design' && card.tpl) onPick(card.tpl)
+                else if (card.blank) {
+                  onCreateCustom(
+                    buildBlankCustomSize(card.blank.w, card.blank.h, card.name),
+                  )
+                }
+              }}
+            >
+              <span className="template-card-size">{card.sizeLabel}</span>
+              <span className="template-card-name">{card.name}</span>
+              <span className="template-card-blurb">{card.blurb}</span>
+            </button>
+          )
+        })}
+      </div>
+    )
   }
 
   function toggleFolder(id: string) {
@@ -686,11 +758,9 @@ export function TemplateGallery({
 
       <h2>Stock templates</h2>
       <p className="hint">
-        Sizes come from each layout’s document
-        {packBlankSizes.length > 0
-          ? ' — plus blank sizes found in your imported zip packs'
-          : ''}
-        . Custom size builder is below.
+        {packDrivesStock
+          ? 'The labels in your imported packs, grouped by the size stored in each file. Built-in stock is below, custom size builder at the end.'
+          : 'Sizes come from each layout’s document. Custom size builder is below.'}
       </p>
       {stockSizeChips.length > 1 && (
         <div
@@ -718,33 +788,98 @@ export function TemplateGallery({
           ))}
         </div>
       )}
-      <div className="template-grid">
-        {visibleStockCards.map((card) => {
-          const active =
-            card.kind === 'design'
-              ? activeName === card.tpl?.name
-              : activeName === card.name
-          return (
-            <button
-              key={card.id}
-              type="button"
-              className={`template-card${active ? ' is-active' : ''}`}
-              onClick={() => {
-                if (card.kind === 'design' && card.tpl) onPick(card.tpl)
-                else if (card.blank) {
-                  onCreateCustom(
-                    buildBlankCustomSize(card.blank.w, card.blank.h, card.name),
-                  )
-                }
-              }}
-            >
-              <span className="template-card-size">{card.sizeLabel}</span>
-              <span className="template-card-name">{card.name}</span>
-              <span className="template-card-blurb">{card.blurb}</span>
-            </button>
-          )
-        })}
-      </div>
+      {packDrivesStock && (
+        <div className="stock-pack-groups">
+          {visiblePackGroups.map((group) => {
+            const showAll =
+              expandedStockSizes.has(group.key) || stockSizeFilter === group.key
+            const shown = showAll
+              ? group.entries
+              : group.entries.slice(0, STOCK_PREVIEW_PER_SIZE)
+            return (
+              <section key={group.key} className="imported-size-section">
+                <header className="imported-size-section-head">
+                  <h3 className="imported-size-section-title">{group.label}</h3>
+                  <span className="imported-size-section-count">
+                    {group.entries.length} template
+                    {group.entries.length === 1 ? '' : 's'}
+                  </span>
+                </header>
+                <div className="imported-template-grid is-list">
+                  {shown.map((entry) => {
+                    const doc = entry.versions[0]?.doc
+                    const thumb = thumbForEntry(entry)
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        className={`imported-template-card${activeName === entry.name ? ' is-active' : ''}`}
+                        title={`${entry.name} · ${group.label}`}
+                        onClick={() => {
+                          if (!doc) return
+                          if (onPickLibrary) onPickLibrary(structuredClone(doc), entry)
+                          else onCreateCustom(structuredClone(doc))
+                        }}
+                      >
+                        <span className="imported-template-thumb" aria-hidden>
+                          {thumb ? (
+                            <img src={thumb} alt="" loading="lazy" />
+                          ) : (
+                            <span className="imported-size-badge">{group.label}</span>
+                          )}
+                        </span>
+                        <span className="imported-template-meta">
+                          <span className="imported-template-name">{entry.name}</span>
+                          <span className="imported-template-blurb">
+                            {group.label} · {entry.folderName ?? 'Imported pack'}
+                          </span>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+                {group.entries.length > shown.length && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm stock-show-all"
+                    onClick={() =>
+                      setExpandedStockSizes((current) =>
+                        new Set(current).add(group.key),
+                      )
+                    }
+                  >
+                    Show all {group.entries.length}
+                  </button>
+                )}
+              </section>
+            )
+          })}
+        </div>
+      )}
+      {packDrivesStock ? (
+        <div className="stock-builtins">
+          <button
+            type="button"
+            className={`stock-builtins-toggle${showBuiltInStock ? ' is-expanded' : ''}`}
+            aria-expanded={showBuiltInStock}
+            onClick={() => setShowBuiltInStock((open) => !open)}
+          >
+            <span className="folder-chevron" aria-hidden>
+              {I.chevron}
+            </span>
+            <span>Built-in stock</span>
+            <span className="imported-count-badge">{visibleStockCards.length}</span>
+          </button>
+          {showBuiltInStock &&
+            (visibleStockCards.length ? (
+              stockCardGrid(visibleStockCards)
+            ) : (
+              <p className="hint">No built-in stock at {activeSizeLabel}.</p>
+            ))}
+        </div>
+      ) : (
+        stockCardGrid(visibleStockCards)
+      )}
 
       {showLibrary && otherSaved.length > 0 && (
         <div className="library-templates-panel">
