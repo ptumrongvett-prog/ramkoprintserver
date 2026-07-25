@@ -929,6 +929,19 @@ export function EnterprisePanel({
             relayCfg,
           )}
         </p>
+        {canResearch && (
+          <div className="govern-actions">
+            <a
+              className="btn btn-primary"
+              href={auditSheetUrl(gSheets)}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open MasterDataBaseGH print log (PrintTrace / Users)"
+            >
+              Open print log Sheet
+            </a>
+          </div>
+        )}
       </header>
 
       <nav className="govern-nav" aria-label="Govern sections">
@@ -1033,6 +1046,15 @@ export function EnterprisePanel({
                 </label>
               </div>
               <div className="govern-actions">
+                <a
+                  className="btn btn-primary"
+                  href={auditSheetUrl(gSheets)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open MasterDataBaseGH print log (PrintTrace / Users)"
+                >
+                  Open print log Sheet
+                </a>
                 <button
                   type="button"
                   className="btn btn-outline"
@@ -1138,18 +1160,6 @@ export function EnterprisePanel({
                       >
                         {gSheetsBusy ? 'Working…' : 'Sync now'}
                       </button>
-                      <a
-                        className="btn btn-primary"
-                        href={auditSheetUrl(gSheets)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          pointerEvents: auditSheetUrl(gSheets) ? 'auto' : 'none',
-                          opacity: auditSheetUrl(gSheets) ? 1 : 0.5,
-                        }}
-                      >
-                        Open Sheet
-                      </a>
                       <button
                         type="button"
                         className="btn btn-subtle"

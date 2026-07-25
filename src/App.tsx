@@ -67,6 +67,7 @@ import {
 } from './lib/accessControl'
 import { appendAudit, type AuditMeta } from './lib/audit'
 import { pushAuditEntryOptional } from './lib/auditSync'
+import { auditSheetUrl } from './lib/googleSheetsAudit'
 import { stationName } from './lib/relay'
 import { EnterprisePanel } from './components/EnterprisePanel'
 import { LoginGate } from './components/LoginGate'
@@ -974,6 +975,17 @@ export default function App() {
                 Log out
               </button>
             </div>
+          )}
+          {can(session, 'research') && (
+            <a
+              className="btn btn-outline btn-sm"
+              href={auditSheetUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open MasterDataBaseGH print log (PrintTrace / Users)"
+            >
+              Open print log Sheet
+            </a>
           )}
           <button
             type="button"

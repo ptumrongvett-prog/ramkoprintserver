@@ -132,7 +132,7 @@ Users are stored in browser `localStorage` (`ramko-track-users-v3`).
 | Shared / open | Anyone can open; no exclusive lock; local serials OK offline |
 | Controlled / sequential | Always from server · **exclusive checkout** while editing · sequential numbers never repeat · offline sequential print **blocked** |
 | Master sources refresh | Lists refresh ~every 25s; **Pull shared labels** brings other stations’ Shared templates |
-| Research / print trace | **Admin only** — Govern → Activity. Local archive on the master + durable **Google Sheet** (MasterDataBaseGH → **PrintTrace** / **Users**). Connect Google once (or keep Mac relay `sheetsSync` on). New users auto-appear in **Users**; their prints append to **PrintTrace**. Serials still only from the master relay. |
+| Research / print trace | **Admin only** — top bar **Open print log Sheet**, or Govern → Activity. Local archive on the master + durable **Google Sheet** (MasterDataBaseGH → **PrintTrace** / **Users**). Connect Google once (or keep Mac relay `sheetsSync` on). New users auto-appear in **Users**; their prints append to **PrintTrace**. Serials still only from the master relay. |
 | Users / passwords | Advanced → Login: **Add user**, set password, reset defaults. Passwords never go to the Sheet. |
 | Parts DB | Live Part # / Description / Customer catalog on the relay (admin + designer). Needs Master URL |
 
@@ -158,7 +158,7 @@ npm run relay
 
 **Off-Mac print log (ADHD path):**
 
-1. Open **[MasterDataBaseGH](https://docs.google.com/spreadsheets/d/1b1E0VExZasuc3SjXXxIo959sBi9zct2yvxQVqzkNC7M/edit)** → tab **PrintTrace** (or **README_TRACE** for help).
+1. **Admin** → **Open print log Sheet** (top bar, or Govern header / Activity) → MasterDataBaseGH opens in a new tab → **PrintTrace** (or **README_TRACE** for help).
 2. Search: filter **serials** / **user** / **sku** / date on the header row. One row = one print (failures kept: `success`).
 3. **Add user** in Govern → Advanced → they show up on the **Users** tab automatically (no password in Sheet). Their later prints appear on PrintTrace with no extra setup.
 

@@ -2311,6 +2311,10 @@
   background: var(--color-surface);
 }
 
+.govern-hero .govern-actions {
+  margin-top: var(--space-3);
+}
+
 .govern-hero-title {
   margin: 0 0 var(--space-2) !important;
   font-size: var(--text-h3) !important;
