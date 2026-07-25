@@ -28,6 +28,7 @@ import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
 import { resolveTemplate } from '../lib/resolve'
 import { tokenColor } from '../lib/theme'
 import { isSquareBarcodeSymbology } from '../lib/barcode'
+import { MIN_CROP_MM } from '../lib/cropImage'
 import { BarcodeImage } from './BarcodeImage'
 
 const STAGE_PAD = 20
@@ -699,8 +700,8 @@ export function LabelCanvas({
     const y1 = Math.max(drag.start.yMm, end.yMm)
     const w = x1 - x0
     const h = y1 - y0
-    // Ignore hairline crops.
-    if (w < 0.5 || h < 0.5) return
+    // Ignore hairline crops — nothing is cut or copied.
+    if (w < MIN_CROP_MM || h < MIN_CROP_MM) return
 
     onPhotoCrop({
       elementId: drag.elementId,

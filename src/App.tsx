@@ -56,7 +56,11 @@ import {
   reloadDefaultLabelPack,
 } from './lib/seedDefaultPack'
 import { coerceSymbologyForValue, type DetectedAsset } from './lib/scan'
-import { cropImageNormToDataUrl } from './lib/cropImage'
+import {
+  cropImageNormToDataUrl,
+  cutImageRegion,
+  photoCropRect,
+} from './lib/cropImage'
 import { ImportPicker } from './components/ImportPicker'
 import type { ActiveLibrarySource, TemplateFolder } from './lib/templateLibrary'
 import {
@@ -673,7 +677,10 @@ export default function App() {
     )
   }
 
-  /** Crop the drawn box from the photo → clipboard + Template photos. */
+  /**
+   * Take ONLY the drawn box out of the photo → clipboard + Template photos.
+   * Cut punches the box out of the original; the original itself is kept.
+   */
   async function applyPhotoCrop(info: {
     elementId: string
     mode: 'cut' | 'copy'
@@ -685,46 +692,67 @@ export default function App() {
       setStatus('Photo missing — crop cancelled')
       return
     }
-    try {
-      const nw = el.w > 0 ? el.w : 1
-      const nh = el.h > 0 ? el.h : 1
-      const dataUrl = await cropImageNormToDataUrl(el.src, {
-        x: (info.rectMm.x - el.x) / nw,
-        y: (info.rectMm.y - el.y) / nh,
-        w: info.rectMm.w / nw,
-        h: info.rectMm.h / nh,
-      })
 
+    // Clamp the drawn box to the photo so the crop and the hole line up.
+    const area = photoCropRect(
+      { x: el.x, y: el.y, w: el.w, h: el.h },
+      info.rectMm,
+    )
+    if (!area) {
+      setPhotoCrop(null)
+      setStatus('Crop cancelled — box too small')
+      return
+    }
+    const { rect, norm } = area
+
+    try {
+      // Cut needs the punched-out original too; fall back to the plain crop
+      // (original left intact) if the canvas cannot repaint it.
+      let cropUrl: string
+      let remainderUrl: string | null = null
+      if (info.mode === 'cut') {
+        try {
+          const out = await cutImageRegion(el.src, norm, '#ffffff')
+          cropUrl = out.crop
+          remainderUrl = out.remainder
+        } catch {
+          cropUrl = await cropImageNormToDataUrl(el.src, norm)
+        }
+      } else {
+        cropUrl = await cropImageNormToDataUrl(el.src, norm)
+      }
+
+      // Same mm box the user drew → the paste keeps the photo's scale/DPI.
       const cropped: Extract<LabelElement, { type: 'image' }> = {
         ...structuredClone(el),
         id: newId('el'),
-        src: dataUrl,
+        src: cropUrl,
         name: el.name ? `${el.name} crop` : 'Cropped photo',
-        x: info.rectMm.x,
-        y: info.rectMm.y,
-        w: info.rectMm.w,
-        h: info.rectMm.h,
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
       }
 
+      const punched = remainderUrl
       setClipboard([structuredClone(cropped)])
       setDoc((d) => {
-        let next = withPhotoAssets(d, [cropped])
-        if (info.mode === 'cut') {
-          next = {
-            ...next,
-            elements: next.elements.filter((e) => e.id !== info.elementId),
-          }
+        const next = withPhotoAssets(d, [cropped])
+        if (!punched) return next
+        return {
+          ...next,
+          elements: next.elements.map((e) =>
+            e.id === info.elementId && e.type === 'image'
+              ? { ...e, src: punched }
+              : e,
+          ),
         }
-        return next
       })
-      if (info.mode === 'cut') {
-        setSelectedIds((cur) => cur.filter((id) => id !== info.elementId))
-      }
       setPhotoCrop(null)
       setStatus(
         info.mode === 'cut'
-          ? 'Photo cut — ⌘V to paste'
-          : 'Photo copied — ⌘V to paste',
+          ? 'Cut photo region — ⌘V to paste'
+          : 'Copied photo region — ⌘V to paste',
       )
     } catch (err) {
       setPhotoCrop(null)

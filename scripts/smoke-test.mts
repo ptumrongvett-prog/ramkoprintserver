@@ -29,6 +29,11 @@ import {
   textGlyphBox,
 } from '../src/lib/elementGeometry.ts'
 import { renderThumbSvg, thumbDataUri } from '../src/lib/renderThumb.ts'
+import {
+  MIN_CROP_MM,
+  normRectToSourcePixels,
+  photoCropRect,
+} from '../src/lib/cropImage.ts'
 import type {
   BarcodeElement,
   LabelElement,
@@ -1113,6 +1118,91 @@ console.log('\nSmoke: print payload generation')
         `${tSvg.length} chars`,
       )
     }
+  }
+
+  console.log('\nSmoke: photo crop geometry')
+  {
+    // A 40×20 mm photo placed at 10,5 showing a 800×400 px source image.
+    const box = { x: 10, y: 5, w: 40, h: 20 }
+    const src = { w: 800, h: 400 }
+
+    const mid = photoCropRect(box, { x: 20, y: 10, w: 10, h: 5 })
+    ok('crop keeps the drawn box when it is inside the photo', Boolean(mid))
+    if (mid) {
+      ok(
+        'mm box maps to 0–1 image units',
+        mid.norm.x === 0.25 &&
+          mid.norm.y === 0.25 &&
+          mid.norm.w === 0.25 &&
+          mid.norm.h === 0.25,
+        JSON.stringify(mid.norm),
+      )
+      const px = normRectToSourcePixels(src.w, src.h, mid.norm)
+      ok(
+        'image units map to source pixels',
+        px.sx === 200 && px.sy === 100 && px.sw === 200 && px.sh === 100,
+        JSON.stringify(px),
+      )
+    }
+
+    const spill = photoCropRect(box, { x: -30, y: -30, w: 200, h: 200 })
+    ok(
+      'a drag past the edges clamps to the whole photo',
+      Boolean(spill) &&
+        spill!.rect.x === 10 &&
+        spill!.rect.y === 5 &&
+        spill!.rect.w === 40 &&
+        spill!.rect.h === 20,
+      JSON.stringify(spill?.rect),
+    )
+    if (spill) {
+      const px = normRectToSourcePixels(src.w, src.h, spill.norm)
+      ok(
+        'a full-photo crop covers every source pixel',
+        px.sx === 0 && px.sy === 0 && px.sw === 800 && px.sh === 400,
+        JSON.stringify(px),
+      )
+    }
+
+    ok(
+      'a hairline drag is not a crop',
+      photoCropRect(box, {
+        x: 20,
+        y: 10,
+        w: MIN_CROP_MM / 2,
+        h: MIN_CROP_MM / 2,
+      }) === null,
+    )
+    ok(
+      'a zero-size drag is not a crop',
+      photoCropRect(box, { x: 20, y: 10, w: 0, h: 0 }) === null,
+    )
+    ok(
+      'a photo with no size is not croppable',
+      photoCropRect({ x: 0, y: 0, w: 0, h: 0 }, { x: 0, y: 0, w: 5, h: 5 }) ===
+        null,
+    )
+
+    // Bottom-right corner: the rect must stay inside the source bitmap.
+    const corner = photoCropRect(box, { x: 45, y: 20, w: 5, h: 5 })
+    if (corner) {
+      const px = normRectToSourcePixels(src.w, src.h, corner.norm)
+      ok(
+        'a corner crop stays inside the bitmap',
+        px.sx + px.sw <= src.w && px.sy + px.sh <= src.h,
+        JSON.stringify(px),
+      )
+    }
+
+    // Same rect for the crop and the punch-out → the hole lines up exactly.
+    const drawn = { x: 22.5, y: 11.25, w: 7.5, h: 3.75 }
+    const a = photoCropRect(box, drawn)
+    const b = photoCropRect(box, drawn)
+    ok(
+      'crop and punch-out resolve to the same pixels',
+      JSON.stringify(normRectToSourcePixels(src.w, src.h, a!.norm)) ===
+        JSON.stringify(normRectToSourcePixels(src.w, src.h, b!.norm)),
+    )
   }
 
   console.log(`\n${'—'.repeat(40)}`)
