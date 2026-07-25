@@ -142,7 +142,7 @@ npm run relay
 2. Search: filter **serials** / **user** / **sku** / date on the header row. One row = one print (failures kept: `success`).
 3. **Add user** in Govern → Advanced → they show up on the **Users** tab automatically (no password in Sheet). Their later prints appear on PrintTrace with no extra setup.
 
-Admin one-time: keep `npm run relay` with `sheetsSync.enabled` (uses `gcloud` as `it@ramko.com`), **or** set `VITE_GOOGLE_CLIENT_ID` + Govern → Activity → **Connect Google**. Serials stay on the Mac relay.
+Admin one-time: keep `npm run relay` with `sheetsSync.enabled` (uses `gcloud` as `it@ramko.com`) — **this is live today** and needs no Google sign-in in the app. The in-app **Connect Google** button is an optional extra; it stays greyed out with a "Connect requires setup" hint until an OAuth Web client ID is created and applied with `npm run set-google-client-id -- <id>` (see STATUS.md). Serials stay on the Mac relay either way.
 
 **Always-on host:** the Mac (or PC) running the relay must stay up for Controlled serials and Parts DB. Sleep / crash / tunnel death = stations cannot allocate Controlled numbers.
 

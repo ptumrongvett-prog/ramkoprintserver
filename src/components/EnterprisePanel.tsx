@@ -1093,9 +1093,13 @@ export function EnterprisePanel({
                 )}
                 {!googleConfigured ? (
                   <p className="hint">
-                    Disabled until <code>VITE_GOOGLE_CLIENT_ID</code> is set in{' '}
-                    <code>.env</code> (see STATUS.md). Then Connect Google once
-                    with <code>it@ramko.com</code>.
+                    <strong>Connect requires setup.</strong> Prints are still
+                    logged to PrintTrace by the Mac relay — this button only
+                    adds browser sync. To enable it, create a Web OAuth client
+                    (origins <code>http://localhost:1420</code> and{' '}
+                    <code>http://127.0.0.1:1420</code>), then run{' '}
+                    <code>npm run set-google-client-id -- &lt;id&gt;</code> and
+                    restart the dev server. Full steps in STATUS.md.
                   </p>
                 ) : (
                   <>

@@ -67,14 +67,35 @@ Durable, searchable print/user log lives in **[MasterDataBaseGH](https://docs.go
 
 **ADHD search tips:** filter **serials** / **sku** / **user** / **printed_at** on PrintTrace; filter **success=FALSE** for failed prints; Users tab lists accounts from the moment they were created.
 
-**Optional SPA OAuth Client ID (Govern Connect button):**
+**Setup state (project `a1-ramko-ai-agent`, `it@ramko.com`):**
 
-1. [Credentials](https://console.cloud.google.com/apis/credentials?project=a1-ramko-ai-agent) → Create credentials → **OAuth client ID** → **Web application**.
-2. Authorized JavaScript origins: `http://localhost:1420` (+ any tunnel origin).
-3. Copy Client ID only into gitignored `.env`: `VITE_GOOGLE_CLIENT_ID=….apps.googleusercontent.com` → restart Vite.
+| Step | State |
+|---|---|
+| Google **Sheets API** enabled | done |
+| Google **Drive API** enabled | done |
+| OAuth consent screen / branding (`ramko track`, support `it@ramko.com`) | done |
+| Relay → PrintTrace sync verified end-to-end | done |
+| **OAuth Web client ID** | **manual — the one step left** |
+
+**Optional SPA OAuth Client ID (Govern → Activity Connect button):**
+
+There is no API for creating a standard Web OAuth client — Google only exposes
+this in the Console, so it cannot be scripted. Everything else is already done:
+
+1. [Clients](https://console.cloud.google.com/auth/clients?project=a1-ramko-ai-agent) → **Create OAuth client** → Application type **Web application** (name it e.g. `Ramko Track Web`).
+2. **Authorized JavaScript origins** → Add URI twice: `http://localhost:1420` and `http://127.0.0.1:1420` (+ any tunnel origin later). Leave redirect URIs empty — GIS token flow does not use them.
+3. **Create** → copy the **Client ID**, then:
+
+   ```
+   npm run set-google-client-id -- <paste-client-id>
+   ```
+
+   (writes it to the gitignored `.env`; rejects a pasted secret). Restart `npm run dev`.
 4. Admin → Govern → Activity → **Connect Google** (it@ramko.com) once.
 
-Never commit `.env` or client secrets. Relay sheets sync does **not** need the SPA Client ID.
+Until the Client ID is set, Govern → Activity shows a "Connect requires setup"
+hint instead of a live button — the Mac relay keeps logging to PrintTrace
+regardless. Never commit `.env` or client secrets.
 
 ### Master parts database (protected)
 

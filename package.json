@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "validate:layout": "tsx scripts/validate-layout.mts",
+    "set-google-client-id": "node scripts/set-google-client-id.mjs",
     "smoke": "tsx scripts/smoke-test.mts",
     "print-bridge": "tsx scripts/print-bridge.mts",
     "relay": "node server/relay.mjs",

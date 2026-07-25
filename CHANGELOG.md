@@ -2,6 +2,22 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — Google OAuth setup finished (one manual step left)
+
+### Added
+- `npm run set-google-client-id -- <id>` — writes `VITE_GOOGLE_CLIENT_ID` into the gitignored `.env`, preserving comments. Rejects a pasted client secret and any non-Google-looking value.
+- `.env` ships a blank, clearly-marked `VITE_GOOGLE_CLIENT_ID=` placeholder with the console link and required origins.
+
+### Changed
+- Govern → Activity now shows a **"Connect requires setup"** hint (with the exact command) instead of a bare disabled button, and states that relay → PrintTrace logging is unaffected.
+
+### Fixed
+- Stopped tracking `server/relay.config.json` and `server/data/ramko-state.json{,.lock}` — all three were listed in `.gitignore` but still committed, so the relay token and live serial counters were being pushed on every change.
+
+### Notes
+- Project `a1-ramko-ai-agent`: Sheets API, Drive API and OAuth branding confirmed enabled. Relay → PrintTrace verified end-to-end.
+- Creating a Web OAuth client has no API — Console-only, so it stays manual (see STATUS.md).
+
 ## 2026-07-24 — MasterDataBaseGH PrintTrace + auto Users
 
 ### Added
