@@ -6,7 +6,7 @@
 | Goal | Better alternative to **BarTender (Seagull Scientific)** — label design, barcodes, batch print, automation, traceability |
 | Local path | `~/Documents/GitHub/Ramko-Track` |
 | GitHub | `https://github.com/JohnCavazos1/Ramko-Track` |
-| **Operator / admin how-to + tutorial** | **[USER-GUIDE.md](./USER-GUIDE.md)** — install, Build / Data & Print / Govern, master relay, Parts DB, training lessons + video script |
+| **Operator / admin how-to + tutorial** | **[USER-GUIDE.md](./USER-GUIDE.md)** — install, **upload when working** (GitHub Desktop), Build / Data & Print / Govern, master relay, Parts DB, training lessons + video script |
 | UI standard | `RAMKO-UI-DEFAULTS.md` (kit copied into `src/styles/` + logo) |
 | Full research plan | `PLAN.md` |
 | Change log | `CHANGELOG.md` |
@@ -91,13 +91,13 @@ Live editable catalog (Part # / Description / Customer) for Tesla, Honda, Subaru
 2. **Relay token** — set `token` in `server/relay.config.json` or `RAMKO_RELAY_TOKEN` / `--token` so `/parts*` returns **401** without `Authorization: Bearer …`. Enable this before any Cloudflare (or other) tunnel.
 3. **Private relay host** — parts live only on the master machine. They are **not** searchable from the public internet; access needs the Master URL + token + app login. Do not publish an unauthenticated tunnel to `:17777`.
 
-**Live relay token (this Mac, 2026-07-24):** paste into **Data & Print → Master server → token** on every station:
-
-`5e1tSe90W7YByBfpg7Ac4rCb56IAUGlI`
-
-(`server/relay.config.json` is gitignored; rotate by editing that file and restarting `npm run relay`.)
+**Relay token:** lives only in gitignored `server/relay.config.json` (or `RAMKO_RELAY_TOKEN` / `--token`). Paste into **Data & Print → Master server → token** on every station. Rotate by editing that file and restarting `npm run relay`. Never publish tokens in docs or commits.
 
 Parts are a normal shared data source (no Controlled checkout / serial rules). Offline master → UI shows blocked/stale; no silent local edit-as-truth.
+
+### Upload when working (GitHub — John’s path)
+
+No auto-deploy from GitHub right now. Workflow: develop locally until it works → **commit + push** (GitHub Desktop or git) → code is backed up on GitHub. Push updates the repo; it does **not** by itself refresh a Cloudflare quick-tunnel URL (Mac must still be running the tunnel / pull+rebuild). Step-by-step: **[USER-GUIDE.md §2 → Upload when working](./USER-GUIDE.md)**.
 
 ### Cloud / shareable web link
 
@@ -135,7 +135,7 @@ Teammates paste that relay HTTPS URL into **Master server URL**. Print only work
 
 **Static share (rebuild required):** `npm run build && npx serve dist -l 4173` then `cloudflared tunnel --url http://localhost:4173`.
 
-**Permanent host (Vercel):** `vercel.json` is ready (SPA fallback). One-time:
+**Optional later — permanent host (Vercel):** `vercel.json` is ready (SPA fallback). Until then, prefer **upload when working** (GitHub backup) + local/tunnel as needed.
 
 ```bash
 npx vercel login

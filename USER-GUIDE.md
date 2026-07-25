@@ -39,6 +39,21 @@ npm run dev          # web UI → http://localhost:1420
 **Web day-to-day:** `npm run dev` alone is enough.  
 **Multi-station / never-repeat barcodes / browser network print:** also run `npm run relay` on one host and paste its URL under **Data & Print → Master server URL**.
 
+### Upload when working (GitHub)
+
+John’s path: **develop locally until it works, then upload**. No auto-deploy from GitHub is required.
+
+1. **Develop locally** — `npm run dev` (and desktop / relay / tunnels as above) until the change works.
+2. **When ready — commit + push** with **GitHub Desktop** (or `git`):
+   - Open the **Ramko-Track** repo in GitHub Desktop
+   - Review **Changes**
+   - Write a short summary → **Commit to main**
+   - **Push origin** (upload to GitHub)
+3. **What that does:** updates the GitHub repo — source of truth / backup of the code.
+4. **What that does *not* do:** a push alone does **not** refresh a Cloudflare quick-tunnel URL. The shared link only updates if this Mac is still running `npm run web:tunnel` (or you pull/rebuild and start the tunnel again). Sleep / stopped tunnel = old or dead link.
+
+Optional later: a hosted static deploy (e.g. Vercel from local `dist`) — see STATUS.md. Until then, the workflow is **upload when working**.
+
 ---
 
 ## 3. Sign-in & passwords
@@ -301,6 +316,7 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 | Need | Doc |
 |---|---|
 | What’s done / missing / live tunnel URLs | **[STATUS.md](./STATUS.md)** |
+| Upload working code to GitHub | **§2 → Upload when working** (this file) |
 | Thermal printers, ZT510, OS driver, relay print | **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** |
 | BarTender `.btw` / zip import details | **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)** |
 | Relay endpoints & serial safety | **[server/README.md](./server/README.md)** |

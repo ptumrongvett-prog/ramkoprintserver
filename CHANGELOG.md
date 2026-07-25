@@ -2,6 +2,11 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — Upload-when-working docs
+
+### Docs
+- **USER-GUIDE** / **README** / **STATUS**: John’s workflow — develop locally until it works, then commit + push via GitHub Desktop; push backs up code on GitHub and does not by itself refresh a Cloudflare quick tunnel. Relay token removed from STATUS (gitignored config only).
+
 ## 2026-07-24 — Google Sheets research-audit backup
 
 ### Added

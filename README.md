@@ -69,6 +69,10 @@ stays fully local-first. See **[server/README.md](./server/README.md)**.
 npm run build
 ```
 
+## Upload when working (GitHub)
+
+John’s path: develop locally until it works, then **commit + push** (GitHub Desktop or git). That updates the GitHub repo (source of truth / code backup). It does **not** by itself refresh a Cloudflare quick-tunnel URL. Full steps: **[USER-GUIDE.md → Upload when working](./USER-GUIDE.md)**. Optional hosted deploy later (Vercel) is noted in STATUS.md — not required for day-to-day.
+
 ---
 
 ## What works now
