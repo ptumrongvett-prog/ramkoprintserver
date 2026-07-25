@@ -2,6 +2,17 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Default shop pack + zip size folders + launch layout
+
+### Added
+- **Default shop pack loads automatically** — `Bartender1.zip` is bundled with the app (`public/packs/`) and seeds the local library on first launch (`src/lib/seedDefaultPack.ts`). No manual import needed; the status bar reports "Loaded default label pack (29 templates)". Re-seeds if the expected size folders go missing; seed version `bartender1-v2`.
+- **Zip size folders become library folders** — importing a pack now mirrors its internal folder structure (`1x0.5`, `1x1`, `2x1`, `3x1`, `4x2`, `4x3`, `4x6`) instead of dumping everything into one folder named after the zip (`sizeFolderFromZipPath` in `src/lib/import/zip.ts`). "Import here…" on a specific folder still targets that one folder.
+
+### Changed
+- **Launch layout:** loaded pack size groups start **collapsed** (open one via its dropdown); **default stock templates start expanded**, with a **Show / Hide** toggle whose choice is remembered per browser (`ramko-track-show-builtin-stock-v1`).
+- The empty **Imported packs** placeholder folder is hidden from the folder list when it has no templates.
+- Stock section heading reads **Shop templates** when a pack drives the list.
+
 ## 2026-07-25 — Stock templates follow the imported pack
 
 ### Changed

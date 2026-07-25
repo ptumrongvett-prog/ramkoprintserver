@@ -226,12 +226,14 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 
 ### Lesson 2 — Open or create a label *(5 min)*
 
-1. **Build → Stock templates** → pick a label. After a pack is imported this
-   list is the pack's own labels grouped by size (built-in layouts move under
-   **Built-in stock**); with nothing imported it is the built-ins, e.g.
-   **Product 4×2**.
-2. Or open **My template folders** → pick an imported size group.
-3. Show label size / stock in the inspector.
+1. The **default shop pack loads by itself** on first launch — size folders
+   (`1x0.5`, `2x1`, `4x2`, `4x3`, `4x6`…) appear under **Template library**
+   with no import step.
+2. **Build → Shop templates** → size groups start **collapsed**; click a size
+   dropdown to see its labels. **Default templates** (blanks like Product 4×2)
+   are expanded below, with a **Show / Hide** toggle that remembers your choice.
+3. Or open **Template library** → expand a size folder → pick a label.
+4. Show label size / stock in the inspector.
 
 ### Lesson 3 — Edit text & barcodes *(5 min)*
 
@@ -248,9 +250,12 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 
 ### Lesson 5 — Import BarTender zip / folders *(5 min)*
 
-1. **Build → Import zip into a folder** (or Govern → Saved labels → Import BarTender zip).
-2. Show folder created from zip name; expand → **browse by size**.
-3. Open one template; mention size-from-path when packs use `4x6/` style folders.
+1. **Build → Import into a folder** (or Govern → Saved labels → Import BarTender zip).
+2. The zip's own size folders (`1x0.5/`, `4x2/`…) become library folders
+   automatically — same layout as Finder. "Import here…" on one folder keeps
+   everything in that folder instead.
+3. Open one template; sizes come from each file's embedded `<TemplateSize>`
+   (folder name is the fallback).
 
 ### Lesson 6 — Connect Master server *(3 min)*
 
