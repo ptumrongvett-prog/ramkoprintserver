@@ -3,12 +3,12 @@
   "host": "0.0.0.0",
   "stateFile": "./data/ramko-state.json",
   "allowOrigin": "*",
-  "token": "",
+  "token": "5e1tSe90W7YByBfpg7Ac4rCb56IAUGlI",
   "printTimeoutMs": 8000,
   "printers": [
     {
       "id": "zt510",
-      "name": "Line 1 — Zebra ZT510",
+      "name": "Line 1 \u2014 Zebra ZT510",
       "host": "192.168.1.50",
       "port": 9100,
       "language": "zpl",
@@ -16,10 +16,11 @@
     },
     {
       "id": "shipping",
-      "name": "Shipping — Zebra ZD421",
+      "name": "Shipping \u2014 Zebra ZD421",
       "host": "192.168.1.51",
       "port": 9100,
       "language": "zpl"
     }
-  ]
+  ],
+  "partsFile": "./data/parts-master.json"
 }
