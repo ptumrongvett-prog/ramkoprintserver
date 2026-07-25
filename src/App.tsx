@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   BarcodeSymbology,
   DataRow,
@@ -129,6 +129,8 @@ export default function App() {
     () => restored.meta.leftTab ?? 'design',
   )
   const [clipboard, setClipboard] = useState<LabelElement[]>([])
+  /** Last canvas pointer (right-click / paste target) for ⌘V. */
+  const pasteAtRef = useRef<{ x: number; y: number } | null>(null)
   /** Cut/Copy photo → drag a box on the image to crop that region. */
   const [photoCrop, setPhotoCrop] = useState<{
     mode: 'cut' | 'copy'
@@ -1071,7 +1073,7 @@ export default function App() {
       }
       if (mod && e.key === 'v') {
         e.preventDefault()
-        pasteElement()
+        pasteElement(pasteAtRef.current ?? undefined)
         return
       }
       if (mod && e.key === 'd') {
@@ -1601,7 +1603,10 @@ export default function App() {
             onUpdateElement={updateElement}
             onUpdateElements={updateElements}
             onActivate={activateElement}
-            onCanvasMenu={(info) => setCanvasMenu(info)}
+            onCanvasMenu={(info) => {
+              pasteAtRef.current = { x: info.xMm, y: info.yMm }
+              setCanvasMenu(info)
+            }}
             onDeleteSelected={() => deleteSelected()}
             onStatus={setStatus}
             photoCrop={photoCrop}

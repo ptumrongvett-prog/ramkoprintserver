@@ -418,7 +418,11 @@ function ImageNode({
         onDragStartExtra?.()
       }}
       onDragMove={onDragMoveExtra}
-      onContextMenu={onContextMenu}
+      onContextMenu={(e) => {
+        e.evt.preventDefault()
+        e.cancelBubble = true
+        onContextMenu?.(e)
+      }}
       onDragEnd={(e) => {
         if (onDragEndPos) {
           onDragEndPos(e)
@@ -922,6 +926,19 @@ export function LabelCanvas({
     tr.getLayer()?.batchDraw()
   }, [selectedIds, doc.elements, z, editable, photoCrop])
 
+  // Block Chrome's native canvas menu ("Save Image As…") even if a Konva
+  // shape forgets preventDefault — blank/marquee hits used to leak through.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const el = stage.container()
+    const block = (evt: Event) => {
+      evt.preventDefault()
+    }
+    el.addEventListener('contextmenu', block)
+    return () => el.removeEventListener('contextmenu', block)
+  }, [])
+
   function pointerToMm(clientX: number, clientY: number): { xMm: number; yMm: number } {
     const stage = stageRef.current
     if (!stage) return { xMm: doc.size.w / 2, yMm: doc.size.h / 2 }
@@ -1247,11 +1264,10 @@ export function LabelCanvas({
             onDragStart={() => setDragging(true)}
             onDragEnd={() => setDragging(false)}
             onContextMenu={(e) => {
-              // Empty label / full-bleed outline (listening=false) lands here —
-              // hit-test so boxes still get Delete in the menu.
-              if (e.target === e.target.getStage()) {
-                handleContextMenu(e, null)
-              }
+              // Blank area bubbles here (stage itself, or the marquee hit-rect).
+              // Element handlers cancelBubble after opening Object/Photo menu.
+              // Always open the app menu — never let Chrome steal the event.
+              handleContextMenu(e, null)
             }}
           >
             <Layer x={STAGE_PAD} y={STAGE_PAD}>
@@ -1280,6 +1296,7 @@ export function LabelCanvas({
                   fill="rgba(0,0,0,0.001)"
                   listening
                   onMouseDown={beginMarquee}
+                  onContextMenu={(e) => handleContextMenu(e, null)}
                   onMouseEnter={(e) => {
                     if (marqueeDrag.current?.active) return
                     const c = e.target.getStage()?.container()
