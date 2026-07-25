@@ -1,0 +1,53 @@
+{
+  "railWidth": 267,
+  "scrollHeight": 2567,
+  "clientHeight": 659,
+  "children": [
+    {
+      "tag": "DIV",
+      "cls": "template-library card",
+      "h2": "Template library",
+      "snippet": "Template libraryImported label packs, saved in this browser. Drop a zip anywhere here to import it.Import into a folder+"
+    },
+    {
+      "tag": "H2",
+      "cls": "",
+      "h2": "Stock templates",
+      "snippet": "Stock templates"
+    },
+    {
+      "tag": "P",
+      "cls": "hint",
+      "h2": null,
+      "snippet": "Sizes come from each layout’s document. Custom size builder is below."
+    },
+    {
+      "tag": "DIV",
+      "cls": "imported-size-filters",
+      "h2": null,
+      "snippet": "All2.625×1″14×2″44×6″2"
+    },
+    {
+      "tag": "DIV",
+      "cls": "template-grid",
+      "h2": null,
+      "snippet": "2.625×1″Avery 5160Sheet address label4×2″Blank 4×2Empty thermal label4×2″GHS ChemicalSignal word, H/P codes, pictogram4×"
+    },
+    {
+      "tag": "DIV",
+      "cls": "custom-size-panel",
+      "h2": "Custom size",
+      "snippet": "Custom sizeCreate a blank template at any width × height (thermal roll or sheet).InchesMillimetersWidth (in)Height (in)T"
+    }
+  ],
+  "libraryVisible": {
+    "top": 0,
+    "height": 432.953125,
+    "inView": true,
+    "text": "TEMPLATE LIBRARY Imported label packs, saved in this browser. Drop a zip anywhere here to import it. Import into a folder + New folder No label packs yet Import a zip and its filename becomes your first folder."
+  },
+  "stockTop": {
+    "top": 452.953125,
+    "text": "Stock templates"
+  }
+}

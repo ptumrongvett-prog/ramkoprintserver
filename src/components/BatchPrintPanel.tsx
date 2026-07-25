@@ -100,6 +100,7 @@ import {
   validateZplCmd,
 } from '../lib/automation'
 import { Gs1Helper } from './Gs1Helper'
+import { ScanDialog } from './ScanDialog'
 import {
   initialFormValues,
   loadPrintForm,
@@ -173,6 +174,7 @@ export function BatchPrintPanel({
   const [formFields, setFormFields] = useState<PrintFormField[]>(() =>
     loadPrintForm(),
   )
+  const [scanFieldKey, setScanFieldKey] = useState<string | null>(null)
   const [operatorFields, setOperatorFields] = useState<Record<string, string>>(
     () => initialFormValues(loadPrintForm()),
   )
@@ -1988,27 +1990,52 @@ export function BatchPrintPanel({
             <label className="field-stack" key={f.id}>
               {f.label}
               {f.required ? ' *' : ''}
-              <input
-                className="input"
-                type={
-                  f.type === 'number'
-                    ? 'number'
-                    : f.type === 'date'
-                      ? 'date'
-                      : 'text'
-                }
-                value={value}
-                placeholder={f.placeholder}
-                onChange={(e) =>
-                  setOperatorFields((prev) => ({
-                    ...prev,
-                    [f.key]: e.target.value,
-                  }))
-                }
-              />
+              <div className="field-with-scan">
+                <input
+                  className="input"
+                  type={
+                    f.type === 'number'
+                      ? 'number'
+                      : f.type === 'date'
+                        ? 'date'
+                        : 'text'
+                  }
+                  value={value}
+                  placeholder={f.placeholder}
+                  onChange={(e) =>
+                    setOperatorFields((prev) => ({
+                      ...prev,
+                      [f.key]: e.target.value,
+                    }))
+                  }
+                />
+                {(f.type === 'text' || f.type === 'number') && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    title="Scan a barcode into this field"
+                    onClick={() => setScanFieldKey(f.key)}
+                  >
+                    Scan
+                  </button>
+                )}
+              </div>
             </label>
           )
         })}
+        <ScanDialog
+          open={scanFieldKey !== null}
+          target={
+            formFields.find((f) => f.key === scanFieldKey)?.label ?? undefined
+          }
+          onClose={() => setScanFieldKey(null)}
+          onUse={(scanValue) => {
+            if (scanFieldKey) {
+              const key = scanFieldKey
+              setOperatorFields((prev) => ({ ...prev, [key]: scanValue }))
+            }
+          }}
+        />
         <button
           type="button"
           className="btn btn-subtle btn-sm"

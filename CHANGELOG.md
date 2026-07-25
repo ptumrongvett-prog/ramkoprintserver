@@ -2,6 +2,13 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Scan / OCR barcode capture
+
+### Added
+- **Scan a barcode from a photo or the camera** — new `ScanDialog` + `src/lib/scan.ts`. Two-stage pipeline: it first tries to actually decode the symbol with ZXing (`@zxing/library`: Code128, QR, EAN/UPC, DataMatrix, PDF417, ITF…), and **if the code can't be decoded it OCRs the human-readable digits** printed under it (`tesseract.js`) and fills the value anyway. The result shows a badge ("Decoded barcode" vs "Read digits (OCR)"), confidence, and the value stays editable with alternative OCR readings offered as chips.
+- **Scan buttons** wired into the **Inspector → Barcode data** input (also sets the detected symbology) and every text/number field in the **Data & Print → Print form**.
+- Both libraries are **lazy-loaded** on first scan, so the initial bundle is unchanged; ZXing splits into its own ~415 KB chunk. Note: `tesseract.js` fetches its worker/wasm/English model from a CDN on first OCR, so the OCR fallback needs internet the first time (decode-only works offline).
+
 ## 2026-07-25 — Default shop pack + zip size folders + launch layout
 
 ### Added

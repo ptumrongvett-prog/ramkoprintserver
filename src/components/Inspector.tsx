@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   BarcodeElement,
+  BarcodeSymbology,
   DateTimeElement,
   ImageElement,
   LabelDocument,
@@ -9,6 +10,7 @@ import type {
   RectElement,
   TextElement,
 } from '../types/label'
+import { ScanDialog } from './ScanDialog'
 import { applyStockSize, reflowDocumentSize, rotateLabelOrientation } from '../lib/applyStock'
 import {
   FONT_FAMILIES,
@@ -55,6 +57,7 @@ export function Inspector({
   const stockId = doc.stockId ?? matchStockId(doc.size.w, doc.size.h)
   const groups = stocksGrouped()
   const [newSampleKey, setNewSampleKey] = useState('')
+  const [scanOpen, setScanOpen] = useState(false)
   const editRef = useRef<HTMLElement>(null)
   const textRef = useRef<HTMLTextAreaElement>(null)
   const barcodeValueRef = useRef<HTMLInputElement>(null)
@@ -237,7 +240,25 @@ export function Inspector({
               >
                 Change barcode type…
               </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setScanOpen(true)}
+              >
+                Scan / OCR…
+              </button>
             </div>
+            <ScanDialog
+              open={scanOpen}
+              target="Barcode data"
+              onClose={() => setScanOpen(false)}
+              onUse={(scanValue, symbology?: BarcodeSymbology) => {
+                onElementChange(selected.id, {
+                  value: scanValue,
+                  ...(symbology ? { symbology } : {}),
+                })
+              }}
+            />
             <label className="check">
               <input
                 type="checkbox"
