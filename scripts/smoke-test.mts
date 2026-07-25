@@ -969,7 +969,7 @@ console.log('\nSmoke: print payload generation')
     validatePassword,
   } = await import('../src/lib/accessControl.ts')
 
-  const ADMIN_SEED = 'ItWillBeOkey666!'
+  const ADMIN_SEED = '6254998'
   ok(
     'admin seeds without a forced change',
     SEED_USERS.some(
@@ -1030,6 +1030,36 @@ console.log('\nSmoke: print payload generation')
   ok(
     'peter still must change the team password',
     peterSession !== null && peterSession.mustChangePin === true,
+  )
+
+  // In-place rotation: a station still on the prior standing admin seed must
+  // pick up the new password without wiping matt / peter / pear / custom users.
+  const adminIdForRotate = SEED_USERS.find((u) => u.name === 'admin')!.id
+  await addUser('custom-op', 'keep-me', 'operator')
+  await changeUserPin(adminIdForRotate, 'ItWillBeOkey666!', {
+    adminOverride: true,
+  })
+  logout()
+  // loginWithPin → ensureSeedUsers rotates retired standing hashes in place.
+  ok(
+    'retired admin seed rotates in place',
+    (await loginWithPin('admin', ADMIN_SEED)) !== null,
+  )
+  ok(
+    'prior standing admin password stops working',
+    (await loginWithPin('admin', 'ItWillBeOkey666!')) === null,
+  )
+  ok(
+    'matt survives admin password rotation',
+    (await loginWithPin('matt', '626262')) !== null,
+  )
+  ok(
+    'custom users survive admin password rotation',
+    (await loginWithPin('custom-op', 'keep-me')) !== null,
+  )
+  ok(
+    'peter survives admin password rotation',
+    (await loginWithPin('peter', '7391')) !== null,
   )
 
   await resetUsersToDefaults()

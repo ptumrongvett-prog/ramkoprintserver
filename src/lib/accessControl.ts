@@ -71,7 +71,7 @@ export const SEED_USERS: ReadonlyArray<{
   {
     id: 'u_admin',
     name: 'admin',
-    pin: 'ItWillBeOkey666!',
+    pin: '6254998',
     role: 'admin',
     mustChangePin: false,
   },
@@ -328,18 +328,31 @@ export async function ensureSeedUsers(): Promise<AccessUser[]> {
   // already chose one (mustChangePin === false), including a deliberate 0000.
   const weakHash = await sha256Hex('0000')
   const adminSeed = SEED_USERS.find((s) => s.name === 'admin')!
+  const adminSeedHash = await sha256Hex(adminSeed.pin)
+  // Prior standing admin credentials — rotate in place so stations on
+  // ramko-track-users-v3 pick up the new seed without wiping matt/peter/pear
+  // or any locally added accounts.
+  const retiredAdminHashes = new Set(
+    await Promise.all(
+      ['0000', '1134', '6254998!', 'ItWillBeOkey666!'].map((p) => sha256Hex(p)),
+    ),
+  )
   const nextUsers: AccessUser[] = []
   for (const u of users) {
+    if (normalizeName(u.name) !== 'admin') {
+      nextUsers.push(u)
+      continue
+    }
     const onLegacyWeakPin =
-      normalizeName(u.name) === 'admin' &&
-      u.pinHash === weakHash &&
-      u.mustChangePin !== false
-    if (onLegacyWeakPin) {
+      u.pinHash === weakHash && u.mustChangePin !== false
+    const onRetiredStandingSeed =
+      u.pinHash !== adminSeedHash && retiredAdminHashes.has(u.pinHash)
+    if (onLegacyWeakPin || onRetiredStandingSeed) {
       dirty = true
       nextUsers.push({
         ...u,
         name: 'admin',
-        pinHash: await sha256Hex(adminSeed.pin),
+        pinHash: adminSeedHash,
         role: 'admin',
         mustChangePin: adminSeed.mustChangePin,
       })
