@@ -2,6 +2,14 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Reload shop pack on demand
+
+### Added
+- **"Reload shop pack" button** (Template library header) — force re-imports the bundled `Bartender1.zip` even when the seed flag says the pack is already loaded. Use it after deleting size folders or templates by hand; `reloadDefaultLabelPack` in `src/lib/seedDefaultPack.ts` bypasses both the localStorage seed flag and the browser HTTP cache. Re-importing updates matching templates in place, so pressing it twice does not duplicate anything.
+
+### Notes
+- Verified `public/packs/Bartender1.zip` is intact and tracked in git (41 entries, all 7 size folders: 1x0.5, 1x1, 2x1, 3x1, 4x2, 4x3, 4x6). No pack files were missing.
+
 ## 2026-07-25 — Protected Sheet backup + image copy/cut/convert
 
 ### Added

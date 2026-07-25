@@ -37,29 +37,20 @@ function defaultPackLooksComplete(): boolean {
 }
 
 /**
- * Ensure the bundled BarTender shop pack is in the local library so size
- * folders (1x0.5, 2x1, 4x2…) appear on launch without a manual import.
+ * Fetch the bundled zip and import it into the library. Re-importing updates
+ * matching templates in place, so this is safe to run repeatedly.
  */
-export async function ensureDefaultLabelPack(
+async function seedFromBundledZip(
   author: string,
+  bypassHttpCache: boolean,
 ): Promise<DefaultPackSeedResult> {
-  const seededVersion = (() => {
-    try {
-      return localStorage.getItem(SEED_KEY)
-    } catch {
-      return null
-    }
-  })()
-
-  if (
-    seededVersion === DEFAULT_PACK_SEED_VERSION &&
-    defaultPackLooksComplete()
-  ) {
-    return { status: 'skipped', reason: 'already-seeded' }
-  }
-
   try {
-    const res = await fetch(DEFAULT_PACK_URL)
+    const res = await fetch(
+      bypassHttpCache
+        ? `${DEFAULT_PACK_URL}?reload=${Date.now()}`
+        : DEFAULT_PACK_URL,
+      bypassHttpCache ? { cache: 'reload' } : undefined,
+    )
     if (!res.ok) {
       return {
         status: 'failed',
@@ -103,4 +94,39 @@ export async function ensureDefaultLabelPack(
       error: err instanceof Error ? err.message : 'Default pack seed failed',
     }
   }
+}
+
+/**
+ * Ensure the bundled BarTender shop pack is in the local library so size
+ * folders (1x0.5, 2x1, 4x2…) appear on launch without a manual import.
+ */
+export async function ensureDefaultLabelPack(
+  author: string,
+): Promise<DefaultPackSeedResult> {
+  const seededVersion = (() => {
+    try {
+      return localStorage.getItem(SEED_KEY)
+    } catch {
+      return null
+    }
+  })()
+
+  if (
+    seededVersion === DEFAULT_PACK_SEED_VERSION &&
+    defaultPackLooksComplete()
+  ) {
+    return { status: 'skipped', reason: 'already-seeded' }
+  }
+
+  return seedFromBundledZip(author, false)
+}
+
+/**
+ * Force the bundled shop pack back into the library, ignoring the seed flag and
+ * the browser cache. Use when templates or size folders were deleted by hand.
+ */
+export async function reloadDefaultLabelPack(
+  author: string,
+): Promise<DefaultPackSeedResult> {
+  return seedFromBundledZip(author, true)
 }

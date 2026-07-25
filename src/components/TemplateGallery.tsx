@@ -34,6 +34,8 @@ type Props = {
   onPickLibrary?: (doc: LabelDocument, entry: LibraryEntry) => void
   /** One-click path: pick Bartender1.zip (or similar) → save as Ramko templates. */
   onImportBartenderZip?: (file: File, folder?: TemplateFolder) => void
+  /** Force the bundled shop pack back in after templates/folders were deleted. */
+  onReloadDefaultPack?: () => Promise<void> | void
   importBusy?: boolean
   /** Bumped after background seed/import so the panel re-reads localStorage. */
   libraryEpoch?: number
@@ -264,6 +266,7 @@ export function TemplateGallery({
   onCreateCustom,
   onPickLibrary,
   onImportBartenderZip,
+  onReloadDefaultPack,
   importBusy = false,
   libraryEpoch = 0,
 }: Props) {
@@ -298,6 +301,8 @@ export function TemplateGallery({
   const [expandedStockSizes, setExpandedStockSizes] = useState<Set<string>>(new Set())
   /** Default templates under the shop pack — hidden unless the user opens them. */
   const [showBuiltInStock, setShowBuiltInStock] = useState(loadShowBuiltInStock)
+  /** True while the bundled shop pack is being pulled back into the library. */
+  const [reloadingPack, setReloadingPack] = useState(false)
   const zipInputRef = useRef<HTMLInputElement>(null)
 
   function refreshLibrary() {
@@ -629,6 +634,22 @@ export function TemplateGallery({
           onDrop={(e) => dropZip(e)}>
           <div className="template-library-head card-head">
             <h2>Template library</h2>
+            {onReloadDefaultPack && (
+              <button type="button" className="btn btn-subtle btn-sm" disabled={reloadingPack}
+                title="Re-import the bundled shop pack (Bartender1.zip) — brings back deleted size folders and templates"
+                onClick={async () => {
+                  setReloadingPack(true)
+                  try {
+                    await onReloadDefaultPack()
+                    refreshLibrary()
+                  } finally {
+                    setReloadingPack(false)
+                  }
+                }}>
+                {reloadingPack && <span className="spinner spinner-inline" aria-hidden />}
+                {reloadingPack ? 'Reloading…' : 'Reload shop pack'}
+              </button>
+            )}
             <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={refreshLibrary}
               aria-label="Reload the library from this browser" title="Reload the library from this browser">
               {I.refresh}

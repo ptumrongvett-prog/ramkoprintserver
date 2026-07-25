@@ -51,7 +51,10 @@ import {
   type ImportPickItem,
   type ImportResult,
 } from './lib/import'
-import { ensureDefaultLabelPack } from './lib/seedDefaultPack'
+import {
+  ensureDefaultLabelPack,
+  reloadDefaultLabelPack,
+} from './lib/seedDefaultPack'
 import { coerceSymbologyForValue, type DetectedAsset } from './lib/scan'
 import { cropImageNormToDataUrl } from './lib/cropImage'
 import { ImportPicker } from './components/ImportPicker'
@@ -194,6 +197,21 @@ export default function App() {
       cancelled = true
     }
   }, [needsLogin, session.name])
+
+  /** Manual escape hatch when someone deleted pack folders or templates. */
+  async function handleReloadDefaultPack() {
+    setStatus('Reloading default label pack…')
+    const author = getSession()?.name ?? session.name
+    const result = await reloadDefaultLabelPack(author)
+    setLibraryEpoch((n) => n + 1)
+    if (result.status === 'seeded') {
+      setStatus(
+        `Reloaded default label pack (${result.saved + result.updated} templates) — ${result.folderNames.join(', ')}`,
+      )
+    } else if (result.status === 'failed') {
+      setStatus(result.error)
+    }
+  }
 
   // Sign-out / login gate: release Controlled exclusive edit.
   useEffect(() => {
@@ -1428,6 +1446,7 @@ export default function App() {
                 onImportBartenderZip={(file, folder) =>
                   void handleImportBartenderZipAsTemplates(file, folder)
                 }
+                onReloadDefaultPack={handleReloadDefaultPack}
                 importBusy={busy}
                 libraryEpoch={libraryEpoch}
               />
@@ -1688,6 +1707,7 @@ export default function App() {
                 onImportBartenderZip={(file, folder) =>
                   void handleImportBartenderZipAsTemplates(file, folder)
                 }
+                onReloadDefaultPack={handleReloadDefaultPack}
                 importBusy={busy}
                 libraryEpoch={libraryEpoch}
               />
