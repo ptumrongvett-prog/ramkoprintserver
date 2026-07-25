@@ -663,10 +663,6 @@ export function EnterprisePanel({
       onStatus('No permission to save to library')
       return
     }
-    if (uploadMode === 'controlled' && !can(session, 'manageUsers')) {
-      onStatus('Only an admin can create a Controlled / sequential master source')
-      return
-    }
     if (uploadMode === 'controlled' && !doc.serial) {
       onStatus(
         'Turn on Auto-increment barcode / serial (Data & Print) before uploading as Controlled',
@@ -1274,7 +1270,6 @@ export function EnterprisePanel({
                 type="radio"
                 name="upload-mode"
                 checked={uploadMode === 'controlled'}
-                disabled={!can(session, 'manageUsers')}
                 onChange={() => setUploadMode('controlled')}
               />
               <span>
@@ -1282,13 +1277,11 @@ export function EnterprisePanel({
                 counter · exclusive edit · no Mac required
               </span>
             </label>
-            {!can(session, 'manageUsers') && (
-              <p className="hint">Only an admin can choose Controlled mode.</p>
-            )}
             {uploadMode === 'controlled' && (
               <p className="hint">
                 Numbers come from the cloud serial master. Every station shares
-                one counter for this template — duplicates are blocked.
+                one counter for this template — duplicates are blocked. Anyone
+                who can save labels can enable this.
               </p>
             )}
           </fieldset>
