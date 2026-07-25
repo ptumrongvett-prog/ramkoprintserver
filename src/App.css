@@ -3294,6 +3294,42 @@ button.linkish {
 .scan-candidates .chip:hover {
   border-color: var(--color-accent, #2f6feb);
 }
+.scan-pick-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+.scan-pick-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow: auto;
+}
+.scan-pick-row {
+  display: grid;
+  grid-template-columns: auto 1fr 110px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--color-surface);
+}
+.scan-pick-row.is-on {
+  border-color: var(--color-accent, #2f6feb);
+  background: color-mix(in srgb, var(--color-accent, #2f6feb) 8%, transparent);
+}
+.scan-pick-value {
+  font-family: var(--font-mono, monospace);
+  min-width: 0;
+}
+.scan-pick-kind {
+  font-size: var(--text-sm);
+}
+
 .scan-plan {
   display: flex;
   flex-direction: column;
