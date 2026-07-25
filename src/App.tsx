@@ -136,6 +136,10 @@ export default function App() {
     'add',
   )
   const [scanOpen, setScanOpen] = useState(false)
+  const [scanInitialImage, setScanInitialImage] = useState<string | undefined>()
+  const [scanPlacement, setScanPlacement] = useState<
+    { x: number; y: number } | undefined
+  >()
   const [editFocusKey, setEditFocusKey] = useState(0)
   const [previewData, setPreviewData] = useState<DataRow>(() =>
     buildRowData(restored.saved ?? createDefaultDocument(), undefined, 0),
@@ -452,13 +456,14 @@ export default function App() {
   function placeDetectedAssets(assets: DetectedAsset[]) {
     if (!assets.length) return
     const created: LabelElement[] = []
-    let y = 3
+    const startX = scanPlacement?.x ?? 3
+    let y = scanPlacement?.y ?? 3
     const gap = 1.5
     for (const asset of assets) {
       if (asset.kind === 'text') {
         const el = createElementAt('text', doc.size)
         if (el.type !== 'text') continue
-        el.x = 3
+        el.x = Math.min(startX, Math.max(1, doc.size.w - el.w - 1))
         el.y = Math.min(y, Math.max(1, doc.size.h - el.h - 1))
         el.value = asset.value
         el.w = Math.max(12, doc.size.w - 6)
@@ -467,7 +472,7 @@ export default function App() {
       } else {
         const el = createElementAt('barcode', doc.size)
         if (el.type !== 'barcode') continue
-        el.x = 3
+        el.x = Math.min(startX, Math.max(1, doc.size.w - el.w - 1))
         el.y = Math.min(y, Math.max(1, doc.size.h - el.h - 1))
         el.value = asset.value
         el.symbology = asset.symbology
@@ -1273,7 +1278,11 @@ export default function App() {
             onZoomReset={() => setZoom(null)}
             onAddBarcode={() => addElement('barcode')}
             onAdd={addElement}
-            onScan={() => setScanOpen(true)}
+            onScan={() => {
+              setScanInitialImage(undefined)
+              setScanPlacement(undefined)
+              setScanOpen(true)
+            }}
             onPickBarcodeType={() => {
               setBarcodePickerMode(selected?.type === 'barcode' ? 'edit' : 'add')
               setBarcodePickerOpen(true)
@@ -1358,8 +1367,13 @@ export default function App() {
 
       <ScanDialog
         open={scanOpen}
+        initialImage={scanInitialImage}
         allowPlace
-        onClose={() => setScanOpen(false)}
+        onClose={() => {
+          setScanOpen(false)
+          setScanInitialImage(undefined)
+          setScanPlacement(undefined)
+        }}
         onPlaceAssets={placeDetectedAssets}
         onUse={(value, symbology, mode) => {
           if (mode === 'copy')
@@ -1439,6 +1453,29 @@ export default function App() {
           <div className="cm-title">
             {canvasMenu.elementId ? 'Object' : 'Canvas'}
           </div>
+          <button
+            type="button"
+            className="cm-item"
+            onClick={() => {
+              const hit = canvasMenu.elementId
+                ? doc.elements.find((e) => e.id === canvasMenu.elementId)
+                : undefined
+              setScanInitialImage(
+                hit?.type === 'image' && hit.src ? hit.src : undefined,
+              )
+              setScanPlacement({
+                x: canvasMenu.xMm,
+                y: canvasMenu.yMm,
+              })
+              if (canvasMenu.elementId) {
+                setSelectedIds([canvasMenu.elementId])
+              }
+              setCanvasMenu(null)
+              setScanOpen(true)
+            }}
+          >
+            Smart OCR Convert…
+          </button>
           {!canvasMenu.elementId && (
             <>
               {(

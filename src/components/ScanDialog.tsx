@@ -11,6 +11,8 @@ export type ScanUseMode = 'fill' | 'copy' | 'place'
 
 type Props = {
   open: boolean
+  /** Existing image asset to scan immediately when the dialog opens. */
+  initialImage?: string
   /** Optional label shown in the header (e.g. the field name being filled). */
   target?: string
   /**
@@ -37,6 +39,7 @@ type Phase = 'idle' | 'camera' | 'scanning' | 'result' | 'error'
  */
 export function ScanDialog({
   open,
+  initialImage,
   target,
   allowPlace = true,
   onClose,
@@ -53,6 +56,7 @@ export function ScanDialog({
   const streamRef = useRef<MediaStream | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
   const autoPlacedRef = useRef(false)
+  const initialScannedRef = useRef<string | null>(null)
 
   const stopCamera = () => {
     streamRef.current?.getTracks().forEach((t) => t.stop())
@@ -69,6 +73,7 @@ export function ScanDialog({
       setError('')
       setCopied(false)
       autoPlacedRef.current = false
+      initialScannedRef.current = null
     }
   }, [open])
 
@@ -91,6 +96,39 @@ export function ScanDialog({
     const assets = planAssetsFromScan(result, value)
     return assets
   }, [result, value])
+
+  useEffect(() => {
+    if (!open || !initialImage) return
+    if (initialScannedRef.current === initialImage) return
+    initialScannedRef.current = initialImage
+    setPhase('scanning')
+    setPreview(initialImage)
+    setError('')
+    setCopied(false)
+    autoPlacedRef.current = false
+    let alive = true
+    void scanImage(initialImage)
+      .then((res) => {
+        if (!alive) return
+        setResult(res)
+        setValue(res.text)
+        if (res.text) setPhase('result')
+        else {
+          setError('Nothing readable found. Try a sharper, closer image.')
+          setPhase('error')
+        }
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setError(
+          err instanceof Error ? err.message : 'Scan failed. Please try again.',
+        )
+        setPhase('error')
+      })
+    return () => {
+      alive = false
+    }
+  }, [open, initialImage])
 
   // Auto-place when we got a real barcode decode (high confidence).
   useEffect(() => {
