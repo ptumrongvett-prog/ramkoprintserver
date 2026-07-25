@@ -61,6 +61,7 @@ import {
   ensureSeedUsers,
   getSession,
   isLockEnabled,
+  logout,
   setSession,
   type AccessSession,
 } from './lib/accessControl'
@@ -249,6 +250,24 @@ export default function App() {
     })
     pushAuditEntryOptional(entries[0]!)
     setStatus(`Signed in as ${s.name}`)
+  }
+
+  function handleLogout() {
+    const s = getSession()
+    if (s) {
+      const entries = appendAudit({
+        user: s.name,
+        role: s.role,
+        action: 'logout',
+        detail: `signed out · station ${stationName()}`,
+        station: stationName(),
+        meta: { hostname: stationName(), success: true },
+      })
+      pushAuditEntryOptional(entries[0]!)
+    }
+    logout()
+    setAuthTick((t) => t + 1)
+    setStatus('Signed out')
   }
 
   const selected = useMemo(
@@ -939,6 +958,23 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
+          {isLockEnabled() && sessionRaw && (
+            <div className="topbar-session">
+              <span
+                className="doc-chip muted"
+                title={`${sessionRaw.name} (${sessionRaw.role})`}
+              >
+                {sessionRaw.name}
+              </span>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={handleLogout}
+              >
+                Log out
+              </button>
+            </div>
+          )}
           <button
             type="button"
             className="btn btn-outline btn-sm"
@@ -1115,6 +1151,7 @@ export default function App() {
                   setLeftTab('data')
                 }}
                 onStatus={setStatus}
+                onLogout={handleLogout}
               />
             </div>
           )}

@@ -626,7 +626,9 @@ console.log('\nSmoke: print payload generation')
     changeUserPin,
     ensureSeedUsers,
     getSession,
+    loadUsers,
     loginWithPin,
+    logout,
     resetUsersToDefaults,
     SEED_USERS,
     validatePassword,
@@ -668,6 +670,17 @@ console.log('\nSmoke: print payload generation')
   ok(
     'admin is not asked to change its password',
     adminSession !== null && !adminSession.mustChangePin,
+  )
+  const usersBeforeLogout = loadUsers().length
+  logout()
+  ok('logout clears the session', getSession() === null)
+  ok(
+    'logout keeps the users store',
+    loadUsers().length === usersBeforeLogout && usersBeforeLogout > 0,
+  )
+  ok(
+    'admin can sign in again after logout',
+    (await loginWithPin('admin', ADMIN_SEED)) !== null,
   )
   ok('the old 1134 no longer works', (await loginWithPin('admin', '1134')) === null)
   const peterSession = await loginWithPin('peter', '7391')

@@ -118,6 +118,8 @@ type Props = {
   session: AccessSession
   /** Currently open library source (for Controlled heartbeat UI). */
   activeSource?: ActiveLibrarySource | null
+  /** Clear session and return to the sign-in gate (App chrome also exposes this). */
+  onLogout?: () => void
 }
 
 type GovernView =
@@ -208,6 +210,7 @@ export function EnterprisePanel({
   onStatus,
   session,
   activeSource = null,
+  onLogout,
 }: Props) {
   const [view, setView] = useState<GovernView>('activity')
   const [audit, setAudit] = useState<AuditEntry[]>(() => loadAuditLog())
@@ -1673,6 +1676,17 @@ export function EnterprisePanel({
                 their own on first sign-in. Passwords are stored on this PC
                 only, as a SHA-256 hash.
               </p>
+              {lockOn && onLogout && (
+                <div className="govern-actions">
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={onLogout}
+                  >
+                    Log out
+                  </button>
+                </div>
+              )}
               <ul className="layer-list">
                 {users.map((u) => (
                   <li key={u.id}>
