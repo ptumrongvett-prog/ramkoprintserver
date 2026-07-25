@@ -9,6 +9,12 @@
   "auditKey": "",
   "auditLimitBytes": 524288000,
   "printTimeoutMs": 8000,
+  "sheetsSync": {
+    "enabled": true,
+    "spreadsheetId": "1b1E0VExZasuc3SjXXxIo959sBi9zct2yvxQVqzkNC7M",
+    "traceTab": "PrintTrace",
+    "usersTab": "Users"
+  },
   "printers": [
     {
       "id": "zt510",

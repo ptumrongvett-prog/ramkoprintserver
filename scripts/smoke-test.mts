@@ -855,15 +855,34 @@ console.log('\nSmoke: print payload generation')
   {
     const {
       AUDIT_SHEET_HEADERS,
+      USERS_SHEET_HEADERS,
+      DEFAULT_AUDIT_SPREADSHEET_ID,
+      TRACE_TAB,
+      USERS_TAB,
       isGoogleSheetsConfigured,
       loadGoogleSheetsPrefs,
+      queueSheetUser,
     } = await import('../src/lib/googleSheetsAudit.ts')
     ok(
-      'sheet headers start with id + at',
-      AUDIT_SHEET_HEADERS[0] === 'id' &&
-        AUDIT_SHEET_HEADERS[1] === 'at' &&
+      'PrintTrace headers start with event_id + printed_at',
+      AUDIT_SHEET_HEADERS[0] === 'event_id' &&
+        AUDIT_SHEET_HEADERS[1] === 'printed_at' &&
         AUDIT_SHEET_HEADERS.includes('serials') &&
-        AUDIT_SHEET_HEADERS.includes('sku'),
+        AUDIT_SHEET_HEADERS.includes('sku') &&
+        AUDIT_SHEET_HEADERS.includes('job_id'),
+    )
+    ok(
+      'Users tab headers have username + role (no password)',
+      USERS_SHEET_HEADERS[0] === 'username' &&
+        USERS_SHEET_HEADERS.includes('role') &&
+        USERS_SHEET_HEADERS.includes('created_by') &&
+        !USERS_SHEET_HEADERS.some((h) => /pass|pin/i.test(h)),
+    )
+    ok(
+      'defaults point at MasterDataBaseGH PrintTrace/Users',
+      Boolean(DEFAULT_AUDIT_SPREADSHEET_ID) &&
+        TRACE_TAB === 'PrintTrace' &&
+        USERS_TAB === 'Users',
     )
     ok(
       'google client id helper is boolean',
@@ -871,9 +890,11 @@ console.log('\nSmoke: print payload generation')
     )
     const prefs = loadGoogleSheetsPrefs()
     ok(
-      'sheets prefs default empty',
-      prefs.spreadsheetId === '' && prefs.accessToken === '',
+      'sheets prefs default to MasterDataBaseGH id',
+      prefs.spreadsheetId === DEFAULT_AUDIT_SPREADSHEET_ID &&
+        prefs.accessToken === '',
     )
+    ok('queueSheetUser is a function', typeof queueSheetUser === 'function')
   }
 
   console.log(`\n${'—'.repeat(40)}`)

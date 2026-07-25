@@ -2,6 +2,15 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — MasterDataBaseGH PrintTrace + auto Users
+
+### Added
+- **MasterDataBaseGH** tabs: **PrintTrace** (searchable one-row-per-event print log), **Users** (roster upsert, no passwords), **README_TRACE** (how to search). Sheet1/Fastport untouched.
+- **Govern → Advanced → Add user** — creates account, emits `user_created` audit, queues Sheet Users row; prints/logins auto-flush when Google/relay sync is live.
+- Browser: `queueSheetUser` + debounced `scheduleSheetAutoSync` after print / user_create (admin Connect once).
+- Relay: `server/sheets-sync.mjs` + `sheetsSync` in relay config — Mac `gcloud` (`it@ramko.com`) appends PrintTrace / upserts Users on every `POST /audit` (no SPA Client ID required for the Mac path).
+- Default spreadsheet ID baked for MasterDataBaseGH; serial allocation remains relay-only.
+
 ## 2026-07-24 — Upload-when-working docs
 
 ### Docs

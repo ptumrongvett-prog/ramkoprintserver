@@ -110,14 +110,30 @@ export function beginSsoLogin(cfg: SsoConfig = loadSsoConfig()) {
 /**
  * Fire-and-forget mirror to the master research log (+ optional custom URL).
  * Failures are queued for retry — never blocks login/print UX.
+ * When Google Sheets is connected, also schedules a PrintTrace / Users flush.
  */
 export function pushAuditEntryOptional(entry: AuditEntry) {
   queueRelayAudit(entry)
   pushRelayAudit([entry])
   void flushRelayAuditQueue()
   const url = getAuditSyncUrl().trim()
-  if (!url) return
-  void syncAuditToServer().catch(() => {
-    /* offline ok */
-  })
+  if (url) {
+    void syncAuditToServer().catch(() => {
+      /* offline ok */
+    })
+  }
+  // Durable Sheet sync (prints, logins, user_created) — no-op until Connect.
+  void import('./googleSheetsAudit')
+    .then(({ scheduleSheetAutoSync }) => {
+      scheduleSheetAutoSync(
+        entry.action === 'print' ||
+          entry.action === 'reprint' ||
+          entry.action === 'user_created'
+          ? 800
+          : 2500,
+      )
+    })
+    .catch(() => {
+      /* ignore */
+    })
 }

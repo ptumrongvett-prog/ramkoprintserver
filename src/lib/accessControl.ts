@@ -228,7 +228,61 @@ async function seedFreshInstall(): Promise<AccessUser[]> {
     })
   }
   saveUsers(users)
+  for (const u of users) {
+    notifyUserCreated(u, { createdBy: 'system', source: 'seed' })
+  }
   return users
+}
+
+/**
+ * Audit + Sheets queue for a newly created account.
+ * No passwords/PINs ever leave the device into the Sheet.
+ */
+function notifyUserCreated(
+  user: AccessUser,
+  opts: { createdBy: string; source: string },
+) {
+  if (typeof window === 'undefined') return
+  const created_at = new Date().toISOString()
+  void import('./audit')
+    .then(({ appendAudit }) => {
+      const entries = appendAudit({
+        user: opts.createdBy,
+        role: getSession()?.role || 'admin',
+        action: 'user_created',
+        detail: `account ${user.name} (${user.role})`,
+        station:
+          typeof navigator !== 'undefined'
+            ? navigator.platform || undefined
+            : undefined,
+        meta: {
+          createdUsername: user.name,
+          createdRole: user.role,
+          createdBy: opts.createdBy,
+          success: true,
+        },
+      })
+      void import('./auditSync').then(({ pushAuditEntryOptional }) => {
+        pushAuditEntryOptional(entries[0]!)
+      })
+    })
+    .catch(() => {
+      /* audit optional during early boot */
+    })
+  void import('./googleSheetsAudit')
+    .then(({ queueSheetUser }) => {
+      queueSheetUser({
+        username: user.name,
+        role: user.role,
+        created_at,
+        created_by: opts.createdBy,
+        active: true,
+        source: opts.source,
+      })
+    })
+    .catch(() => {
+      /* Sheets optional until Connect */
+    })
 }
 
 /**
@@ -289,23 +343,26 @@ export async function ensureSeedUsers(): Promise<AccessUser[]> {
   users = nextUsers
 
   const byName = new Set(users.map((u) => normalizeName(u.name)))
+  const newlySeeded: AccessUser[] = []
   for (const seed of SEED_USERS) {
     if (byName.has(normalizeName(seed.name))) continue
-    users = [
-      ...users,
-      {
-        id: seed.id,
-        name: seed.name,
-        pinHash: await sha256Hex(seed.pin),
-        role: seed.role,
-        mustChangePin: seed.mustChangePin,
-      },
-    ]
+    const created: AccessUser = {
+      id: seed.id,
+      name: seed.name,
+      pinHash: await sha256Hex(seed.pin),
+      role: seed.role,
+      mustChangePin: seed.mustChangePin,
+    }
+    users = [...users, created]
+    newlySeeded.push(created)
     byName.add(normalizeName(seed.name))
     dirty = true
   }
 
   if (dirty) saveUsers(users)
+  for (const u of newlySeeded) {
+    notifyUserCreated(u, { createdBy: 'system', source: 'seed_missing' })
+  }
   return users
 }
 
@@ -373,6 +430,7 @@ export async function addUser(
   name: string,
   pin: string,
   role: Role,
+  opts?: { createdBy?: string },
 ): Promise<AccessUser> {
   const users = loadUsers()
   if (users.some((u) => normalizeName(u.name) === normalizeName(name))) {
@@ -388,6 +446,10 @@ export async function addUser(
     mustChangePin: false,
   }
   saveUsers([...users, user])
+  notifyUserCreated(user, {
+    createdBy: opts?.createdBy || getSession()?.name || 'admin',
+    source: 'add_user',
+  })
   return user
 }
 

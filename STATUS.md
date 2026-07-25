@@ -46,33 +46,35 @@ Users live in `localStorage` under `ramko-track-users-v3`. The key was bumped fr
 
 Verify two stations: two browser profiles (or two curls) calling `POST /serial/allocate` — numbers must be unique and contiguous. `npm run test:relay` proves 50 parallel allocations never duplicate.
 
-### Google Sheets research-audit backup (off-Mac)
+### Google Sheets print trace (MasterDataBaseGH — off-Mac)
 
-John’s pain: the master (including research audit) only lived on one Mac. **First slice:** admin pushes the research audit into a **Google Sheet** owned by his Google account — familiar sort/filter/search, free, durable if the Mac dies.
+Durable, searchable print/user log lives in **[MasterDataBaseGH](https://docs.google.com/spreadsheets/d/1b1E0VExZasuc3SjXXxIo959sBi9zct2yvxQVqzkNC7M/edit)** (accessible as `it@ramko.com`). Sheet1 / Fastport are untouched.
 
 | | |
 |---|---|
-| **UI** | **Govern → Activity** (admin / `research` permission) → Connect Google · Sync now · Open audit Sheet |
-| **Code** | `src/lib/googleSheetsAudit.ts` |
-| **Config** | `VITE_GOOGLE_CLIENT_ID` (public OAuth Web client ID) — see `.env.example` |
-| **Sheet columns** | `id, at, user, role, action, detail, station, labelName, method, copies, serials, printer, host, port, sku, part, success` |
-| **Live truth** | Relay `server/data/audit/*.jsonl` (+ AES-GCM when `auditKey`/token set) |
-| **Sheets role** | Durable **backup / visibility** — append + id-dedupe; **not** a serial allocator |
+| **Tabs** | **PrintTrace** (one row per print/login/`user_created`) · **Users** (roster upsert, no passwords) · **README_TRACE** (how to search) |
+| **UI** | **Govern → Activity** → Connect Google · Sync now · **Open Sheet** |
+| **Code** | `src/lib/googleSheetsAudit.ts` (browser queue + GIS) · `server/sheets-sync.mjs` (Mac relay via `gcloud`) |
+| **Config** | `VITE_GOOGLE_CLIENT_ID` (optional SPA Connect — see `.env.example`) · relay `sheetsSync.enabled` (Mac auto-append) |
+| **PrintTrace columns** | `event_id, printed_at, user, role, station, action, label_name, sku, part, serials, copies, printer, method, host, port, success, detail, job_id, batch_id, source` |
+| **Users columns** | `username, role, created_at, created_by, active, source` — **never** passwords/PINs |
+| **Live serials** | Relay `POST /serial/allocate` only — Sheets never allocates |
 
-**Serials stay single-writer:** only the Mac/LAN relay mutex (`POST /serial/allocate`) issues never-duplicate numbers. Google Sheets never allocates serials. Drive `appDataFolder` encrypted full-file backup is **phase 2** (optional); Sheets is the preferred admin mental model for audit rows.
+**How prints / new users get into the Sheet (zero per-user clicks):**
 
-**Google Cloud setup (John — one-time; no secrets in docs):**
+1. **Mac relay path (preferred):** `sheetsSync.enabled` in `relay.config.json` + `gcloud` logged in as `it@ramko.com`. Every `POST /audit` (prints, logins, `user_created`) appends to PrintTrace and upserts Users.
+2. **Browser path:** admin Connect Google once (`VITE_GOOGLE_CLIENT_ID` set) → auto-sync on print / user create; queues while offline.
 
-1. [Google Cloud Console](https://console.cloud.google.com/) → create/select a project.
-2. **APIs & Services → Library** → enable **Google Sheets API** (and Drive API if prompted for `drive.file`).
-3. **APIs & Services → OAuth consent screen** → External (or Internal if Workspace) → app name e.g. “Ramko Track” → add scopes later via the client; add your Google account as a test user while in Testing.
-4. **Credentials → Create credentials → OAuth client ID** → type **Web application**.
-5. **Authorized JavaScript origins** (examples): `http://localhost:1420`, your trycloudflare / Vercel origin(s). No redirect URI required for the GIS token client popup flow.
-6. Copy the **Client ID** only (`….apps.googleusercontent.com`). Do **not** create/use a client secret for this SPA flow.
-7. Local: create `.env` (gitignored) with `VITE_GOOGLE_CLIENT_ID=…` and restart `npm run dev`. Hosted build: set the same env at build time.
-8. Sign in as **admin** → Govern → Activity → **Connect Google** → **Sync now** → **Open audit Sheet**.
+**ADHD search tips:** filter **serials** / **sku** / **user** / **printed_at** on PrintTrace; filter **success=FALSE** for failed prints; Users tab lists accounts from the moment they were created.
 
-Until the client ID is set, the UI shows a disabled state with the same instructions. Never commit `.env` or any Google client secret.
+**Optional SPA OAuth Client ID (Govern Connect button):**
+
+1. [Credentials](https://console.cloud.google.com/apis/credentials?project=a1-ramko-ai-agent) → Create credentials → **OAuth client ID** → **Web application**.
+2. Authorized JavaScript origins: `http://localhost:1420` (+ any tunnel origin).
+3. Copy Client ID only into gitignored `.env`: `VITE_GOOGLE_CLIENT_ID=….apps.googleusercontent.com` → restart Vite.
+4. Admin → Govern → Activity → **Connect Google** (it@ramko.com) once.
+
+Never commit `.env` or client secrets. Relay sheets sync does **not** need the SPA Client ID.
 
 ### Master parts database (protected)
 

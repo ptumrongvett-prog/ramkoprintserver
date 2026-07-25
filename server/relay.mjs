@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { CentralStore, HttpError } from './store.mjs'
 import { PartsStore, parsePartsTable } from './parts-store.mjs'
 import { ResearchLog } from './research-log.mjs'
+import { createSheetsSync } from './sheets-sync.mjs'
 import { sendRawTcp } from './tcp.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -39,6 +40,7 @@ await researchLog.open().catch((err) => {
 })
 const store = new CentralStore(config.stateFile, { researchLog })
 const partsStore = new PartsStore(config.partsFile)
+const sheetsSync = createSheetsSync(config.sheetsSync || {})
 
 await store.open({ force: argv.force }).catch((err) => {
   console.error(`\n  ✗ ${err.message}\n`)
@@ -88,6 +90,13 @@ server.listen(config.port, config.host, () => {
   })
   console.log(`  parts    ${p.file} (${p.count} row(s))`)
   console.log(`  printers ${config.printers.length} configured (${config.configFile})`)
+  if (sheetsSync.enabled) {
+    console.log(
+      `  sheets   sync on → ${sheetsSync.spreadsheetId} (gcloud token; PrintTrace/Users)`,
+    )
+  } else {
+    console.log('  sheets   sync off — set sheetsSync.enabled in relay.config.json')
+  }
   if (!config.token) {
     console.log('  auth     off — LAN only; set token before any internet tunnel')
   } else {
@@ -254,7 +263,9 @@ async function handle(req, res) {
 
     case 'POST /audit': {
       const body = await readJson(req)
-      const result = await store.appendAudit(body.entries ?? body)
+      const entries = body.entries ?? body
+      const result = await store.appendAudit(entries)
+      sheetsSync.enqueue(entries)
       const research = await researchLog.status()
       return send(res, 200, {
         ok: true,

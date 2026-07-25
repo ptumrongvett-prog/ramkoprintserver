@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { DataRow, LabelDocument } from '../types/label'
 import {
   ACCESS_LOGIN_ENABLED,
+  addUser,
   adminSetUserPassword,
   can,
   changeUserPin,
@@ -17,6 +18,7 @@ import {
   validatePassword,
   type AccessSession,
   type AccessUser,
+  type Role,
 } from '../lib/accessControl'
 import {
   getAuditSyncToken,
@@ -33,11 +35,14 @@ import {
   auditSheetUrl,
   clearGoogleSheetsSession,
   connectGoogleSheets,
+  DEFAULT_AUDIT_SPREADSHEET_ID,
   isGoogleConnected,
   isGoogleSheetsConfigured,
   loadGoogleSheetsPrefs,
   setManualSpreadsheetId,
   syncResearchAuditToSheet,
+  TRACE_TAB,
+  USERS_TAB,
   type GoogleSheetsPrefs,
 } from '../lib/googleSheetsAudit'
 import {
@@ -251,9 +256,14 @@ export function EnterprisePanel({
   const [gSheetsBusy, setGSheetsBusy] = useState(false)
   const [gSheetsMsg, setGSheetsMsg] = useState('')
   const [gSheetIdDraft, setGSheetIdDraft] = useState(
-    () => loadGoogleSheetsPrefs().spreadsheetId,
+    () => loadGoogleSheetsPrefs().spreadsheetId || DEFAULT_AUDIT_SPREADSHEET_ID,
   )
   const googleConfigured = isGoogleSheetsConfigured()
+  const [newUserName, setNewUserName] = useState('')
+  const [newUserRole, setNewUserRole] = useState<Role>('operator')
+  const [newUserPw, setNewUserPw] = useState('')
+  const [newUserPw2, setNewUserPw2] = useState('')
+  const [newUserMsg, setNewUserMsg] = useState('')
   const [rules, setRules] = useState<AutomationRule[]>(() =>
     loadAutomationRules(),
   )
@@ -458,15 +468,17 @@ export function EnterprisePanel({
     setGSheetsBusy(true)
     setGSheetsMsg('')
     try {
+      if (gSheetIdDraft.trim()) setManualSpreadsheetId(gSheetIdDraft.trim())
       const prefs = await connectGoogleSheets()
       setGSheets(prefs)
+      setGSheetIdDraft(prefs.spreadsheetId)
       setGSheetsMsg(
         prefs.email
-          ? `Connected as ${prefs.email}`
-          : 'Connected to Google',
+          ? `Connected as ${prefs.email} · MasterDataBaseGH (${TRACE_TAB} + ${USERS_TAB})`
+          : `Connected · ${TRACE_TAB} + ${USERS_TAB} ready`,
       )
-      onStatus('Google account connected for Sheets audit backup')
-      log('settings', 'Google Sheets audit connected')
+      onStatus('Google connected — print/user trace syncs automatically')
+      log('settings', 'Google Sheets print-trace connected')
     } catch (err: unknown) {
       setGSheetsMsg(err instanceof Error ? err.message : 'Google connect failed')
       onStatus(err instanceof Error ? err.message : 'Google connect failed')
@@ -489,22 +501,50 @@ export function EnterprisePanel({
       setGSheets(prefs)
       setGSheetIdDraft(prefs.spreadsheetId)
       setGSheetsMsg(
-        `Synced ${result.added} new row(s) from ${result.source} (${result.skipped} already in Sheet · ${result.totalInSheet} total)`,
+        `Synced ${result.added} event(s) → ${TRACE_TAB} · ${result.usersSynced} user row(s) → ${USERS_TAB} (${result.source})`,
       )
       onStatus(
-        result.added
-          ? `Google Sheet: added ${result.added} audit row(s)`
+        result.added || result.usersSynced
+          ? `Sheet: +${result.added} events, ${result.usersSynced} user(s)`
           : 'Google Sheet already up to date',
       )
       log(
         'settings',
-        `Google Sheets audit sync +${result.added} (source ${result.source})`,
+        `Google Sheets sync +${result.added} events / ${result.usersSynced} users`,
       )
     } catch (err: unknown) {
       setGSheetsMsg(err instanceof Error ? err.message : 'Sheet sync failed')
       onStatus(err instanceof Error ? err.message : 'Sheet sync failed')
     } finally {
       setGSheetsBusy(false)
+    }
+  }
+
+  async function handleAddUser() {
+    setNewUserMsg('')
+    if (!newUserName.trim()) {
+      setNewUserMsg('Enter a username')
+      return
+    }
+    if (newUserPw !== newUserPw2) {
+      setNewUserMsg('Passwords do not match')
+      return
+    }
+    try {
+      const user = await addUser(newUserName, newUserPw, newUserRole, {
+        createdBy: session.name,
+      })
+      setUsers(loadUsers())
+      setNewUserName('')
+      setNewUserPw('')
+      setNewUserPw2('')
+      setNewUserMsg(
+        `Added ${user.name} (${user.role}) — queued for Google Sheet Users tab`,
+      )
+      onStatus(`User ${user.name} created`)
+      // user_created audit + Sheet queue already fired inside addUser()
+    } catch (err: unknown) {
+      setNewUserMsg(err instanceof Error ? err.message : 'Could not add user')
     }
   }
 
@@ -1033,39 +1073,45 @@ export function EnterprisePanel({
               </div>
 
               <div className="govern-note">
-                <strong>Google Sheets backup (off-Mac)</strong>
+                <strong>Google Sheet = durable print log</strong>
                 <p>
-                  Durable copy of the research audit in your Google account —
-                  sort, filter, and search in Sheets. The Mac relay stays the
-                  only writer for never-duplicate serials; Sheets is backup /
-                  visibility only (not a serial counter).
+                  MasterDataBaseGH holds the searchable print trace (
+                  <code>{TRACE_TAB}</code>) and account roster (
+                  <code>{USERS_TAB}</code>). One row per print/login/user
+                  event — filter by serial, SKU, user, or date. Serial numbers
+                  are still allocated only by the Mac relay (never by Sheets).
+                  New users land in <code>{USERS_TAB}</code> automatically
+                  after you Connect once — no per-user Sheet setup.
                 </p>
+                {isGoogleConnected(gSheets) && (
+                  <p className="hint">
+                    Connected{gSheets.email ? ` as ${gSheets.email}` : ''}
+                    {gSheets.lastSyncAt
+                      ? ` · last sync ${new Date(gSheets.lastSyncAt).toLocaleString()} (+${gSheets.lastSyncAdded} events)`
+                      : ' · syncing on print / user create'}
+                  </p>
+                )}
                 {!googleConfigured ? (
                   <p className="hint">
-                    Disabled until <code>VITE_GOOGLE_CLIENT_ID</code> is set.
-                    Create an OAuth client in Google Cloud (Sheets API +
-                    authorized JavaScript origin), paste the client ID into{' '}
-                    <code>.env</code> / build env, restart Vite. Steps in{' '}
-                    <code>STATUS.md</code> — no secrets in this guide.
+                    Disabled until <code>VITE_GOOGLE_CLIENT_ID</code> is set in{' '}
+                    <code>.env</code> (see STATUS.md). Then Connect Google once
+                    with <code>it@ramko.com</code>.
                   </p>
                 ) : (
                   <>
-                    <p className="hint">
-                      {isGoogleConnected(gSheets)
-                        ? `Connected${gSheets.email ? ` as ${gSheets.email}` : ''}${
-                            gSheets.lastSyncAt
-                              ? ` · last sync ${new Date(gSheets.lastSyncAt).toLocaleString()} (+${gSheets.lastSyncAdded})`
-                              : ' · not synced yet'
-                          }`
-                        : 'Not connected — sign in with Google once, then Sync now.'}
-                    </p>
+                    {!isGoogleConnected(gSheets) && (
+                      <p className="hint">
+                        One-time: <strong>Connect Google</strong> as{' '}
+                        it@ramko.com → prints and new users sync by themselves.
+                      </p>
+                    )}
                     <label className="field-stack govern-field">
-                      Spreadsheet ID (optional — leave blank to auto-create)
+                      Spreadsheet ID (defaults to MasterDataBaseGH)
                       <input
                         className="input"
                         value={gSheetIdDraft}
                         onChange={(e) => setGSheetIdDraft(e.target.value)}
-                        placeholder="from the Sheet URL …/d/SPREADSHEET_ID/edit"
+                        placeholder={DEFAULT_AUDIT_SPREADSHEET_ID}
                         disabled={gSheetsBusy}
                       />
                     </label>
@@ -1083,24 +1129,23 @@ export function EnterprisePanel({
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={gSheetsBusy}
+                        disabled={gSheetsBusy || !isGoogleConnected(gSheets)}
                         onClick={() => void handleGoogleSync()}
                       >
                         {gSheetsBusy ? 'Working…' : 'Sync now'}
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        disabled={!auditSheetUrl(gSheets) || gSheetsBusy}
-                        onClick={() => {
-                          const url = auditSheetUrl(gSheets)
-                          if (url) {
-                            window.open(url, '_blank', 'noopener,noreferrer')
-                          }
+                      <a
+                        className="btn btn-primary"
+                        href={auditSheetUrl(gSheets)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          pointerEvents: auditSheetUrl(gSheets) ? 'auto' : 'none',
+                          opacity: auditSheetUrl(gSheets) ? 1 : 0.5,
                         }}
                       >
-                        Open audit Sheet
-                      </button>
+                        Open Sheet
+                      </a>
                       <button
                         type="button"
                         className="btn btn-subtle"
@@ -1868,6 +1913,68 @@ export function EnterprisePanel({
 
               {can(session, 'manageUsers') && (
                 <>
+                  <h4 className="govern-subhead">Add user</h4>
+                  <p className="hint">
+                    Creates a local account and queues them for the Google Sheet{' '}
+                    <code>{USERS_TAB}</code> tab (username/role only — never a
+                    password). Their prints sync to <code>{TRACE_TAB}</code>{' '}
+                    from the first print onward.
+                  </p>
+                  <label className="field-stack govern-field">
+                    Username
+                    <input
+                      className="input"
+                      value={newUserName}
+                      onChange={(e) => setNewUserName(e.target.value)}
+                      placeholder="e.g. jordan"
+                      autoComplete="off"
+                    />
+                  </label>
+                  <label className="field-stack govern-field">
+                    Role
+                    <select
+                      className="input"
+                      value={newUserRole}
+                      onChange={(e) => setNewUserRole(e.target.value as Role)}
+                    >
+                      <option value="operator">operator</option>
+                      <option value="designer">designer</option>
+                      <option value="viewer">viewer</option>
+                      <option value="admin">admin</option>
+                    </select>
+                  </label>
+                  <label className="field-stack govern-field">
+                    Password
+                    <input
+                      className="input"
+                      type="password"
+                      autoComplete="new-password"
+                      value={newUserPw}
+                      onChange={(e) => setNewUserPw(e.target.value)}
+                      placeholder={PASSWORD_RULE}
+                    />
+                  </label>
+                  <label className="field-stack govern-field">
+                    Confirm password
+                    <input
+                      className="input"
+                      type="password"
+                      autoComplete="new-password"
+                      value={newUserPw2}
+                      onChange={(e) => setNewUserPw2(e.target.value)}
+                    />
+                  </label>
+                  {newUserMsg && <p className="hint">{newUserMsg}</p>}
+                  <div className="govern-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void handleAddUser()}
+                    >
+                      Add user
+                    </button>
+                  </div>
+
                   <h4 className="govern-subhead">Set a password</h4>
                   <p className="hint">
                     Pick anyone — including yourself — and give them a new

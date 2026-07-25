@@ -17,6 +17,7 @@ export type AuditAction =
   | 'permission_denied'
   | 'settings'
   | 'clear_log'
+  | 'user_created'
 
 /** Structured print / login extras mirrored into the relay research JSONL. */
 export type AuditMeta = {
@@ -32,6 +33,12 @@ export type AuditMeta = {
   success?: boolean
   rowsSummary?: string
   hostname?: string
+  jobId?: string
+  batchId?: string
+  /** New account name (action=user_created). Never a password. */
+  createdUsername?: string
+  createdRole?: string
+  createdBy?: string
 }
 
 export type AuditEntry = {
