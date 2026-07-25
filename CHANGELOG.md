@@ -2,6 +2,24 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Template Library redesign (P1–P3)
+
+### Added
+- **Label previews on every template card** — `src/lib/renderThumb.ts` renders a `LabelDocument` to a static SVG (`renderThumbSvg` / `thumbDataUri`) with no canvas, `Image` or bwip-js, so it is synchronous, cheap per card and runs in Node. Barcodes are stylized from a deterministic hash rather than encoded; previews are cached per entry and version. 19 smoke tests.
+- **Search** across folders by template name, with match count, auto-expanded matching folders and its own no-results state.
+- **Drag-and-drop import** — drop a zip on the library (filename picks or creates the folder) or on a folder row to import into it, with an accent ring marking the active target.
+- **List / grid toggle** (kit `.segmented`), persisted per browser; grid is two-up with the preview on top.
+- Per-folder overflow menu (Import here / Rename / Delete) using the existing `ContextMenu`, and kit `.empty` states at library and folder level.
+
+### Changed
+- One section label instead of the eyebrow + `h2` pair, matching the uppercase caption every other section in this rail uses; library is now a kit `.card` with hairline-separated rows instead of cards nested in a card.
+- Import is the only filled button; **New folder** became a ghost disclosure. Helper text cut to one line, zip-naming detail moved to the CTA tooltip.
+- Folder rows are one line again (rotating chevron, name, count, overflow menu) with hover, expanded and `:focus-visible` states; text glyphs replaced by the 16px SVG set used by `DesignRibbon`.
+- Import shows a spinner in the CTA and `.skeleton` rows in the receiving folder. Folder errors render next to the folder controls instead of under Custom size.
+
+### Notes
+- Bulk multi-select (move/delete many templates) is deliberately deferred — it needs a move-between-folders API that `templateLibrary.ts` does not have, and has to define what happens to relay checkouts. See **[TEMPLATE-LIBRARY-UI.md](./TEMPLATE-LIBRARY-UI.md)**.
+
 ## 2026-07-24 — Template Library folder row no longer collides
 
 ### Fixed

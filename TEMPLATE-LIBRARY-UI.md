@@ -14,6 +14,12 @@ assumes desktop width will break here.
 
 Themes: **Light** and **Brand** only. Verify both.
 
+## Status
+
+P0–P3 are shipped. Bulk multi-select is the one item deliberately deferred —
+see "Deferred" at the end. Screenshots were taken by rendering the real
+component at 232px in a headless Chrome harness; the harness is not committed.
+
 ---
 
 ## P0 — defects (shipped)
@@ -29,14 +35,16 @@ patched CSS (`before`/`after`) — the "before" reproduces the screenshot exactl
 
 ---
 
-## P1 — layout & hierarchy (needs approval)
+## P1 — layout & hierarchy (shipped)
 
 1. **One heading, not two competing ones.** `.library-eyebrow` "TEMPLATE LIBRARY"
    plus `<h2>` "My template folders" both read as titles, and the `h2`
-   (`--text-h2`, 1.5rem) wraps to three lines in the rail. → Drop the eyebrow;
-   single `h2` at `--text-h3` with `--tracking-tight`, and let the rail's tab
-   already carry the section name. **S** — `TemplateGallery.tsx` (245–253),
-   `App.css` (`.library-eyebrow`, `.template-library-head h2`).
+   (`--text-h2`, 1.5rem) wraps to three lines in the rail. → Eyebrow dropped;
+   one `h2` left. **Deviation from the plan:** it keeps the small uppercase
+   caption style that `.templates h2` already gives every section in this rail
+   ("STOCK TEMPLATES", "CUSTOM SIZE") rather than the proposed `--text-h3`,
+   because a 19px mixed-case heading was the odd one out among its siblings.
+   **S** — `TemplateGallery.tsx`, `App.css` (`.template-library-head h2`).
 2. **Spacing scale.** `.template-library` uses `--space-3` padding with
    `--space-2/3` gaps everywhere, so nothing groups visually. → Card padding
    `--space-4`, `--space-5` between blocks, `--space-2` inside a block; convert
@@ -58,7 +66,7 @@ patched CSS (`before`/`after`) — the "before" reproduces the screenshot exactl
    `--color-border`, card border only on the container. **M** — `App.css`
    556–615.
 
-## P2 — polish (needs approval)
+## P2 — polish (shipped)
 
 1. **Folder row v2**: name + count badge on line 1; date + a single `btn-icon`
    overflow menu (kit `.menu`: Import here / Rename / Delete) on hover or
@@ -77,7 +85,7 @@ patched CSS (`before`/`after`) — the "before" reproduces the screenshot exactl
 5. **Busy state**: `importBusy` only swaps the CTA label. → `.btn-loading` on
    the CTA plus `.skeleton` rows in the target folder while parsing. **S–M**.
 
-## P3 — aspirational (needs approval)
+## P3 — aspirational (shipped, except bulk actions)
 
 1. **Real thumbnails** — `previewSrcFromDoc` only finds embedded raster images;
    render a small canvas/SVG preview from the label doc so every card has a
@@ -87,5 +95,14 @@ patched CSS (`before`/`after`) — the "before" reproduces the screenshot exactl
 3. **Search / filter** — name search across folders, on top of the existing
    size chips. **M**.
 4. **Grid vs list toggle** — kit `.segmented`, persisted per user. **M**.
-5. **Bulk actions** — multi-select templates to move between folders or delete.
-   **L**.
+5. **Bulk actions** — deferred, see below.
+
+## Deferred
+
+**Bulk multi-select (move/delete many templates).** Everything else in P3 is
+presentation over data that already exists, but this one needs new persistence:
+`templateLibrary.ts` has `deleteLibraryEntry` and no move-between-folders API at
+all, and entries can be Controlled/checked-out via the relay, so a bulk mutation
+has to decide what happens to locks and version history. That is a data-model
+change, not a UI change, and multi-select in a 232px rail is awkward regardless
+— a dedicated full-width library manager is the better home for it.
