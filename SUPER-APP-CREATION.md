@@ -1,7 +1,7 @@
 # Super Application Creation
 
 > **SAC** — John's cross-project playbook for building, verifying, and shipping web/desktop apps the way Ramko Track ships them.
-> Distilled from Ramko Track + sibling projects (Control Cabinet Studio, A1Vision-Web, Stem Player, ClearScribe, WikiBrain, TikTok Reply Copilot, Brain, Cursor Offline Backup). Igus-specific docs deliberately excluded.
+> Distilled from Ramko Track + sibling projects (Control Cabinet Studio, A1Vision-Web, Stem Player, ClearScribe, WikiBrain, TikTok Reply Copilot, Brain, Cursor Offline Backup) + the App Creation / Editing MD folder (`md files/software-creation` + `software-editing`). Igus-specific docs deliberately excluded.
 
 **How to use this:** it's a checklist-first operational guide, not a tutorial. Jump to the section you need, copy the commands, ship. Every "Worked" and "Pitfall" callout is a real thing that already bit us — trust them.
 
@@ -22,7 +22,8 @@
 11. [STATUS.md session logging](#11-statusmd-session-logging)
 12. [Durable patterns from other apps](#12-durable-patterns-from-other-apps)
 13. [Today's Ramko Track checklist replay](#13-todays-ramko-track-checklist-replay)
-14. [Source files mined](#14-source-files-mined)
+14. [From the App Creation / Editing MD folder](#14-from-the-app-creation--editing-md-folder)
+15. [Source files mined](#15-source-files-mined)
 
 ---
 
@@ -41,6 +42,7 @@ npm run deploy         # publishes the permanent public URL
 - **Push alone does NOT update the live site.** It only backs up code on GitHub. You must run `npm run deploy` (or the project's deploy script) to refresh the public URL.
 - **Verify order matters:** commit/push source *first*, then deploy the built artifact. (Control Cabinet Studio §7.)
 - Docs-only changes: commit + push is enough — no deploy needed.
+- **Greenfield tip (from BUILD playbook):** design briefly → ship one **thin vertical slice** end-to-end (data → API/UI → run path) before polishing architecture. Prefer working MVP over a perfect plan doc.
 
 ---
 
@@ -107,6 +109,7 @@ That combo means the browser always re-fetches the tiny HTML (which points at th
 
 - **GitHub `main` is the single source of truth.** Not iCloud, not Google Drive, not the Cursor Files mirror. Before work: `git fetch origin && git pull`. After: commit + `git push origin main`. (A1Vision, WikiBrain, TrueScale all state this verbatim.)
 - If offline copies drift, **GitHub wins** — re-clone or `git reset --hard origin/main` after stashing anything you still need. Don't hand-merge Drive/iCloud trees; that's what produced A1Vision's broken partial copy.
+- **Live folder = `~/Documents/GitHub/<AppName>`.** Never `git init` on Drive/iCloud as source of truth — copy/rsync there first, then link. One-shot link playbook: §14 → *GitHub link any folder*.
 - **John's day-to-day:** commit + push via **GitHub Desktop** (or `git`), then `npm run deploy`.
 - **Never `git stash drop` / discard unpushed work** — label/serial/canvas work is painful to reconstruct. Commit WIP to a branch instead. (Ramko USER-GUIDE §8.)
 - **Keep secrets out of git.** Ramko learned this the hard way: `server/relay.config.json`, `server/data/ramko-state.json{,.lock}` were `.gitignore`d but still tracked, so the relay token + live serial counters were pushed on every change. Fix was `git rm --cached` them. Audit `git ls-files` against `.gitignore` when secrets are involved.
@@ -205,6 +208,7 @@ Ramko's shared-state layer. Reusable pattern: **single-writer for anything that 
 - **Save proof artifacts.** Screenshots + a `RESULTS.txt` under `scripts/artifacts/<feature>/` so a claim is auditable later.
 - Playwright needs Chromium once: `PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright npx playwright install chromium`, then prefix runs with the same var.
 - **Don't ship speculative fixes.** Stem Player's rule: before rewriting the seek/audio path, confirm it isn't a launch/OOM issue (grew `error.log`? `.ips` report? reproduce with a detached launch). Get runtime proof first.
+- **Anti-loop (FIX-CHECKLIST):** max **3 diagnosis rounds**, then write a fix. Reading the same file forever is failure. Never claim "fixed" unless you **wrote an edit** and can explain why it works. If code looks correct but the app doesn't work → check **environment** first (`file://`, stale cache, missing server). Details in §14.
 
 ---
 
@@ -275,7 +279,173 @@ npm run dev            # http://localhost:1420
 
 ---
 
-## 14. Source files mined
+## 14. From the App Creation / Editing MD folder
+
+**Folder mined:** `/Users/exey-macbook-pro/Documents/Cursor-Offline/A1 Apps/MY APPS/md files/`  
+(subfolders `software-creation/` + `software-editing/`; plus root `WORKING_WITH_AI.md`, `GITHUB-LINK-ANY-FOLDER.md`)
+
+John's pre-existing playbook for *how agents should create and edit apps*. Distilled here so SAC stands alone — deep originals stay in that folder for hard problems. Skipped: Igus, dobot product notes, generic `ai-prompts/`, lyrics/llm research side folders.
+
+### Ship rules (non-negotiable)
+
+From `APP-DEVELOPMENT-MASTER.md` §0 — these override ceremony in the deep prompts:
+
+| Rule | Meaning |
+|------|---------|
+| **Ship by default** | When asked to make an app, **build it**. Short plan → implement. Don't pause for approval theater. |
+| **Decide, don't interview** | Prefer best judgment over preference questions when the path is clear. |
+| **Greenfield ≠ FAILSAFE** | New files are free. FAILSAFE applies when **editing existing** structured files. |
+| **Behavior is sacred when editing** | Preserve product behavior unless the user asked for a change. |
+| **Minimal + working** | Working MVP > perfect architecture document. Design for ~10×, not imaginary 1000×. |
+| **Fix > diagnose loops** | Max 3 diagnosis rounds, then write a fix. |
+| **Don't break structure** | Never truncate files, orphan tags, or delete closing envelopes. |
+| **Shareable web apps get a short link** | TinyURL (or equivalent) + `INSTALL_LINK.txt` (+ QR for phone/tablet). Don't leave only a giant `/exec` URL. |
+
+### Mode picker (auto-select)
+
+| Intent | Mode | Deep file |
+|--------|------|-----------|
+| New app / major feature | **BUILD** (+ **MAC** if tkinter desktop) | `BUILD-deep.md`, `MAKING_MAC_APPS.md` |
+| Something broken (esp. web) | **FIX-CHECKLIST** or **DEBUG** | `FIX-CHECKLIST-deep.md`, `DEBUG-deep.md` |
+| Slow / heavy | **PERF** | `PERF-deep.md` |
+| Messy but works | **REFACTOR** (behavior unchanged) | `REFACTOR-deep.md` |
+| Unfamiliar codebase | **AUDIT** (read-only) or **ONBOARD** (audit → quiet upgrades) | `AUDIT-deep.md`, `ONBOARD-deep.md` |
+| Deploy / scale infra | **INFRA** | `INFRA-deep.md` |
+| UI components / UX states | **UI** | `UI-deep.md` |
+| Big trade-off | **LEAD** (decide + proceed) | `LEAD-deep.md` |
+| Edit XML/JSON/paired constructs | **FAILSAFE** first | `FAILSAFE-deep.md` |
+| Put folder on GitHub | **GITHUB** | `GITHUB-LINK-ANY-FOLDER.md` |
+
+**Common sequences:**
+```
+New app:              BUILD (+ MAC) → smoke → README → (GITHUB) → deploy
+Broken web app:       FIX-CHECKLIST (≤3 rounds) → verify in browser
+Production incident:  DEBUG → fix → verify → (AUDIT to prevent recurrence)
+Join messy repo:      ONBOARD Phase 1 (audit only) → small REFACTOR passes
+Hard file edit:       FAILSAFE preflight → edit → postflight
+```
+
+### Universal principles (every mode)
+
+- Evidence over assumptions — read real code, cite paths, then act.
+- No drive-by changes — touch only what the task needs.
+- Production mindset — errors handled/logged, no secrets in source, rollback-friendly diffs.
+- Edge cases up front: empty, loading, error, timeout, partial failure, concurrent access.
+- Prefer boring proven tech. Match existing conventions when editing.
+- Never claim done on a broken app/file.
+
+### BUILD — greenfield MVP
+
+1. Cut ruthlessly to MVP; list what you're **not** building.
+2. Design briefly (architecture, folder tree, schema/API/UI sketch) — then **immediately implement**.
+3. Ship one thin vertical slice: data → one path → one screen with loading/empty/error/success → run/deploy path.
+4. Day-one production checklist: env/secrets out of code, input validation at boundaries, health/ready if there's a server, graceful errors (no stack traces to users), pagination on lists.
+5. Scale checklist = design for, don't over-build (stateless apps, CDN for static, indexes, async for heavy work).
+
+### FIX-CHECKLIST — broken web apps (act fast)
+
+Born from PixelHunt: AI read every file 20×, claimed "found the bug," **never wrote an edit**. Real bug was `file://` blocking `fetch()`.
+
+**3-round rule:** Round 1 read once → Round 2 refine hypothesis → Round 3 **write the fix**. Round 4 without an edit = looping → stop and patch the highest-probability cause.
+
+**7 deadly bugs (check before deep analysis):**
+1. `file://` protocol (serve via `python3 -m http.server` / Vite / etc.)
+2. Silent `.catch` swallowing errors — surface to UI
+3. Script load order / dependency order
+4. Missing CSS → invisible / 0-size element
+5. DOM not ready (`DOMContentLoaded` / scripts at end of `<body>`)
+6. CORS / network failure (test in **browser**, not only curl)
+7. Cached old JS (⌘⇧R / disable cache)
+
+Never say "the code looks correct" without testing execution. Environment is often the bug.
+
+### DEBUG — production / root cause
+
+- Triage first (severity, blast radius, mitigate before deep fix).
+- Timeline: deploys, config, traffic, migrations, upstream APIs.
+- Root cause = **mechanism**, not symptom. Trace trigger → failure with file:line.
+- Don't trust comments — verify against code/API/docs/live test.
+- Fix minimal + add prevention (test / log / alert / guard). Never say "fixed" without explaining **why**.
+
+### FAILSAFE — editing existing structured files
+
+> **Right math + wrong boundaries = dead file.**
+
+- **Parse as a tree**, don't pattern-match flat text.
+- Never define a block's end as "start of the next block" (fails on the **last** block → grabs to EOF → deletes closing tags).
+- Preflight: count paired opens/closes; note last 5 lines (must keep root terminator).
+- Postflight: pairs balanced, file still parses, target app still loads — or report failure honestly.
+- Applies to XML/JSON/YAML/code with paired constructs; optional for pure appends.
+
+### REFACTOR / ONBOARD — improve without changing behavior
+
+- **Behavior is sacred** — same inputs → same outputs → same UI.
+- No tests on a critical path? Write **characterization tests first**.
+- One small pass per PR; never refactor + features in the same pass.
+- ONBOARD: Phase 1 is **read-only audit** (ranked P0/P1/P2); Phase 2 quiet upgrades one module at a time. Never skip Phase 1 on an unfamiliar codebase.
+- Layer direction: Presentation → Application → Domain ← Infrastructure (outer depends on inner, never reverse).
+
+### PERF — measure, then optimize
+
+- **Profile first.** No optimizing guesses. Zero behavior change.
+- Hunt order: **DB → network → application → frontend → memory**.
+- Common wins: kill N+1 / missing indexes / unbounded queries; batch chatty APIs; CDN + cache headers; code-split / virtualize long lists; fix leaks (listeners, caches without TTL).
+- Document what you deliberately did **not** optimize.
+
+### UI — production frontend checklist
+
+- Every component handles: **loading, empty, error, success, disabled** (+ responsive at ~320 / 768 / 1280).
+- Hierarchy: primitives → composites → features → pages/layouts.
+- Server state in a query library; don't duplicate it in local state. Prefer `variant`/`size` enums over boolean prop explosion.
+- A11y: semantic HTML, keyboard reachability, visible focus, contrast ≥ 4.5:1, modal focus trap + Escape.
+- **Ramko-branded apps** still follow §12 Ramko UI tokens — not the older purple/cyan utility prefs in `WORKING_WITH_AI.md`.
+
+### LEAD / INFRA — decisions & growth
+
+- **LEAD:** restate the goal; challenge "do we need this now?"; 2–3 honest options; pick **one**; write an ADR-style decision log; list what's explicitly deferred + revisit triggers. Bias to boring tech.
+- **INFRA:** managed services for velocity; horizontal path from day one; every component needs monitor/alert/backup/rollback; secrets in env/secret manager only; CI: lint/test → staging smoke → prod → health check; design for 10×–100× without building 1000×.
+
+### Anti-patterns to reject
+
+- Resume-driven architecture (microservices for a solo/MVP team)
+- Framework tourism / premature abstraction (before second use case)
+- Silent failure / god components / unbounded queries
+- Secrets in source / no observability
+- Refactor + feature in one PR
+- Optimistic UI without rollback confirmation
+
+### GitHub link any folder (one-shot)
+
+From `GITHUB-LINK-ANY-FOLDER.md` (GitHub user on this Mac: `JohnCavazos1`):
+
+1. Live folder under `~/Documents/GitHub/<AppName>` (copy off Drive/iCloud first).
+2. Refuse secrets before `git add` (`.env`, credentials, pems, `node_modules`/`venv`).
+3. `git init -b main` if needed → commit → `gh repo create <NAME> --private --source=. --remote=origin --push`.
+4. Add GitHub Desktop to that **same** path. Optional `SOURCE_OF_TRUTH.md` pointing at GitHub + local path.
+5. Done when: `origin` is correct, `main` tracks remote, `gh repo view` works, no secrets in `git ls-files`.
+
+### Mac desktop (tkinter) pitfalls
+
+From `MAKING_MAC_APPS.md` — only when building Python Mac apps:
+
+- **`tk.Button` ignores colors on macOS** — use Frame+Label "buttons" (or styled `ttk`/`clam`).
+- Prefer SF Pro / SF Mono; don't use `os.getcwd()` for app location — use the script's directory.
+- Manual dark theme (tkinter doesn't follow system Dark Mode). Use `.command` launchers; log errors to `error.log`.
+- SSL / certifi gotchas on packaged Mac Python; Apple Silicon: prefer `mps` when using PyTorch.
+
+### Stack defaults (when inventing a new app)
+
+| Kind | Default |
+|------|---------|
+| Mac desktop | Python 3 + tkinter, `app.py`, `.command`, `requirements.txt`, `error.log` |
+| Simple web | HTML/CSS/JS served over **http://** (never rely on `file://` for fetch) |
+| Richer web | Vite/React (or Next when needed) — Ramko-style: Firebase Hosting or GAS + Pages |
+| Phone/tablet shop web | Apps Script + mobile-first + QR / Add to Home Screen |
+| Packaging Mac | PyInstaller `--windowed` when distributing |
+
+---
+
+## 15. Source files mined
 
 Read and distilled into this doc (Igus-specific files **excluded** by name/path):
 
@@ -294,8 +464,14 @@ Read and distilled into this doc (Igus-specific files **excluded** by name/path)
 - `tiktok-reply-copilot/README.md`
 - `CursorOfflineBackup/README.md`
 
+**App Creation / Editing MD folder** (`~/Documents/Cursor-Offline/A1 Apps/MY APPS/md files/`)
+- `WORKING_WITH_AI.md`, `GITHUB-LINK-ANY-FOLDER.md`
+- `software-creation/`: `APP-DEVELOPMENT-MASTER.md`, `SOFTWARE-ENGINEERING-SUPER-PROMPT.md`, `BUILD-deep.md`, `FIX-CHECKLIST-deep.md`, `INFRA-deep.md`, `LEAD-deep.md`, `MAKING_MAC_APPS.md`
+- `software-editing/`: `AUDIT-deep.md`, `DEBUG-deep.md`, `FAILSAFE-deep.md`, `ONBOARD-deep.md`, `PERF-deep.md`, `REFACTOR-deep.md`, `UI-deep.md`, `WORKING_WITH_AI.md` (duplicate of root)
+- **Skipped:** `dobot/`, `ai-prompts/`, `lyrics-finder/`, `llm/`, `network-monitor-app/` (product/side content, not general app-creation methodology)
+
 **Excluded:** any file matching `igus` (case-insensitive) in name or path. Note: Control Cabinet Studio's *app content* documents an igus/Commonplace-Robotics cabinet, but its build/deploy/hosting **methodology** was mined; no igus product specifics were copied here.
 
 ---
 
-*Keep this doc current: when a new app teaches a durable lesson, add it to §12 with a one-line project credit. When Ramko ships another session, mirror the Worked/Didn't discipline in STATUS.md — this playbook stays the "how," STATUS stays the "what."*
+*Keep this doc current: when a new app teaches a durable lesson, add it to §12 with a one-line project credit. When the MD folder teaches a sharper rule, strengthen §14. When Ramko ships another session, mirror the Worked/Didn't discipline in STATUS.md — this playbook stays the "how," STATUS stays the "what."*
