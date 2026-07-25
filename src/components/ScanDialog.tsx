@@ -277,9 +277,9 @@ export function ScanDialog({
               <img className="scan-preview" src={preview} alt="Scan preview" />
             ) : (
               <div className="scan-placeholder hint">
-                Upload a photo or use the camera. Detected barcodes become
-                barcode assets; readable text becomes text assets — placed on
-                the label automatically when the decode is solid.
+                Upload a photo or use the camera. The full image is sent to
+                OCR — nothing is cropped. Detected barcodes become barcode
+                assets; readable text becomes text assets.
               </div>
             )}
             {phase === 'scanning' && (

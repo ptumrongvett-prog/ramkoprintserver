@@ -3182,7 +3182,8 @@ button.linkish {
 
 /* ---- Scan / OCR dialog ------------------------------------------------- */
 .scan-dialog {
-  width: min(560px, 100%);
+  width: min(640px, 100%);
+  max-height: min(92vh, 860px);
 }
 .scan-body {
   display: flex;
@@ -3196,16 +3197,23 @@ button.linkish {
   display: grid;
   place-items: center;
   min-height: 200px;
+  max-height: min(55vh, 520px);
   border: 1px dashed var(--color-border-default);
   border-radius: var(--radius-md);
   background: var(--color-bg-subtle);
-  overflow: hidden;
+  /* Never clip the photo — OCR uses the full image; preview must match. */
+  overflow: auto;
 }
 .scan-video,
 .scan-preview {
+  width: 100%;
+  height: auto;
   max-width: 100%;
-  max-height: 320px;
+  max-height: min(50vh, 480px);
+  object-fit: contain;
+  object-position: center;
   display: block;
+  background: #111;
 }
 .scan-placeholder {
   padding: var(--space-4);
