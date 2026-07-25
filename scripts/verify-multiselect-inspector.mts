@@ -9,7 +9,9 @@ import { chromium, type Page } from 'playwright'
 
 const BASE = process.env.RAMKO_URL ?? 'http://127.0.0.1:1420'
 const ADMIN_SEED = '6254998'
-const OUT_DIR = path.resolve('scripts/artifacts/multiselect-inspector')
+const OUT_DIR = path.resolve(
+  process.env.RAMKO_ARTIFACTS ?? 'scripts/artifacts/multiselect-inspector',
+)
 
 type TextEl = {
   id: string
