@@ -322,7 +322,17 @@ export function coerceSymbologyForValue(
 
   let sym = preferred ?? guessSymbologyFromText(t)
 
-  if (letterHeavy && (PICKY_NUMERIC.has(sym) || PICKY_GS1.has(sym))) {
+  // DataBar / GS1 with Application Identifiers — keep when payload looks right.
+  if (String(sym).startsWith('databar')) {
+    if (/^\(\d{2}\)/.test(t)) return sym
+    return guessSymbologyFromText(t)
+  }
+  if (PICKY_GS1.has(sym)) {
+    if (/^\(\d{2}\)/.test(t) || onlyDigits) return sym
+    return 'code128'
+  }
+
+  if (letterHeavy && PICKY_NUMERIC.has(sym)) {
     return 'code128'
   }
   if (PICKY_NUMERIC.has(sym) && !onlyDigits) {
@@ -332,14 +342,6 @@ export function coerceSymbologyForValue(
   if (sym === 'ean13' && digits.length !== 13) return 'code128'
   if (sym === 'ean8' && digits.length !== 8) return 'code128'
   if (sym === 'itf14' && digits.length !== 14) return 'code128'
-  if (PICKY_GS1.has(sym) && !/^\(\d{2}\)/.test(t) && !onlyDigits) {
-    return 'code128'
-  }
-  // DataBar needs GS1 Application Identifiers — plain words/UPCs use Code128/UPC.
-  if (String(sym).startsWith('databar')) {
-    if (/^\(\d{2}\)/.test(t)) return sym
-    return guessSymbologyFromText(t)
-  }
   return sym
 }
 
