@@ -85,6 +85,26 @@ export async function renderBarcodeDataUrl(opts: {
     bwipjs.toCanvas(canvas, bwipOpts)
     return canvas.toDataURL('image/png')
   } catch {
+    // Picky symbologies (DataBar, EAN…) reject free text — retry Code 128.
+    if (opts.symbology !== 'code128') {
+      try {
+        const fallback = document.createElement('canvas')
+        bwipjs.toCanvas(fallback, {
+          bcid: 'code128',
+          text,
+          scale: 3,
+          height: Math.max(4, opts.heightPx / 8),
+          includetext: Boolean(opts.humanReadable),
+          textxalign: 'center',
+          paddingwidth: 2,
+          paddingheight: 2,
+          backgroundcolor: 'FFFFFF',
+        })
+        return fallback.toDataURL('image/png')
+      } catch {
+        /* fall through */
+      }
+    }
     return emptyBarcodeDataUrl(
       square ? sidePx : opts.widthPx,
       square ? sidePx : opts.heightPx,

@@ -249,11 +249,46 @@ export function looksLikeBarcodeValue(text: string): boolean {
   if (/^https?:\/\//i.test(t)) return true
   if (/^\(\d{2}\)/.test(t)) return true // GS1 AI
   const digits = (t.match(/\d/g) || []).length
+  const letters = (t.match(/[A-Za-z]/g) || []).length
   const ratio = digits / t.length
+  // Mostly digits → barcode. Short letter words ("BGSP", "INPUT") are text.
   if (ratio >= 0.7 && digits >= 6) return true
-  if (/^[A-Z0-9][A-Z0-9\-./+$%]{5,}$/i.test(t) && !/\s/.test(t)) return true
+  if (letters >= 2 && digits < 4) return false
+  if (
+    /^[A-Z0-9][A-Z0-9\-./+$%]{5,}$/i.test(t) &&
+    !/\s/.test(t) &&
+    digits >= 2
+  ) {
+    return true
+  }
   return false
 }
+
+/** Symbologies that blow up on free text / short words. */
+const PICKY_NUMERIC: ReadonlySet<BarcodeSymbology> = new Set([
+  'ean13',
+  'ean8',
+  'upca',
+  'upce',
+  'itf14',
+  'interleaved2of5',
+  'databaromni',
+  'databarstacked',
+  'databartruncated',
+  'databarexpanded',
+  'databarlimited',
+  'pharmacode',
+  'postnet',
+  'planet',
+  'onecode',
+  'msi',
+])
+
+const PICKY_GS1: ReadonlySet<BarcodeSymbology> = new Set([
+  'gs1-128',
+  'gs1datamatrix',
+  'gs1qrcode',
+])
 
 /** Best-effort symbology from the string shape when ZXing didn't decode. */
 export function guessSymbologyFromText(text: string): BarcodeSymbology {
@@ -266,6 +301,46 @@ export function guessSymbologyFromText(text: string): BarcodeSymbology {
   if (digits.length === 14 && /^\d+$/.test(digits)) return 'itf14'
   if (digits.length === 8 && /^\d+$/.test(digits)) return 'ean8'
   return 'code128'
+}
+
+/**
+ * Pick a symbology that can actually encode `value`.
+ * ZXing often reports DataBar/EAN on noisy photos; free text like "BGSP"
+ * cannot render there — fall back to Code 128 (alphanumeric-safe).
+ */
+export function coerceSymbologyForValue(
+  value: string,
+  preferred?: BarcodeSymbology,
+): BarcodeSymbology {
+  const t = value.trim()
+  if (!t) return 'code128'
+  if (/^https?:\/\//i.test(t)) return 'qrcode'
+
+  const digits = t.replace(/\D/g, '')
+  const onlyDigits = /^\d+$/.test(t.replace(/[\s-]/g, ''))
+  const letterHeavy = /[A-Za-z]/.test(t) && digits.length < 6
+
+  let sym = preferred ?? guessSymbologyFromText(t)
+
+  if (letterHeavy && (PICKY_NUMERIC.has(sym) || PICKY_GS1.has(sym))) {
+    return 'code128'
+  }
+  if (PICKY_NUMERIC.has(sym) && !onlyDigits) {
+    return 'code128'
+  }
+  if (sym === 'upca' && digits.length !== 12) return 'code128'
+  if (sym === 'ean13' && digits.length !== 13) return 'code128'
+  if (sym === 'ean8' && digits.length !== 8) return 'code128'
+  if (sym === 'itf14' && digits.length !== 14) return 'code128'
+  if (PICKY_GS1.has(sym) && !/^\(\d{2}\)/.test(t) && !onlyDigits) {
+    return 'code128'
+  }
+  // DataBar needs GS1 Application Identifiers — plain words/UPCs use Code128/UPC.
+  if (String(sym).startsWith('databar')) {
+    if (/^\(\d{2}\)/.test(t)) return sym
+    return guessSymbologyFromText(t)
+  }
+  return sym
 }
 
 /**
@@ -292,14 +367,14 @@ export function planAssetsFromScan(
     push({
       kind: 'barcode',
       value,
-      symbology: result.symbology ?? guessSymbologyFromText(value),
+      symbology: coerceSymbologyForValue(value, result.symbology),
       reason: `Decoded ${result.symbology ?? 'barcode'}`,
     })
   } else if (looksLikeBarcodeValue(value)) {
     push({
       kind: 'barcode',
       value,
-      symbology: guessSymbologyFromText(value),
+      symbology: coerceSymbologyForValue(value),
       reason: 'OCR digits look like a barcode',
     })
   } else {

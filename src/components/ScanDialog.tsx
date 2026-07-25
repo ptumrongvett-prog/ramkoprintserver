@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { BarcodeSymbology } from '../types/label'
 import {
+  coerceSymbologyForValue,
   guessSymbologyFromText,
   looksLikeBarcodeValue,
   scanImage,
@@ -122,15 +123,24 @@ export function ScanDialog({
         id: `d${itemSeq++}`,
         value: v,
         kind,
-        symbology: kind === 'barcode' ? (symbology ?? guessSymbologyFromText(v)) : undefined,
+        symbology:
+          kind === 'barcode'
+            ? coerceSymbologyForValue(v, symbology)
+            : undefined,
         selected: false,
       })
     }
     if (res.source === 'barcode' && res.text) {
-      add(res.text, 'barcode', res.symbology)
+      add(
+        res.text,
+        'barcode',
+        coerceSymbologyForValue(res.text, res.symbology),
+      )
     }
-    const lines = res.lines && res.lines.length ? res.lines : res.text ? [res.text] : []
+    const lines =
+      res.lines && res.lines.length ? res.lines : res.text ? [res.text] : []
     for (const line of lines) {
+      // Letter words stay Text; only digit-heavy lines default to Barcode.
       add(line, looksLikeBarcodeValue(line) ? 'barcode' : 'text')
     }
     return out
@@ -239,10 +249,14 @@ export function ScanDialog({
       prev.map((it) => {
         if (it.id !== id) return it
         const next = { ...it, ...patch }
-        if (next.kind === 'barcode' && !next.symbology) {
-          next.symbology = guessSymbologyFromText(next.value)
+        if (next.kind === 'barcode') {
+          next.symbology = coerceSymbologyForValue(
+            next.value,
+            next.symbology ?? guessSymbologyFromText(next.value),
+          )
+        } else {
+          next.symbology = undefined
         }
-        if (next.kind === 'text') next.symbology = undefined
         return next
       }),
     )
@@ -257,7 +271,7 @@ export function ScanDialog({
         ? {
             kind: 'barcode',
             value: it.value.trim(),
-            symbology: it.symbology ?? guessSymbologyFromText(it.value),
+            symbology: coerceSymbologyForValue(it.value, it.symbology),
             reason: 'Chosen from scan',
           }
         : { kind: 'text', value: it.value.trim(), reason: 'Chosen from scan' },
@@ -464,9 +478,19 @@ export function ScanDialog({
                           kind: e.target.value as 'text' | 'barcode',
                         })
                       }
+                      title={
+                        it.kind === 'barcode'
+                          ? `Will encode as ${it.symbology ?? 'code128'}`
+                          : 'Plain text on the label'
+                      }
                     >
                       <option value="text">Text</option>
-                      <option value="barcode">Barcode</option>
+                      <option value="barcode">
+                        Barcode
+                        {it.symbology && it.kind === 'barcode'
+                          ? ` (${it.symbology})`
+                          : ''}
+                      </option>
                     </select>
                   </li>
                 ))}

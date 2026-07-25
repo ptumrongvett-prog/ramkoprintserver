@@ -49,7 +49,7 @@ import {
   type ImportResult,
 } from './lib/import'
 import { ensureDefaultLabelPack } from './lib/seedDefaultPack'
-import type { DetectedAsset } from './lib/scan'
+import { coerceSymbologyForValue, type DetectedAsset } from './lib/scan'
 import { ImportPicker } from './components/ImportPicker'
 import type { ActiveLibrarySource, TemplateFolder } from './lib/templateLibrary'
 import {
@@ -475,7 +475,7 @@ export default function App() {
         el.x = Math.min(startX, Math.max(1, doc.size.w - el.w - 1))
         el.y = Math.min(y, Math.max(1, doc.size.h - el.h - 1))
         el.value = asset.value
-        el.symbology = asset.symbology
+        el.symbology = coerceSymbologyForValue(asset.value, asset.symbology)
         el.w = Math.min(el.w, doc.size.w - 6)
         el.humanReadable = true
         created.push(el)
