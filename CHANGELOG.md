@@ -2,6 +2,14 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Stock templates follow the imported pack
+
+### Changed
+- **Design → Stock templates** now lists the labels of the packs you imported instead of only the built-in layouts. Entries are grouped by the size read from each file's contents (`<TemplateSize>` / doc size), so a Bartender pack shows `1.8×1″ Fastport2x1`, `3×1″ Old Tracking Label` and so on, each with the `renderThumb` preview and the folder it came from. Picking one opens that template exactly like the library list does.
+- Size chips above the list come from the pack sizes when a pack is present; selecting one shows every template at that size (no per-size cap) and narrows the built-in group to the same size.
+- Long size groups show the first four templates with a **Show all N** disclosure, so a 29-label pack stays scannable in the ~230px rail.
+- Built-in layouts and the blanks derived from pack sizes moved into a collapsed **Built-in stock** disclosure directly under the pack groups — nothing was removed. With no pack imported the section falls back to the previous flat built-in list.
+
 ## 2026-07-25 — Template Library redesign (P1–P3)
 
 ### Added

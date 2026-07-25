@@ -226,7 +226,10 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 
 ### Lesson 2 — Open or create a label *(5 min)*
 
-1. **Build → Stock templates** → pick **Product 4×2** (or blank).
+1. **Build → Stock templates** → pick a label. After a pack is imported this
+   list is the pack's own labels grouped by size (built-in layouts move under
+   **Built-in stock**); with nothing imported it is the built-ins, e.g.
+   **Product 4×2**.
 2. Or open **My template folders** → pick an imported size group.
 3. Show label size / stock in the inspector.
 
