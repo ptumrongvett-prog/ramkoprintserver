@@ -89,7 +89,7 @@ The theme is set with `data-theme="light"` or `data-theme="brand"` on the `<html
 
 - Brand is the default.
 - On first launch, follow the saved preference if one exists and is `light` or `brand`; otherwise use brand. If a legacy saved value is `dark`, migrate to `brand` and persist.
-- Persist the user's choice (web: `localStorage` key `ramko-theme`; macOS: `UserDefaults`).
+- Persist the user's choice (web: `localStorage` key `ramko-theme`; macOS: `UserDefaults`). Do not invent an app-specific theme key — see SAC **HARD GATES** (theme key drift).
 - Provide a visible Light / Brand control, labeled with text. Do not offer Dark.
 
 Switching the theme changes token values only. Component CSS must not branch on theme.
