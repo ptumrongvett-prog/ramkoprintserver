@@ -28,6 +28,15 @@ async function waitForLogin(page: Page) {
   })
 }
 
+/** ensureSeedUsers is async — wait until the rotation stamp is written. */
+async function waitForAdminRotation(page: Page) {
+  await page.waitForFunction(
+    () => localStorage.getItem('ramko-track-admin-pw-rotation') === '1',
+    null,
+    { timeout: 15_000 },
+  )
+}
+
 async function signIn(page: Page, user: string, password: string) {
   await page.selectOption('select', { label: user })
   await page.fill('input[type="password"]', password)
@@ -108,9 +117,12 @@ async function main() {
       await seedUnknownAdmin(page)
       await page.goto(PROD, { waitUntil: 'networkidle' })
       await waitForLogin(page)
-      const uiVersion = await page.locator('html').getAttribute('data-ui-version')
+      await waitForAdminRotation(page)
+      const uiVersion = await page.evaluate(() =>
+        document.documentElement.getAttribute('data-ui-version'),
+      )
       if (uiVersion !== '8') {
-        throw new Error(`Expected data-ui-version=8, got ${uiVersion}`)
+        throw new Error(`Expected data-ui-version=8 after boot, got ${uiVersion}`)
       }
       results.push(await shot(page, '01-unknown-hash-login-screen.png'))
       await signIn(page, 'admin', ADMIN_SEED)
@@ -133,6 +145,7 @@ async function main() {
       await page.addInitScript(() => localStorage.clear())
       await page.goto(PROD, { waitUntil: 'networkidle' })
       await waitForLogin(page)
+      await waitForAdminRotation(page)
       results.push(await shot(page, '03-clean-slate-login-screen.png'))
       await signIn(page, 'admin', ADMIN_SEED)
       await assertSignedIn(page)
@@ -148,6 +161,7 @@ async function main() {
       await seedUnknownAdmin(page)
       await page.goto(PROD, { waitUntil: 'networkidle' })
       await waitForLogin(page)
+      await waitForAdminRotation(page)
       await signIn(page, 'matt', '626262')
       // matt may land on must-change if somehow flagged; seed has mustChangePin false
       await page.waitForFunction(
@@ -173,6 +187,7 @@ async function main() {
       await seedUnknownAdmin(page)
       await page.goto(PROD, { waitUntil: 'networkidle' })
       await waitForLogin(page)
+      await waitForAdminRotation(page)
       await page.getByRole('button', { name: /Forgot password/i }).click()
       await page.getByRole('button', { name: /Yes, restore defaults/i }).click()
       await page.waitForSelector('text=Default accounts restored', {

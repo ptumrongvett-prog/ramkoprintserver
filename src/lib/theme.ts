@@ -31,7 +31,7 @@ export function initTheme(): RamkoTheme {
 
   root.dataset.theme = theme
   root.dataset.ui = 'ramko'
-  root.dataset.uiVersion = '1'
+  // data-ui-version is owned by index.html for deploy cache-busting — do not clobber it.
   return theme
 }
 
