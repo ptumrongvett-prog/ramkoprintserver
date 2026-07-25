@@ -125,7 +125,7 @@ export default function App() {
     () => restored.meta.leftTab ?? 'design',
   )
   const [clipboard, setClipboard] = useState<LabelElement[]>([])
-  /** Cut/Copy photo → drag a square on the image to crop that region. */
+  /** Cut/Copy photo → drag a box on the image to crop that region. */
   const [photoCrop, setPhotoCrop] = useState<{
     mode: 'cut' | 'copy'
     elementId: string
@@ -657,7 +657,7 @@ export default function App() {
     )
   }
 
-  /** Enter simple crop mode: drag a square on the photo to cut/copy that region. */
+  /** Enter simple crop mode: drag a rectangle on the photo to cut/copy it. */
   function startPhotoCrop(mode: 'cut' | 'copy', elementId: string) {
     const el = doc.elements.find((e) => e.id === elementId)
     if (!el || el.type !== 'image' || !el.src) {
@@ -668,12 +668,12 @@ export default function App() {
     setPhotoCrop({ mode, elementId })
     setStatus(
       mode === 'cut'
-        ? 'Drag a square on the photo to cut — Esc cancels'
-        : 'Drag a square on the photo to copy — Esc cancels',
+        ? 'Drag a box on the photo to cut · Esc cancels'
+        : 'Drag a box on the photo to copy · Esc cancels',
     )
   }
 
-  /** Crop the drawn square from the photo → clipboard + Template photos. */
+  /** Crop the drawn box from the photo → clipboard + Template photos. */
   async function applyPhotoCrop(info: {
     elementId: string
     mode: 'cut' | 'copy'
@@ -723,8 +723,8 @@ export default function App() {
       setPhotoCrop(null)
       setStatus(
         info.mode === 'cut'
-          ? 'Cut square — saved to Template photos · Paste (⌘V) to place'
-          : 'Copied square — saved to Template photos · Paste (⌘V) any time',
+          ? 'Photo cut — ⌘V to paste'
+          : 'Photo copied — ⌘V to paste',
       )
     } catch (err) {
       setPhotoCrop(null)
@@ -1752,7 +1752,7 @@ export default function App() {
                 Copy photo
               </button>
               <div className="cm-note">
-                Then drag a square on the photo — Esc cancels · ⌘X/⌘C cuts the whole photo
+                Drag a box on the photo · Esc cancels
               </div>
             </>
           )}

@@ -348,7 +348,6 @@ function ImageNode({
   onSelect,
   onChange,
   onContextMenu,
-  onCropMouseDown,
   onDragStartExtra,
   onDragMoveExtra,
   onDragEndPos,
@@ -364,7 +363,6 @@ function ImageNode({
   onSelect: (additive?: boolean) => void
   onChange: (patch: Partial<ImageElement>) => void
   onContextMenu?: (e: Konva.KonvaEventObject<PointerEvent>) => void
-  onCropMouseDown?: (e: Konva.KonvaEventObject<MouseEvent>) => void
   onDragStartExtra?: () => void
   onDragMoveExtra?: (e: Konva.KonvaEventObject<DragEvent>) => void
   onDragEndPos?: (e: Konva.KonvaEventObject<DragEvent>) => void
@@ -395,11 +393,10 @@ function ImageNode({
       }
       dash={cropActive ? [8, 5] : element.src ? undefined : [6, 4]}
       onMouseDown={(e) => {
+        // Crop mode is captured by the stage container before Konva dispatches
+        // to a shape. Do not select or move the image during that gesture.
+        if (cropActive) return
         e.cancelBubble = true
-        if (cropActive && onCropMouseDown) {
-          onCropMouseDown(e as Konva.KonvaEventObject<MouseEvent>)
-          return
-        }
         onSelect(e.evt.shiftKey)
       }}
       onMouseEnter={(e) => {
@@ -713,26 +710,26 @@ export function LabelCanvas({
   }
 
   function beginPhotoCrop(
-    e: Konva.KonvaEventObject<MouseEvent>,
+    e: MouseEvent,
     el: ImageElement,
     mode: 'cut' | 'copy',
   ) {
-    if (!editable || e.evt.button !== 0) return
-    e.cancelBubble = true
-    e.evt.preventDefault()
+    if (!editable || e.button !== 0 || photoCropDrag.current) return
+    e.preventDefault()
+    e.stopPropagation()
     cancelMarquee()
 
     const stage = stageRef.current
     const container = stage?.container()
     const prevCursor = container?.style.cursor ?? ''
     const bounds = { x: el.x, y: el.y, w: el.w, h: el.h }
-    const raw = pointerToMm(e.evt.clientX, e.evt.clientY)
+    const raw = pointerToMm(e.clientX, e.clientY)
     const start = clampToBounds(raw.xMm, raw.yMm, bounds)
     photoCropDrag.current = {
       elementId: el.id,
       mode,
       bounds,
-      startClient: { x: e.evt.clientX, y: e.evt.clientY },
+      startClient: { x: e.clientX, y: e.clientY },
       start,
       active: false,
       prevCursor,
@@ -776,6 +773,7 @@ export function LabelCanvas({
       if (photoCropDrag.current) {
         e.preventDefault()
         cancelPhotoCropDrag()
+        onCancelPhotoCrop?.()
         return
       }
       if (photoCrop) {
@@ -800,6 +798,41 @@ export function LabelCanvas({
       cancelPhotoCropDrag()
     }
   }, [photoCrop])
+
+  // Own the pointer at the stage DOM boundary while cropping. Konva shapes,
+  // the transformer, and the normal marquee can no longer steal this drag.
+  useEffect(() => {
+    const stage = stageRef.current
+    const container = stage?.container()
+    if (!container || !photoCrop || !editable) return
+
+    const target = doc.elements.find(
+      (el): el is ImageElement =>
+        el.id === photoCrop.elementId && el.type === 'image' && Boolean(el.src),
+    )
+    if (!target) return
+
+    const previousCursor = container.style.cursor
+    container.style.cursor = 'crosshair'
+
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0) return
+      // Crop mode exclusively owns left-drag until completion or Esc.
+      event.preventDefault()
+      event.stopPropagation()
+      const point = pointerToMm(event.clientX, event.clientY)
+      if (!pointHitsElement(target, doc, point.xMm, point.yMm)) return
+      beginPhotoCrop(event, target, photoCrop.mode)
+    }
+
+    // Capture runs before Konva dispatches the event to whichever shape is
+    // under the pointer.
+    container.addEventListener('mousedown', onMouseDown, true)
+    return () => {
+      container.removeEventListener('mousedown', onMouseDown, true)
+      if (!photoCropDrag.current) container.style.cursor = previousCursor
+    }
+  }, [photoCrop, editable, doc.elements, doc])
 
   useEffect(() => {
     const el = wrapRef.current
@@ -1008,6 +1041,8 @@ export function LabelCanvas({
     return () => {
       detachMarqueeListeners()
       marqueeDrag.current = null
+      detachPhotoCropListeners()
+      photoCropDrag.current = null
     }
   }, [])
 
@@ -1467,12 +1502,6 @@ export function LabelCanvas({
                         selectOnPointer(el.id, additive)
                       }
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
-                      onCropMouseDown={
-                        cropping
-                          ? (e) =>
-                              beginPhotoCrop(e, el, photoCrop!.mode)
-                          : undefined
-                      }
                       onChange={(patch) => onUpdateElement(el.id, patch)}
                       onDragStartExtra={() => {
                         if (!selectedSet.has(el.id)) onSelect(el.id)
