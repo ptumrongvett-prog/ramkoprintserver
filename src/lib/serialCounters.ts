@@ -93,6 +93,11 @@ export function allocateSerials(
   return values
 }
 
+/** Snapshot of all counters (for protected backup / diagnostics). */
+export function loadAllCounters(): CounterStore {
+  return { ...readStore() }
+}
+
 /** Test helper — clear all counters (memory + localStorage). */
 export function clearSerialCounters(): void {
   memoryStore = {}

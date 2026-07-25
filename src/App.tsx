@@ -581,7 +581,39 @@ export default function App() {
       .filter((e): e is LabelElement => Boolean(e))
     if (!els.length) return
     setClipboard(structuredClone(els))
-    setStatus(els.length > 1 ? `Copied ${els.length} objects` : 'Copied')
+    const images = els.filter((e) => e.type === 'image').length
+    setStatus(
+      els.length > 1
+        ? `Copied ${els.length} objects${images ? ` (${images} image${images > 1 ? 's' : ''})` : ''}`
+        : els[0]?.type === 'image'
+          ? 'Copied image — Paste (⌘V) or Convert image (OCR)…'
+          : 'Copied',
+    )
+  }
+
+  /** Cut = copy then delete selection (images keep src on the clipboard). */
+  function cutSelected(id?: string | null) {
+    const ids =
+      id && !selectedIds.includes(id) ? [id] : selectedIds.length ? selectedIds : id ? [id] : []
+    const els = ids
+      .map((i) => doc.elements.find((e) => e.id === i))
+      .filter((e): e is LabelElement => Boolean(e))
+    if (!els.length) return
+    setClipboard(structuredClone(els))
+    const remove = new Set(els.map((e) => e.id))
+    setDoc((d) => ({
+      ...d,
+      elements: d.elements.filter((e) => !remove.has(e.id)),
+    }))
+    setSelectedIds((cur) => cur.filter((x) => !remove.has(x)))
+    const images = els.filter((e) => e.type === 'image').length
+    setStatus(
+      images
+        ? `Cut ${els.length > 1 ? `${els.length} objects` : 'image'} — Paste or Convert image (OCR)…`
+        : els.length > 1
+          ? `Cut ${els.length} objects`
+          : 'Cut',
+    )
   }
 
   function pasteElement(at?: { x: number; y: number }) {
@@ -614,6 +646,44 @@ export default function App() {
         ? `Pasted ${freshList.length} at cursor`
         : `Pasted ${freshList.length}`,
     )
+  }
+
+  /** First image src from selection, then clipboard (after copy/cut). */
+  function imageSrcForConvert(
+    preferId?: string | null,
+  ): string | undefined {
+    if (preferId) {
+      const hit = doc.elements.find((e) => e.id === preferId)
+      if (hit?.type === 'image' && hit.src) return hit.src
+    }
+    const selectedImage = selectedIds
+      .map((i) => doc.elements.find((e) => e.id === i))
+      .find((e): e is Extract<LabelElement, { type: 'image' }> =>
+        Boolean(e && e.type === 'image' && e.src),
+      )
+    if (selectedImage?.src) return selectedImage.src
+    const clipImage = clipboard.find(
+      (e): e is Extract<LabelElement, { type: 'image' }> =>
+        e.type === 'image' && Boolean(e.src),
+    )
+    return clipImage?.src || undefined
+  }
+
+  function openConvertImage(opts?: {
+    elementId?: string | null
+    at?: { x: number; y: number }
+  }) {
+    const src = imageSrcForConvert(opts?.elementId)
+    if (!src) {
+      setStatus(
+        'Select or copy/cut an image first, then Convert image (OCR)…',
+      )
+      return
+    }
+    setScanInitialImage(src)
+    setScanPlacement(opts?.at)
+    setScanOpen(true)
+    setStatus('Smart OCR Convert — pick text/barcodes to place')
   }
 
   function duplicateSelected(id?: string | null) {
@@ -794,6 +864,11 @@ export default function App() {
       if (mod && e.key === 'c') {
         e.preventDefault()
         copySelected()
+        return
+      }
+      if (mod && e.key === 'x') {
+        e.preventDefault()
+        cutSelected()
         return
       }
       if (mod && e.key === 'v') {
@@ -1018,6 +1093,7 @@ export default function App() {
             ? 'Box'
             : selected.type
         : undefined
+  const canConvertImage = Boolean(imageSrcForConvert())
 
   if (needsLogin) {
     return <LoginGate onLoggedIn={handleLoggedIn} />
@@ -1266,6 +1342,7 @@ export default function App() {
             hasSelection={hasSelection}
             multiSelect={selectedIds.length >= 2}
             selectionLabel={selectionLabel}
+            canConvertImage={canConvertImage}
             zoomPct={zoomPct}
             zoomMin={(zoom ?? effectiveZoom) <= ZOOM_MIN}
             zoomMax={(zoom ?? effectiveZoom) >= ZOOM_MAX}
@@ -1283,10 +1360,13 @@ export default function App() {
               setScanPlacement(undefined)
               setScanOpen(true)
             }}
+            onConvertImage={() => openConvertImage()}
             onPickBarcodeType={() => {
               setBarcodePickerMode(selected?.type === 'barcode' ? 'edit' : 'add')
               setBarcodePickerOpen(true)
             }}
+            onCopy={() => copySelected()}
+            onCut={() => cutSelected()}
             onDuplicate={duplicateSelected}
             onPaste={() => pasteElement()}
             onDelete={deleteSelected}
@@ -1456,25 +1536,22 @@ export default function App() {
           <button
             type="button"
             className="cm-item"
+            disabled={
+              !imageSrcForConvert(canvasMenu.elementId) &&
+              !imageSrcForConvert()
+            }
             onClick={() => {
-              const hit = canvasMenu.elementId
-                ? doc.elements.find((e) => e.id === canvasMenu.elementId)
-                : undefined
-              setScanInitialImage(
-                hit?.type === 'image' && hit.src ? hit.src : undefined,
-              )
-              setScanPlacement({
-                x: canvasMenu.xMm,
-                y: canvasMenu.yMm,
+              openConvertImage({
+                elementId: canvasMenu.elementId,
+                at: { x: canvasMenu.xMm, y: canvasMenu.yMm },
               })
               if (canvasMenu.elementId) {
                 setSelectedIds([canvasMenu.elementId])
               }
               setCanvasMenu(null)
-              setScanOpen(true)
             }}
           >
-            Smart OCR Convert…
+            Convert image (OCR)…
           </button>
           {!canvasMenu.elementId && (
             <>
@@ -1536,6 +1613,16 @@ export default function App() {
                 type="button"
                 className="cm-item"
                 onClick={() => {
+                  cutSelected(canvasMenu.elementId)
+                  setCanvasMenu(null)
+                }}
+              >
+                Cut
+              </button>
+              <button
+                type="button"
+                className="cm-item"
+                onClick={() => {
                   duplicateSelected(canvasMenu.elementId)
                   setCanvasMenu(null)
                 }}
@@ -1557,7 +1644,7 @@ export default function App() {
           <button
             type="button"
             className="cm-item"
-            disabled={!clipboard}
+            disabled={!clipboard.length}
             onClick={() => {
               pasteElement({ x: canvasMenu.xMm, y: canvasMenu.yMm })
               setCanvasMenu(null)

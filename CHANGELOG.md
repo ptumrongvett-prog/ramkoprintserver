@@ -2,6 +2,17 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Protected Sheet backup + image copy/cut/convert
+
+### Added
+- **Protected Google Sheet backup** (Govern → Activity, admin only) — separate from MasterDataBaseGH PrintTrace. Uses the same Connect Google token; first run creates `Ramko Track — Protected Backup` (tabs README_PROTECT, Snapshots, Library, Serials, UsersRoster). Passwords are never written. Optional throttled auto-backup after library check-in.
+- **Cut** for canvas objects (⌘X / context menu / toolbar) — copy then delete; images keep their `src` on the app clipboard.
+- **Convert image (OCR)…** — context menu + toolbar when a selected or clipboard image has a `src`; opens `ScanDialog` with that image so you pick text/barcodes via the checklist (same as Smart OCR).
+
+### Fixed
+- Paste-here was never disabled (truthy empty array); now gates on clipboard length.
+- Image Copy / Paste already preserved `src`; Cut + Convert after copy/cut make the template-image → asset workflow explicit.
+
 ## 2026-07-25 — Controlled serials moved to the cloud (no Mac)
 
 ### Changed

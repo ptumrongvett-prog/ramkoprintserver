@@ -32,6 +32,13 @@ import {
   syncAuditToServer,
 } from '../lib/auditSync'
 import {
+  backupSheetUrl,
+  loadBackupPrefs,
+  maybeAutoBackup,
+  runProtectedSheetBackup,
+  type BackupPrefs,
+} from '../lib/googleSheetsBackup'
+import {
   auditSheetUrl,
   clearGoogleSheetsSession,
   connectGoogleSheets,
@@ -259,6 +266,13 @@ export function EnterprisePanel({
     () => loadGoogleSheetsPrefs().spreadsheetId || DEFAULT_AUDIT_SPREADSHEET_ID,
   )
   const googleConfigured = isGoogleSheetsConfigured()
+  const [backupPrefs, setBackupPrefs] = useState<BackupPrefs>(() =>
+    loadBackupPrefs(),
+  )
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupMsg, setBackupMsg] = useState('')
+  const isAdmin = session.role === 'admin'
+  const backupUrl = backupSheetUrl(backupPrefs)
   const [newUserName, setNewUserName] = useState('')
   const [newUserRole, setNewUserRole] = useState<Role>('operator')
   const [newUserPw, setNewUserPw] = useState('')
@@ -484,6 +498,31 @@ export function EnterprisePanel({
       onStatus(err instanceof Error ? err.message : 'Google connect failed')
     } finally {
       setGSheetsBusy(false)
+    }
+  }
+
+  async function handleProtectedBackup() {
+    if (!isAdmin) {
+      setBackupMsg('Only an admin can run the protected backup')
+      return
+    }
+    setBackupBusy(true)
+    setBackupMsg('')
+    try {
+      const result = await runProtectedSheetBackup({ note: 'manual' })
+      setBackupPrefs(loadBackupPrefs())
+      setBackupMsg(
+        `Backed up ${result.templates} templates · ${result.serials} serials · ${result.users} users`,
+      )
+      onStatus(
+        `Protected Sheet backup done (${result.templates} templates)`,
+      )
+      log('settings', `Protected Sheet backup ${result.snapshotId}`)
+    } catch (err: unknown) {
+      setBackupMsg(err instanceof Error ? err.message : 'Backup failed')
+      onStatus(err instanceof Error ? err.message : 'Backup failed')
+    } finally {
+      setBackupBusy(false)
     }
   }
 
@@ -721,6 +760,12 @@ export function EnterprisePanel({
           ? `Published “${entry.name}” as Shared / open (anyone can open; no exclusive lock)`
           : `Saved “${entry.name}” to this station’s library`,
     )
+    if (isAdmin && isGoogleConnected()) {
+      void maybeAutoBackup('library_checkin').then((result) => {
+        if (!result) return
+        setBackupPrefs(loadBackupPrefs())
+      })
+    }
   }
 
   async function handleOpenLibrary(id: string, preferReadonly = false) {
@@ -1169,6 +1214,65 @@ export function EnterprisePanel({
                 )}
                 {gSheetsMsg && <p className="hint">{gSheetsMsg}</p>}
               </div>
+
+              {isAdmin && (
+                <div className="govern-note">
+                  <strong>Protected backup Sheet (separate from PrintTrace)</strong>
+                  <p>
+                    Creates or updates a private spreadsheet titled{' '}
+                    <code>Ramko Track — Protected Backup</code> in the Google
+                    account you Connect above. It is{' '}
+                    <strong>not</strong> MasterDataBaseGH / PrintTrace — keep
+                    Drive sharing on <strong>Restricted</strong> (only you /
+                    trusted IT). No passwords are written — only usernames,
+                    roles, template JSON, and serial next values.
+                  </p>
+                  {backupPrefs.lastBackupAt && (
+                    <p className="hint">
+                      Last backup{' '}
+                      {new Date(backupPrefs.lastBackupAt).toLocaleString()}
+                      {backupPrefs.lastSnapshotId
+                        ? ` · ${backupPrefs.lastSnapshotId}`
+                        : ''}{' '}
+                      · {backupPrefs.lastTemplateCount} templates ·{' '}
+                      {backupPrefs.lastSerialCount} serials ·{' '}
+                      {backupPrefs.lastUserCount} users
+                    </p>
+                  )}
+                  {!isGoogleConnected(gSheets) && (
+                    <p className="hint">
+                      Connect Google first (same token as the print-trace Sheet).
+                    </p>
+                  )}
+                  <div className="govern-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={
+                        backupBusy ||
+                        !googleConfigured ||
+                        !isGoogleConnected(gSheets)
+                      }
+                      onClick={() => void handleProtectedBackup()}
+                    >
+                      {backupBusy
+                        ? 'Backing up…'
+                        : 'Backup to protected Sheet'}
+                    </button>
+                    {backupUrl && (
+                      <a
+                        className="btn btn-outline"
+                        href={backupUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open backup Sheet
+                      </a>
+                    )}
+                  </div>
+                  {backupMsg && <p className="hint">{backupMsg}</p>}
+                </div>
+              )}
 
               {researchLoading && <p className="hint">Loading research log…</p>}
               {researchErr && <p className="login-error">{researchErr}</p>}

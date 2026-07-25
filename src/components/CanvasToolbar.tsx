@@ -8,6 +8,8 @@ type Props = {
   hasSelection: boolean
   multiSelect?: boolean
   selectionLabel?: string
+  /** Selected image (or clipboard image) can open Smart OCR Convert. */
+  canConvertImage?: boolean
   zoomPct: number
   zoomMin: boolean
   zoomMax: boolean
@@ -24,6 +26,10 @@ type Props = {
   onPickBarcodeType?: () => void
   /** Open Scan / OCR dialog — places result as text or barcode on the label. */
   onScan?: () => void
+  /** Convert selected/clipboard image via Smart OCR checklist. */
+  onConvertImage?: () => void
+  onCopy?: () => void
+  onCut?: () => void
   onDuplicate: () => void
   onPaste: () => void
   onDelete: () => void
@@ -39,6 +45,7 @@ export function CanvasToolbar({
   hasSelection,
   multiSelect = false,
   selectionLabel,
+  canConvertImage = false,
   zoomPct,
   zoomMin,
   zoomMax,
@@ -53,6 +60,9 @@ export function CanvasToolbar({
   onAdd,
   onPickBarcodeType,
   onScan,
+  onConvertImage,
+  onCopy,
+  onCut,
   onDuplicate,
   onPaste,
   onDelete,
@@ -98,6 +108,17 @@ export function CanvasToolbar({
             title="Scan a barcode photo — OCR digits if decode fails, then place as text or barcode"
           >
             Scan / OCR…
+          </button>
+        )}
+        {onConvertImage && (
+          <button
+            type="button"
+            className="mini-btn"
+            disabled={!canConvertImage}
+            onClick={onConvertImage}
+            title="Convert a selected or clipboard image with Smart OCR (pick text/barcodes to place)"
+          >
+            Convert image…
           </button>
         )}
         {onPickBarcodeType && (
@@ -217,6 +238,28 @@ export function CanvasToolbar({
           >
             Drag empty · Shift+click · ⌘A
           </span>
+        )}
+        {onCopy && (
+          <button
+            type="button"
+            className="mini-btn"
+            disabled={!hasSelection}
+            onClick={onCopy}
+            title="Copy (⌘C) — works for images and other assets"
+          >
+            Copy
+          </button>
+        )}
+        {onCut && (
+          <button
+            type="button"
+            className="mini-btn"
+            disabled={!hasSelection}
+            onClick={onCut}
+            title="Cut (⌘X) — copy then delete"
+          >
+            Cut
+          </button>
         )}
         <button
           type="button"
