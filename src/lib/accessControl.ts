@@ -6,11 +6,8 @@
  * `pin`/`pinHash` identifiers predate word passwords and are kept for stored
  * records; user-facing copy says "password".
  *
- * Seeded team accounts:
- *   admin / 1134  — full permissions, stays as-is (no forced change)
- *   peter / 7391  — designer + print, must change on first sign-in
- *   pear  / 8642  — designer + print, must change on first sign-in
- * Documented for the team in STATUS.md (not the public README).
+ * Seeded team accounts (admin / peter / pear) live in SEED_USERS below.
+ * Do not publish seed passwords in USER-GUIDE, STATUS, or README.
  */
 
 export type Role = 'admin' | 'designer' | 'operator' | 'viewer'
@@ -33,18 +30,18 @@ export type AccessSession = {
   mustChangePin?: boolean
 }
 
-const USERS_KEY = 'ramko-track-users-v2'
-/** Stores from before the 1134 admin password — dropped on first load. */
-const LEGACY_USERS_KEYS = ['ramko-track-users-v1']
+const USERS_KEY = 'ramko-track-users-v3'
+/** Prior user stores — dropped on first load so SEED_USERS reseed. */
+const LEGACY_USERS_KEYS = ['ramko-track-users-v1', 'ramko-track-users-v2']
 const SESSION_KEY = 'ramko-track-session-v1'
 const LOCK_KEY = 'ramko-track-lock-enabled'
 
 let migrated = false
 
 /**
- * v1 → v2 store bump. Stations were stranded on stale admin records that only
- * a console command could clear, so the old store (and any session it backed)
- * is discarded once and reseeded from SEED_USERS on the next read.
+ * Legacy store bump (v1/v2 → v3). Stations holding stale admin records are
+ * discarded once (and any session they backed) so the next read reseeds from
+ * SEED_USERS — no console wipe required.
  */
 function ensureStorageMigrated(): void {
   if (migrated) return
@@ -62,19 +59,19 @@ function ensureStorageMigrated(): void {
 /** Password / multi-user login available. Multi-station installs lock ON. */
 export const ACCESS_LOGIN_ENABLED = true
 
-/** Seeded defaults — also listed once in STATUS.md for the team. */
+/** Seeded defaults — passwords stay in this file only (not in training docs). */
 export const SEED_USERS: ReadonlyArray<{
   id: string
   name: string
   pin: string
   role: Role
-  /** Force a change on first sign-in. Off for admin so 1134 keeps working. */
+  /** Force a change on first sign-in. Off for admin so the seed works immediately. */
   mustChangePin: boolean
 }> = [
   {
     id: 'u_admin',
     name: 'admin',
-    pin: '1134',
+    pin: '6254998!',
     role: 'admin',
     mustChangePin: false,
   },

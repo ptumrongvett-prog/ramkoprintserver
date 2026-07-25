@@ -1,7 +1,7 @@
 # Ramko Track — User Guide & Tutorial
 
 **Who this is for:** shop-floor operators, designers, and admins.  
-**Handoff / backlog truth:** see **[STATUS.md](./STATUS.md)** (what’s done, missing, credentials).  
+**Handoff / backlog truth:** see **[STATUS.md](./STATUS.md)** (what’s done, missing, live URLs).  
 **Dev / print deep dives:** [README.md](./README.md) · [THERMAL-PRINT.md](./THERMAL-PRINT.md) · [server/README.md](./server/README.md)
 
 ---
@@ -43,20 +43,22 @@ npm run dev          # web UI → http://localhost:1420
 
 ## 3. Sign-in & passwords
 
-Login lock is **on by default**. Team credentials live in **STATUS.md** (not repeated in the public README).
+Login lock is **on by default**. Default station accounts are set by your admin; ask them for credentials. Do not publish passwords in shared docs.
 
-| User | Role | Default password | First sign-in |
-|---|---|---|---|
-| `admin` | full (design, print, govern, users, parts) | `1134` | signs straight in — standing credential |
-| `peter` | designer + print + parts | `7391` | **must set a new password** |
-| `pear` | designer + print + parts | `8642` | **must set a new password** |
+Seeded account names (roles only — no passwords here):
+
+| User | Role | First sign-in |
+|---|---|---|
+| `admin` | full (design, print, govern, users, parts) | signs straight in |
+| `peter` | designer + print + parts | **must set a new password** |
+| `pear` | designer + print + parts | **must set a new password** |
 
 - Passwords may be **words or numbers** (4–64 characters; letters, numbers, common symbols; spaces OK inside, not at the ends).
 - **Admin resets anyone’s password** under **Govern → Advanced → Login → Set a password** (current password not required; audited).
 - Anyone signed in can use **Change my password** (asks for current password).
 - **Locked out?** Sign-in screen → **Forgot password — restore default accounts** (or admin: **Govern → Advanced → Reset users to defaults**). Locally added accounts are wiped; templates and print history stay.
 
-Users are stored in browser `localStorage` (`ramko-track-users-v2`).
+Users are stored in browser `localStorage` (`ramko-track-users-v3`).
 
 ---
 
@@ -175,7 +177,7 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 ### Lesson 1 — Sign in *(2 min)*
 
 1. Open the app (`npm run dev` → http://localhost:1420, or the shared URL / desktop app).
-2. Sign in as `admin` / `1134`, or as `peter` / `pear` and complete the forced password change.
+2. Sign in with credentials from your admin (`admin`, or `peter` / `pear` and complete the forced password change).
 3. Point out the top tabs: **Build**, **Data & Print**, **Govern**.
 
 ### Lesson 2 — Open or create a label *(5 min)*
@@ -242,7 +244,7 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 
 **Setup before record**
 
-- Clean browser profile or clear only if you want default seeds (`admin` / `1134`).
+- Clean browser profile or clear only if you want default seeds (ask admin for credentials).
 - Relay running on the host; one sample Zebra IP or PDF-only path if no printer.
 - One BarTender `.zip` pack ready for Lesson 5.
 - Screen at 100% zoom; app on **Light** or **Brand** theme for readability; cursor highlighter optional.
@@ -276,7 +278,7 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 
 - One lesson = one chapter marker in the video.  
 - Pause after each Print so viewers see the readiness chip.  
-- End with “STATUS.md for credentials and live tunnel URLs; this guide for how-to.”
+- End with “STATUS.md for live tunnel URLs and handoff; this guide for how-to. Ask your admin for sign-in credentials.”
 
 ---
 
@@ -295,7 +297,7 @@ Total ~**41 minutes** if you run every lesson. Skip 5–6 and 9–10 for pure op
 
 | Need | Doc |
 |---|---|
-| What’s done / missing / live tunnel URLs / credentials | **[STATUS.md](./STATUS.md)** |
+| What’s done / missing / live tunnel URLs | **[STATUS.md](./STATUS.md)** |
 | Thermal printers, ZT510, OS driver, relay print | **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** |
 | BarTender `.btw` / zip import details | **[BARTENDER-IMPORT.md](./BARTENDER-IMPORT.md)** |
 | Relay endpoints & serial safety | **[server/README.md](./server/README.md)** |

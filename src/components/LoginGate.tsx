@@ -202,10 +202,10 @@ export function LoginGate({ onLoggedIn }: Props) {
           <div className="govern-note">
             <strong>Restore the default accounts?</strong>
             <p>
-              Recreates {SEED_USERS.map((u) => u.name).join(', ')} with the team
-              passwords from STATUS.md. Accounts added on this station are
+              Recreates {SEED_USERS.map((u) => u.name).join(', ')} with the
+              default seed passwords. Accounts added on this station are
               permanently removed. Templates, labels and print history are not
-              touched.
+              touched. Ask your admin for the current defaults.
             </p>
             <div className="govern-actions" style={{ marginTop: 8 }}>
               <button

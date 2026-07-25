@@ -7,7 +7,7 @@
 | Doc | Purpose |
 |---|---|
 | **[USER-GUIDE.md](./USER-GUIDE.md)** | Operator & admin how-to + training / video tutorial |
-| **[STATUS.md](./STATUS.md)** | Full handoff — what’s done, backlog, credentials, gotchas |
+| **[STATUS.md](./STATUS.md)** | Full handoff — what’s done, backlog, gotchas |
 | **[CHANGELOG.md](./CHANGELOG.md)** | What shipped by date |
 | **[PLAN.md](./PLAN.md)** | Research & long-term roadmap |
 | **[RAMKO-UI-DEFAULTS.md](./RAMKO-UI-DEFAULTS.md)** | Dark / Light / Brand UI standard |

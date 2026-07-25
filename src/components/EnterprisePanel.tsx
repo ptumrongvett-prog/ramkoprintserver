@@ -1417,11 +1417,11 @@ export function EnterprisePanel({
               </label>
               <p className="hint">
                 Session: {session.name} ({session.role}). Seeded users:{' '}
-                {SEED_USERS.map((u) => u.name).join(', ')}. Team passwords are
-                in <strong>STATUS.md</strong> (team only). The admin password is
-                a standing credential; designers are asked to pick their own on
-                first sign-in. Passwords are stored on this PC only, as a
-                SHA-256 hash.
+                {SEED_USERS.map((u) => u.name).join(', ')}. Default passwords
+                are set by your admin (not listed in the user guide). The admin
+                password is a standing credential; designers are asked to pick
+                their own on first sign-in. Passwords are stored on this PC
+                only, as a SHA-256 hash.
               </p>
               <ul className="layer-list">
                 {users.map((u) => (
@@ -1568,8 +1568,8 @@ export function EnterprisePanel({
                   <strong>Reset users to defaults</strong>
                   <p>
                     Restores {SEED_USERS.map((u) => u.name).join(', ')} with the
-                    passwords listed in STATUS.md. Any accounts added on this
-                    station are permanently removed and everyone is signed out.
+                    default seed passwords. Any accounts added on this station
+                    are permanently removed and everyone is signed out.
                   </p>
                   <div className="govern-actions" style={{ marginTop: 8 }}>
                     {confirmUserReset ? (

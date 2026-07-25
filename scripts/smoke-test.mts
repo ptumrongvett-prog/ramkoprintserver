@@ -619,7 +619,7 @@ console.log('\nSmoke: print payload generation')
     },
   } as Storage
 
-  console.log('\nSmoke: access control seeds + v1 → v2 recovery')
+  console.log('\nSmoke: access control seeds + legacy → v3 recovery')
   const {
     addUser,
     adminSetUserPassword,
@@ -632,10 +632,11 @@ console.log('\nSmoke: print payload generation')
     validatePassword,
   } = await import('../src/lib/accessControl.ts')
 
+  const ADMIN_SEED = '6254998!'
   ok(
-    'admin seeds 1134 without a forced change',
+    'admin seeds without a forced change',
     SEED_USERS.some(
-      (u) => u.name === 'admin' && u.pin === '1134' && !u.mustChangePin,
+      (u) => u.name === 'admin' && u.pin === ADMIN_SEED && !u.mustChangePin,
     ),
   )
   ok(
@@ -646,24 +647,29 @@ console.log('\nSmoke: print payload generation')
   // A station stranded on the old store with a session for a user that the
   // reseed will not recreate — the exact lockout this bump fixes.
   store.set(
-    'ramko-track-users-v1',
+    'ramko-track-users-v2',
     JSON.stringify([{ id: 'u_stale', name: 'admin', pinHash: 'x', role: 'admin' }]),
+  )
+  store.set(
+    'ramko-track-users-v1',
+    JSON.stringify([{ id: 'u_older', name: 'admin', pinHash: 'y', role: 'admin' }]),
   )
   store.set(
     'ramko-track-session-v1',
     JSON.stringify({ userId: 'u_stale', name: 'admin', role: 'admin', since: '' }),
   )
   await ensureSeedUsers()
-  ok('legacy users store is dropped', !store.has('ramko-track-users-v1'))
+  ok('legacy v1 users store is dropped', !store.has('ramko-track-users-v1'))
+  ok('legacy v2 users store is dropped', !store.has('ramko-track-users-v2'))
   ok('stale session does not survive the reseed', getSession() === null)
 
-  const adminSession = await loginWithPin('admin', '1134')
-  ok('admin / 1134 signs in after refresh', adminSession !== null)
+  const adminSession = await loginWithPin('admin', ADMIN_SEED)
+  ok('admin seed signs in after refresh', adminSession !== null)
   ok(
     'admin is not asked to change its password',
     adminSession !== null && !adminSession.mustChangePin,
   )
-  ok('the old 4826 no longer works', (await loginWithPin('admin', '4826')) === null)
+  ok('the old 1134 no longer works', (await loginWithPin('admin', '1134')) === null)
   const peterSession = await loginWithPin('peter', '7391')
   ok(
     'peter still must change the team password',
@@ -673,15 +679,15 @@ console.log('\nSmoke: print payload generation')
   await resetUsersToDefaults()
   ok('reset to defaults clears the session', getSession() === null)
   ok(
-    'reset to defaults restores admin / 1134',
-    (await loginWithPin('admin', '1134')) !== null,
+    'reset to defaults restores admin seed',
+    (await loginWithPin('admin', ADMIN_SEED)) !== null,
   )
 
   console.log('\nSmoke: word passwords')
   ok('a word is a valid password', validatePassword('correcthorse') === null)
   ok('letters + symbols are allowed', validatePassword('Ramko-Track!42') === null)
   ok('a phrase with spaces is allowed', validatePassword('open the bay') === null)
-  ok('1134 is still valid', validatePassword('1134') === null)
+  ok('admin seed password is valid', validatePassword(ADMIN_SEED) === null)
   ok('too short is rejected', validatePassword('abc') !== null)
   ok('too long is rejected', validatePassword('x'.repeat(65)) !== null)
   ok('padding whitespace is rejected', validatePassword(' word ') !== null)
@@ -692,7 +698,7 @@ console.log('\nSmoke: print payload generation')
     'admin can sign in with a word password',
     (await loginWithPin('admin', 'Shopfloor Boss')) !== null,
   )
-  ok('the replaced password stops working', (await loginWithPin('admin', '1134')) === null)
+  ok('the replaced password stops working', (await loginWithPin('admin', ADMIN_SEED)) === null)
 
   // Admin override sets any account's password without the current one.
   const peterId = SEED_USERS.find((u) => u.name === 'peter')!.id
@@ -731,10 +737,10 @@ console.log('\nSmoke: print payload generation')
   await assertRejects('peter cannot re-pick the team default', () =>
     changeUserPin(peterId, '7391', { currentPin: '7391' }),
   )
-  await changeUserPin(adminId, '1134', { currentPin: '1134' })
+  await changeUserPin(adminId, ADMIN_SEED, { currentPin: ADMIN_SEED })
   ok(
-    'admin may keep 1134 as its own password',
-    (await loginWithPin('admin', '1134')) !== null,
+    'admin may keep its seed as its own password',
+    (await loginWithPin('admin', ADMIN_SEED)) !== null,
   )
 
   // Govern's "Change my password" form — open to admins too, and it still
@@ -742,18 +748,18 @@ console.log('\nSmoke: print payload generation')
   await assertRejects('a wrong current password is refused', () =>
     changeUserPin(adminId, 'somethingelse', { currentPin: 'nope' }),
   )
-  await changeUserPin(adminId, 'Ramko Admin 24', { currentPin: '1134' })
+  await changeUserPin(adminId, 'Ramko Admin 24', { currentPin: ADMIN_SEED })
   ok(
     'admin changes its own password with the current one',
     (await loginWithPin('admin', 'Ramko Admin 24')) !== null,
   )
-  await changeUserPin(adminId, '1134', { currentPin: 'Ramko Admin 24' })
+  await changeUserPin(adminId, ADMIN_SEED, { currentPin: 'Ramko Admin 24' })
   ok(
-    'admin / 1134 signs in after all of it',
-    (await loginWithPin('admin', '1134')) !== null,
+    'admin seed signs in after all of it',
+    (await loginWithPin('admin', ADMIN_SEED)) !== null,
   )
 
-  store.delete('ramko-track-users-v2')
+  store.delete('ramko-track-users-v3')
   store.delete('ramko-track-session-v1')
 
   const fs = await import('node:fs/promises')
