@@ -1732,6 +1732,68 @@
   cursor: not-allowed;
 }
 
+.cm-item-strong {
+  font-weight: var(--weight-semibold);
+}
+
+/* Template photos — assets saved with the open label (Cut/Copy photo). */
+.template-photos {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border-default);
+}
+
+.photo-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.photo-cell {
+  position: relative;
+}
+
+.photo-thumb {
+  width: 56px;
+  height: 56px;
+  padding: 3px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  cursor: pointer;
+}
+
+.photo-thumb:hover {
+  border-color: var(--color-text-muted);
+}
+
+.photo-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.photo-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--color-border-default);
+  border-radius: 50%;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.photo-remove:hover {
+  color: var(--color-danger);
+}
+
 .canvas-wrap {
   flex: 1;
   display: flex;

@@ -171,6 +171,19 @@ export type LabelDocument = {
   elements: LabelElement[]
   sampleData: Record<string, string>
   serial?: SerialConfig
+  /** Photos cut/copied from the canvas, kept with this template for reuse. */
+  photos?: TemplatePhoto[]
+}
+
+/** Photo saved as a reusable asset with this template (Cut/Copy photo). */
+export type TemplatePhoto = {
+  id: string
+  src: string
+  name?: string
+  /** Original placed size in mm, so re-placing keeps the same size. */
+  w?: number
+  h?: number
+  addedAt: number
 }
 
 export type ElementType = LabelElement['type']

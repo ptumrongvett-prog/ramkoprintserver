@@ -5,8 +5,10 @@ import type {
   ElementType,
   LabelDocument,
   LabelElement,
+  TemplatePhoto,
 } from './types/label'
 import { createDefaultDocument, createElementAt, duplicateElement } from './lib/defaults'
+import { newId } from './lib/id'
 import {
   loadWorkingDocument,
   loadWorkingMeta,
@@ -37,6 +39,7 @@ import { TemplateGallery } from './components/TemplateGallery'
 import { CanvasToolbar } from './components/CanvasToolbar'
 import { LayersPanel } from './components/LayersPanel'
 import { ContextMenu } from './components/ContextMenu'
+import { TemplatePhotos } from './components/TemplatePhotos'
 import { labelForSymbology } from './lib/barcodeCatalog'
 import {
   IMPORT_ACCEPT,
@@ -581,12 +584,20 @@ export default function App() {
       .filter((e): e is LabelElement => Boolean(e))
     if (!els.length) return
     setClipboard(structuredClone(els))
-    const images = els.filter((e) => e.type === 'image').length
+    const images = els.filter((e) => e.type === 'image' && e.src).length
+    const knownSrcs = new Set((doc.photos ?? []).map((p) => p.src))
+    const hasNewPhoto = els.some(
+      (e) => e.type === 'image' && e.src && !knownSrcs.has(e.src),
+    )
+    if (hasNewPhoto) {
+      // Photos become reusable assets of this template (Build → Template photos).
+      setDoc((d) => withPhotoAssets(d, els))
+    }
     setStatus(
       els.length > 1
-        ? `Copied ${els.length} objects${images ? ` (${images} image${images > 1 ? 's' : ''})` : ''}`
+        ? `Copied ${els.length} objects${images ? ` (${images} photo${images > 1 ? 's' : ''} saved to Template photos)` : ''}`
         : els[0]?.type === 'image'
-          ? 'Copied image — Paste (⌘V) or Convert image (OCR)…'
+          ? 'Copied photo — saved to Template photos · Paste (⌘V) any time'
           : 'Copied',
     )
   }
@@ -601,15 +612,19 @@ export default function App() {
     if (!els.length) return
     setClipboard(structuredClone(els))
     const remove = new Set(els.map((e) => e.id))
-    setDoc((d) => ({
-      ...d,
-      elements: d.elements.filter((e) => !remove.has(e.id)),
-    }))
+    setDoc((d) => {
+      // Cut photos stay with the template as assets — paste them back any time.
+      const next = withPhotoAssets(d, els)
+      return {
+        ...next,
+        elements: next.elements.filter((e) => !remove.has(e.id)),
+      }
+    })
     setSelectedIds((cur) => cur.filter((x) => !remove.has(x)))
-    const images = els.filter((e) => e.type === 'image').length
+    const images = els.filter((e) => e.type === 'image' && e.src).length
     setStatus(
       images
-        ? `Cut ${els.length > 1 ? `${els.length} objects` : 'image'} — Paste or Convert image (OCR)…`
+        ? `Cut ${els.length > 1 ? `${els.length} objects` : 'photo'} — saved to Template photos · Paste (⌘V) to place again`
         : els.length > 1
           ? `Cut ${els.length} objects`
           : 'Cut',
@@ -646,6 +661,60 @@ export default function App() {
         ? `Pasted ${freshList.length} at cursor`
         : `Pasted ${freshList.length}`,
     )
+  }
+
+  /** Place a saved Template photo back on the label (gallery click / Paste photo). */
+  function placePhoto(photo: TemplatePhoto, at?: { x: number; y: number }) {
+    const el = createElementAt('image', doc.size, at)
+    if (el.type !== 'image') return
+    el.src = photo.src
+    if (photo.name) el.name = photo.name
+    el.w = Math.min(photo.w ?? el.w, doc.size.w)
+    el.h = Math.min(photo.h ?? el.h, doc.size.h)
+    el.x = Math.min(Math.max(0, el.x), Math.max(0, doc.size.w - el.w))
+    el.y = Math.min(Math.max(0, el.y), Math.max(0, doc.size.h - el.h))
+    setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
+    setSelectedIds([el.id])
+    setStatus(`Placed photo “${photo.name || 'photo'}” — drag to position`)
+  }
+
+  function removePhoto(id: string) {
+    setDoc((d) => ({
+      ...d,
+      photos: (d.photos ?? []).filter((p) => p.id !== id),
+    }))
+    setStatus('Removed from Template photos (placed copies stay on the label)')
+  }
+
+  /** Paste a photo: clipboard image first, else the latest Template photo. */
+  function pastePhoto(at?: { x: number; y: number }) {
+    const clipImages = clipboard.filter(
+      (e): e is Extract<LabelElement, { type: 'image' }> =>
+        e.type === 'image' && Boolean(e.src),
+    )
+    if (clipImages.length) {
+      const fresh = clipImages.map((src, i) => {
+        const el = createElementAt('image', doc.size, at && {
+          x: at.x + i * 2,
+          y: at.y + i * 2,
+        })
+        return at
+          ? ({ ...structuredClone(src), id: el.id, x: el.x, y: el.y } as LabelElement)
+          : duplicateElement(src, doc.size, 4)
+      })
+      setDoc((d) => ({ ...d, elements: [...d.elements, ...fresh] }))
+      setSelectedIds(fresh.map((e) => e.id))
+      setStatus(
+        fresh.length > 1 ? `Pasted ${fresh.length} photos` : 'Pasted photo',
+      )
+      return
+    }
+    const latest = doc.photos?.[doc.photos.length - 1]
+    if (latest) {
+      placePhoto(latest, at)
+      return
+    }
+    setStatus('No photo yet — right-click an image and Cut/Copy photo first')
   }
 
   /** First image src from selection, then clipboard (after copy/cut). */
@@ -1094,6 +1163,13 @@ export default function App() {
             : selected.type
         : undefined
   const canConvertImage = Boolean(imageSrcForConvert())
+  const menuEl = canvasMenu?.elementId
+    ? (doc.elements.find((e) => e.id === canvasMenu.elementId) ?? null)
+    : null
+  const menuIsPhoto = menuEl?.type === 'image' && Boolean(menuEl.src)
+  const photoAvailable =
+    clipboard.some((e) => e.type === 'image' && Boolean(e.src)) ||
+    Boolean(doc.photos?.length)
 
   if (needsLogin) {
     return <LoginGate onLoggedIn={handleLoggedIn} />
@@ -1278,6 +1354,11 @@ export default function App() {
                 onSelect={selectAndEdit}
                 onAddBarcode={() => addElement('barcode')}
                 onAdd={addElement}
+              />
+              <TemplatePhotos
+                photos={doc.photos ?? []}
+                onPlace={(p) => placePhoto(p)}
+                onRemove={removePhoto}
               />
             </div>
           ) : leftTab === 'data' ? (
@@ -1531,8 +1612,39 @@ export default function App() {
           onClose={() => setCanvasMenu(null)}
         >
           <div className="cm-title">
-            {canvasMenu.elementId ? 'Object' : 'Canvas'}
+            {canvasMenu.elementId
+              ? menuIsPhoto
+                ? 'Photo'
+                : 'Object'
+              : 'Canvas'}
           </div>
+          {menuIsPhoto && (
+            <>
+              <button
+                type="button"
+                className="cm-item cm-item-strong"
+                onClick={() => {
+                  cutSelected(canvasMenu.elementId)
+                  setCanvasMenu(null)
+                }}
+              >
+                Cut photo
+              </button>
+              <button
+                type="button"
+                className="cm-item cm-item-strong"
+                onClick={() => {
+                  copySelected(canvasMenu.elementId)
+                  setCanvasMenu(null)
+                }}
+              >
+                Copy photo
+              </button>
+              <div className="cm-note">
+                Saves to Template photos (Build tab) — paste back any time
+              </div>
+            </>
+          )}
           <button
             type="button"
             className="cm-item"
@@ -1599,26 +1711,30 @@ export default function App() {
                   Change barcode type…
                 </button>
               )}
-              <button
-                type="button"
-                className="cm-item"
-                onClick={() => {
-                  copySelected(canvasMenu.elementId)
-                  setCanvasMenu(null)
-                }}
-              >
-                Copy
-              </button>
-              <button
-                type="button"
-                className="cm-item"
-                onClick={() => {
-                  cutSelected(canvasMenu.elementId)
-                  setCanvasMenu(null)
-                }}
-              >
-                Cut
-              </button>
+              {!menuIsPhoto && (
+                <>
+                  <button
+                    type="button"
+                    className="cm-item"
+                    onClick={() => {
+                      copySelected(canvasMenu.elementId)
+                      setCanvasMenu(null)
+                    }}
+                  >
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    className="cm-item"
+                    onClick={() => {
+                      cutSelected(canvasMenu.elementId)
+                      setCanvasMenu(null)
+                    }}
+                  >
+                    Cut
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="cm-item"
@@ -1652,10 +1768,50 @@ export default function App() {
           >
             Paste here
           </button>
+          <button
+            type="button"
+            className="cm-item"
+            disabled={!photoAvailable}
+            title="Paste the clipboard photo, or the latest Template photo"
+            onClick={() => {
+              pastePhoto({ x: canvasMenu.xMm, y: canvasMenu.yMm })
+              setCanvasMenu(null)
+            }}
+          >
+            Paste photo here
+          </button>
         </ContextMenu>
       )}
     </div>
   )
+}
+
+/** Register image elements as reusable Template photos on the doc (dedup by src). */
+function withPhotoAssets(
+  d: LabelDocument,
+  els: LabelElement[],
+): LabelDocument {
+  const images = els.filter(
+    (e): e is Extract<LabelElement, { type: 'image' }> =>
+      e.type === 'image' && Boolean(e.src),
+  )
+  if (!images.length) return d
+  const existing = new Set((d.photos ?? []).map((p) => p.src))
+  const added: TemplatePhoto[] = []
+  for (const img of images) {
+    if (existing.has(img.src)) continue
+    existing.add(img.src)
+    added.push({
+      id: newId('photo'),
+      src: img.src,
+      name: img.name,
+      w: img.w,
+      h: img.h,
+      addedAt: Date.now(),
+    })
+  }
+  if (!added.length) return d
+  return { ...d, photos: [...(d.photos ?? []), ...added] }
 }
 
 function slug(name: string): string {
