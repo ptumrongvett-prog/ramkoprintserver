@@ -149,6 +149,8 @@ export default function App() {
   const [activeSource, setActiveSource] = useState<ActiveLibrarySource | null>(
     () => restored.meta.activeSource ?? null,
   )
+  /** Forces TemplateGallery to re-read localStorage after background seed. */
+  const [libraryEpoch, setLibraryEpoch] = useState(0)
 
   useEffect(() => {
     void ensureSeedUsers()
@@ -162,6 +164,8 @@ export default function App() {
       const author = getSession()?.name ?? session.name
       const result = await ensureDefaultLabelPack(author)
       if (cancelled) return
+      // Always nudge the gallery — seed may finish before its listener is attached.
+      setLibraryEpoch((n) => n + 1)
       if (result.status === 'seeded') {
         setStatus(
           `Loaded default label pack (${result.saved + result.updated} templates) — ${result.folderNames.join(', ')}`,
@@ -1140,6 +1144,7 @@ export default function App() {
                   void handleImportBartenderZipAsTemplates(file, folder)
                 }
                 importBusy={busy}
+                libraryEpoch={libraryEpoch}
               />
               <LayersPanel
                 elements={doc.elements}
@@ -1352,6 +1357,7 @@ export default function App() {
                   void handleImportBartenderZipAsTemplates(file, folder)
                 }
                 importBusy={busy}
+                libraryEpoch={libraryEpoch}
               />
             </div>
           </div>

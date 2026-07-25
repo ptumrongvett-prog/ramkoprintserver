@@ -3,23 +3,42 @@ import { importAllAsLibraryTemplates } from './import/asTemplates'
 import {
   isImportedLibraryEntry,
   loadLibrary,
+  loadTemplateFolders,
 } from './templateLibrary'
 
-/** Bump when the bundled shop pack changes so stations re-seed. */
-export const DEFAULT_PACK_SEED_VERSION = 'bartender1-v1'
+/** Bump when the bundled shop pack or seed rules change so stations re-seed. */
+export const DEFAULT_PACK_SEED_VERSION = 'bartender1-v2'
 export const DEFAULT_PACK_URL = '/packs/Bartender1.zip'
 export const DEFAULT_PACK_NAME = 'Bartender1.zip'
+
+/** Size folders that must exist for the default pack to count as loaded. */
+export const EXPECTED_SIZE_FOLDERS = [
+  '1x0.5',
+  '1x1',
+  '2x1',
+  '3x1',
+  '4x2',
+  '4x3',
+  '4x6',
+] as const
 
 const SEED_KEY = 'ramko-track-default-pack-seed-v1'
 
 export type DefaultPackSeedResult =
-  | { status: 'skipped'; reason: 'already-seeded' | 'has-imports' }
+  | { status: 'skipped'; reason: 'already-seeded' }
   | { status: 'seeded'; saved: number; updated: number; folderNames: string[] }
   | { status: 'failed'; error: string }
 
+function defaultPackLooksComplete(): boolean {
+  const names = new Set(loadTemplateFolders().map((folder) => folder.name))
+  if (!EXPECTED_SIZE_FOLDERS.every((name) => names.has(name))) return false
+  const imported = loadLibrary().filter(isImportedLibraryEntry)
+  return imported.length >= 20
+}
+
 /**
  * Ensure the bundled BarTender shop pack is in the local library so size
- * folders (1x0.5, 2x1, 4x2…) appear on first launch without a manual import.
+ * folders (1x0.5, 2x1, 4x2…) appear on launch without a manual import.
  */
 export async function ensureDefaultLabelPack(
   author: string,
@@ -31,10 +50,11 @@ export async function ensureDefaultLabelPack(
       return null
     }
   })()
-  const hasImports = loadLibrary().some(isImportedLibraryEntry)
 
-  // Already applied this pack version and imports are present.
-  if (seededVersion === DEFAULT_PACK_SEED_VERSION && hasImports) {
+  if (
+    seededVersion === DEFAULT_PACK_SEED_VERSION &&
+    defaultPackLooksComplete()
+  ) {
     return { status: 'skipped', reason: 'already-seeded' }
   }
 

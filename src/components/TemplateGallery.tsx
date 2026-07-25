@@ -35,6 +35,8 @@ type Props = {
   /** One-click path: pick Bartender1.zip (or similar) → save as Ramko templates. */
   onImportBartenderZip?: (file: File, folder?: TemplateFolder) => void
   importBusy?: boolean
+  /** Bumped after background seed/import so the panel re-reads localStorage. */
+  libraryEpoch?: number
 }
 
 type Unit = 'in' | 'mm'
@@ -243,6 +245,7 @@ export function TemplateGallery({
   onPickLibrary,
   onImportBartenderZip,
   importBusy = false,
+  libraryEpoch = 0,
 }: Props) {
   const [unit, setUnit] = useState<Unit>('in')
   const [w, setW] = useState(4)
@@ -286,6 +289,12 @@ export function TemplateGallery({
     window.addEventListener('ramko-library-changed', onChange)
     return () => window.removeEventListener('ramko-library-changed', onChange)
   }, [])
+
+  useEffect(() => {
+    refreshLibrary()
+    const next = loadTemplateFolders()
+    setExpandedFolders(new Set(next.map((folder) => folder.id)))
+  }, [libraryEpoch])
 
   useEffect(() => {
     if (importBusy) return
