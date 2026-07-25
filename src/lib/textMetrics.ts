@@ -38,7 +38,7 @@ function context(): CanvasRenderingContext2D | null {
  * Konva quotes any family that contains a space; match it or the two
  * contexts can resolve different fonts for the same element.
  */
-function normalizeFontFamily(family: string): string {
+export function normalizeFontFamily(family: string): string {
   return family
     .split(',')
     .map((part) => {

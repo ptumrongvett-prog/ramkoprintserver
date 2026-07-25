@@ -35,13 +35,12 @@ import {
   normRectToSourcePixels,
   photoCropRect,
 } from '../src/lib/cropImage.ts'
-import type {
-  BarcodeElement,
-  LabelElement,
-  LineElement,
-  RectElement,
-  TextElement,
-} from '../src/types/label.ts'
+import {
+  DEFAULT_LABEL_FONT_FAMILY,
+  FONT_FAMILIES,
+  FONT_FAMILY_GROUPS,
+  FONT_FAMILY_LABELS,
+} from '../src/lib/barcodeCatalog.ts'
 
 let passed = 0
 let failed = 0
@@ -80,6 +79,33 @@ function assert(name: string, fn: () => void) {
 
 console.log('Smoke: layout validation')
 ok('layout matrix', collectLayoutValidationErrors().length === 0)
+
+console.log('\nSmoke: label font catalog')
+{
+  ok(
+    'default font is in FONT_FAMILIES',
+    (FONT_FAMILIES as readonly string[]).includes(DEFAULT_LABEL_FONT_FAMILY),
+  )
+  ok('font catalog has at least 15 options', FONT_FAMILIES.length >= 15)
+  ok(
+    'every font has a label',
+    FONT_FAMILIES.every((f) => Boolean(FONT_FAMILY_LABELS[f])),
+  )
+  const grouped = new Set(FONT_FAMILY_GROUPS.flatMap((g) => g.fonts))
+  ok(
+    'font groups cover the full catalog',
+    FONT_FAMILIES.every((f) => grouped.has(f)) &&
+      grouped.size === FONT_FAMILIES.length,
+  )
+  const blank = createDefaultDocument()
+  const textEl = blank.elements.find((e) => e.type === 'text') as
+    | TextElement
+    | undefined
+  ok(
+    'new docs still default to Inter stack',
+    textEl?.fontFamily === DEFAULT_LABEL_FONT_FAMILY,
+  )
+}
 
 console.log('\nSmoke: Bartender size resolution')
 {

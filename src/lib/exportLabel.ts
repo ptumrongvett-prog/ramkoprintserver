@@ -3,6 +3,7 @@ import type { DataRow, LabelDocument, LabelElement } from '../types/label'
 import { renderBarcodeDataUrl } from './barcode'
 import { resolveDateTime } from './datetime'
 import { documentForRow } from './intelligent'
+import { normalizeFontFamily } from './textMetrics'
 import { mmToDots } from './units'
 import { resolveTemplate } from './resolve'
 import { buildRowData } from './serial'
@@ -43,7 +44,7 @@ async function drawElement(
     const weight = el.bold ? '700' : '400'
     const style = el.italic ? 'italic' : 'normal'
     ctx.fillStyle = el.color || '#000'
-    ctx.font = `${style} ${weight} ${fontPx}px ${el.fontFamily}`
+    ctx.font = `${style} ${weight} ${fontPx}px ${normalizeFontFamily(el.fontFamily)}`
     ctx.textBaseline = 'top'
     ctx.textAlign = el.align || 'left'
     const tx =

@@ -14,7 +14,9 @@ import { ScanDialog } from './ScanDialog'
 import { applyStockSize, reflowDocumentSize, rotateLabelOrientation } from '../lib/applyStock'
 import {
   FONT_FAMILIES,
+  FONT_FAMILY_GROUPS,
   FONT_FAMILY_LABELS,
+  DEFAULT_LABEL_FONT_FAMILY,
   labelForSymbology,
 } from '../lib/barcodeCatalog'
 import { isSquareBarcodeSymbology } from '../lib/barcode'
@@ -314,10 +316,14 @@ export function Inspector({
                   onElementChange(selected.id, { fontFamily: e.target.value })
                 }
               >
-                {FONT_FAMILIES.map((f) => (
-                  <option key={f} value={f}>
-                    {FONT_FAMILY_LABELS[f]}
-                  </option>
+                {FONT_FAMILY_GROUPS.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.fonts.map((f) => (
+                      <option key={f} value={f}>
+                        {FONT_FAMILY_LABELS[f]}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </label>
@@ -935,5 +941,5 @@ function round1(n: number): number {
 function resolveFontFamily(family: string): string {
   return (FONT_FAMILIES as readonly string[]).includes(family)
     ? family
-    : FONT_FAMILIES[0]
+    : DEFAULT_LABEL_FONT_FAMILY
 }
