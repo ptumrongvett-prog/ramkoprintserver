@@ -3490,7 +3490,12 @@ button.linkish {
 }
 .scan-pick-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
+}
+.scan-pick-bulk-hint {
+  margin-left: auto;
 }
 .scan-pick-list {
   margin: 0;

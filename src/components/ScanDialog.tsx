@@ -215,10 +215,39 @@ export function ScanDialog({
     await runScan(url, url)
   }
 
+  function applyKind(it: DetectItem, kind: 'text' | 'barcode'): DetectItem {
+    if (kind === 'barcode') {
+      return {
+        ...it,
+        kind,
+        symbology: coerceSymbologyForValue(
+          it.value,
+          it.symbology ?? guessSymbologyFromText(it.value),
+        ),
+      }
+    }
+    return { ...it, kind, symbology: undefined }
+  }
+
   function patchItem(id: string, patch: Partial<DetectItem>) {
-    setItems((prev) =>
-      prev.map((it) => {
+    setItems((prev) => {
+      const target = prev.find((it) => it.id === id)
+      // Kind changes on a checked row apply to every checked row when more
+      // than one is selected. Value edits stay per-row.
+      const broadcastKind =
+        patch.kind !== undefined &&
+        target?.selected === true &&
+        prev.filter((it) => it.selected).length > 1
+
+      return prev.map((it) => {
+        if (broadcastKind) {
+          if (!it.selected) return it
+          return applyKind(it, patch.kind!)
+        }
         if (it.id !== id) return it
+        if (patch.kind !== undefined) {
+          return applyKind({ ...it, ...patch, kind: patch.kind }, patch.kind)
+        }
         const next = { ...it, ...patch }
         if (next.kind === 'barcode') {
           next.symbology = coerceSymbologyForValue(
@@ -229,8 +258,8 @@ export function ScanDialog({
           next.symbology = undefined
         }
         return next
-      }),
-    )
+      })
+    })
   }
 
   const selectedItems = items.filter((it) => it.selected && it.value.trim())
@@ -392,7 +421,8 @@ export function ScanDialog({
               <div className="scan-result-head">
                 <span className={badge.cls}>{badge.text}</span>
                 <span className="hint">
-                  Check what to add · choose Text or Barcode
+                  Check what to add · Text/Barcode on a checked row applies to
+                  all checked
                 </span>
               </div>
 
@@ -419,6 +449,11 @@ export function ScanDialog({
                 >
                   Select none
                 </button>
+                {selectedItems.length > 1 && (
+                  <span className="hint scan-pick-bulk-hint">
+                    Kind change applies to {selectedItems.length} checked
+                  </span>
+                )}
               </div>
 
               <ul className="scan-pick-list">
@@ -450,9 +485,11 @@ export function ScanDialog({
                         })
                       }
                       title={
-                        it.kind === 'barcode'
-                          ? `Will encode as ${it.symbology ?? 'code128'}`
-                          : 'Plain text on the label'
+                        it.selected && selectedItems.length > 1
+                          ? `Applies to all ${selectedItems.length} checked items`
+                          : it.kind === 'barcode'
+                            ? `Will encode as ${it.symbology ?? 'code128'}`
+                            : 'Plain text on the label'
                       }
                     >
                       <option value="text">Text</option>
