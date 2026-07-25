@@ -1,0 +1,13 @@
+Verified against https://a1-ramko-ai-agent.web.app
+data-ui-version=8
+admin seed=6254998
+
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/admin-login-verify/01-unknown-hash-login-screen.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/admin-login-verify/02-unknown-hash-admin-signed-in.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/admin-login-verify/03-clean-slate-login-screen.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/admin-login-verify/04-clean-slate-admin-signed-in.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/admin-login-verify/05-matt-signed-in.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/admin-login-verify/06-after-forgot-password-restore.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/admin-login-verify/07-forgot-password-admin-signed-in.png
+
+ALL PASS
