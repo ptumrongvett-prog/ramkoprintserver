@@ -31,8 +31,8 @@ export type ScanResult = {
    */
   ocrText?: string
   /**
-   * Every readable line OCR found, in reading order. Multi-line art
-   * ("INPUT" / "WORDS") becomes one asset per line instead of a single word.
+   * Every readable line OCR found, in reading order. The checklist / placer
+   * splits each line into whitespace-separated words (one asset per word).
    */
   lines?: string[]
 }
@@ -206,8 +206,8 @@ function normalizeCode(s: string): string {
 }
 
 /**
- * Every readable line, cleaned but with words kept intact. This is what makes
- * multi-line art come through whole instead of collapsing to one token.
+ * Every readable line, cleaned but with words kept intact (spaces preserved
+ * so callers can split into one-asset-per-word later).
  */
 export function extractTextLines(raw: string): string[] {
   const seen = new Set<string>()
@@ -223,6 +223,106 @@ export function extractTextLines(raw: string): string[] {
       seen.add(key)
       return true
     })
+}
+
+/**
+ * Split OCR lines into individual word tokens. Digit-heavy / code-like lines
+ * stay whole so a UPC is never shattered into fragments.
+ */
+export function extractWordsFromLines(lines: string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const compact = trimmed.replace(/\s+/g, '')
+    if (
+      looksLikeBarcodeValue(trimmed) ||
+      (/\s/.test(trimmed) && looksLikeBarcodeValue(compact))
+    ) {
+      const value = /\s/.test(trimmed) ? compact : trimmed
+      const key = normalizeCode(value)
+      if (key && !seen.has(key)) {
+        seen.add(key)
+        out.push(value)
+      }
+      continue
+    }
+    for (const part of trimmed.split(/\s+/)) {
+      const w = part.trim()
+      if (w.length < 1 || !/[0-9A-Za-z]/.test(w)) continue
+      const key = normalizeCode(w)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      out.push(w)
+    }
+  }
+  return out
+}
+
+/** One row in the Scan dialog checklist (before the user edits it). */
+export type ScanChecklistItem = {
+  value: string
+  kind: 'text' | 'barcode'
+  symbology?: BarcodeSymbology
+}
+
+/**
+ * Build checklist rows from a scan: decoded barcodes stay one barcode row;
+ * OCR text becomes one Text (or Barcode) row per whitespace-separated word.
+ */
+export function checklistItemsFromScan(result: ScanResult): ScanChecklistItem[] {
+  const seen = new Set<string>()
+  const out: ScanChecklistItem[] = []
+  const add = (
+    value: string,
+    kind: 'text' | 'barcode',
+    symbology?: BarcodeSymbology,
+  ) => {
+    const v = value.trim()
+    const key = normalizeCode(v)
+    if (!v || !key || seen.has(key)) return
+    seen.add(key)
+    out.push({
+      value: v,
+      kind,
+      symbology:
+        kind === 'barcode'
+          ? coerceSymbologyForValue(v, symbology)
+          : undefined,
+    })
+  }
+
+  if (result.source === 'barcode' && result.text.trim()) {
+    add(result.text, 'barcode', result.symbology)
+  }
+
+  const lines =
+    result.lines && result.lines.length
+      ? result.lines
+      : result.source === 'ocr' && result.text.trim()
+        ? [result.text]
+        : result.ocrText
+          ? [result.ocrText]
+          : []
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const compact = trimmed.replace(/\s+/g, '')
+    if (
+      looksLikeBarcodeValue(trimmed) ||
+      (/\s/.test(trimmed) && looksLikeBarcodeValue(compact))
+    ) {
+      add(/\s/.test(trimmed) ? compact : trimmed, 'barcode')
+      continue
+    }
+    for (const word of extractWordsFromLines([trimmed])) {
+      add(word, looksLikeBarcodeValue(word) ? 'barcode' : 'text')
+    }
+  }
+
+  return out
 }
 
 /** Prefer a non-barcode OCR line (product name / title) when present. */
@@ -347,66 +447,74 @@ export function coerceSymbologyForValue(
 
 /**
  * Decide which canvas assets to create from a scan result.
+ * OCR words → one text asset each; a real decoded barcode stays one barcode.
  * Pass `editedValue` when the user corrected the primary value in the dialog.
  */
 export function planAssetsFromScan(
   result: ScanResult,
   editedValue?: string,
 ): DetectedAsset[] {
-  const value = (editedValue ?? result.text).trim()
-  if (!value) return []
+  const patched: ScanResult =
+    editedValue !== undefined
+      ? { ...result, text: editedValue }
+      : result
 
-  const assets: DetectedAsset[] = []
-  const claimed = new Set<string>()
-  const push = (asset: DetectedAsset) => {
-    const key = normalizeCode(asset.value)
-    if (!key || claimed.has(key)) return
-    claimed.add(key)
-    assets.push(asset)
+  // When the user edited the primary fill value and there are no OCR lines,
+  // treat that single value as the only asset (legacy fill → place path).
+  if (
+    editedValue !== undefined &&
+    !(patched.lines && patched.lines.length) &&
+    !patched.ocrText
+  ) {
+    const value = editedValue.trim()
+    if (!value) return []
+    if (patched.source === 'barcode' || looksLikeBarcodeValue(value)) {
+      return [
+        {
+          kind: 'barcode',
+          value,
+          symbology: coerceSymbologyForValue(value, patched.symbology),
+          reason:
+            patched.source === 'barcode'
+              ? `Decoded ${patched.symbology ?? 'barcode'}`
+              : 'OCR digits look like a barcode',
+        },
+      ]
+    }
+    // Edited free text may be multi-word — still one asset per word.
+    return extractWordsFromLines([value]).map((word) =>
+      looksLikeBarcodeValue(word)
+        ? {
+            kind: 'barcode' as const,
+            value: word,
+            symbology: coerceSymbologyForValue(word),
+            reason: 'OCR digits look like a barcode',
+          }
+        : { kind: 'text' as const, value: word, reason: 'OCR text' },
+    )
   }
 
-  if (result.source === 'barcode') {
-    push({
-      kind: 'barcode',
-      value,
-      symbology: coerceSymbologyForValue(value, result.symbology),
-      reason: `Decoded ${result.symbology ?? 'barcode'}`,
-    })
-  } else if (looksLikeBarcodeValue(value)) {
-    push({
-      kind: 'barcode',
-      value,
-      symbology: coerceSymbologyForValue(value),
-      reason: 'OCR digits look like a barcode',
-    })
-  } else {
-    push({ kind: 'text', value, reason: 'OCR text' })
-  }
-
-  // Keep every other readable line so nothing on the image is dropped.
-  const primaryKey = normalizeCode(value)
-  const extras = result.lines?.length
-    ? result.lines
-    : result.ocrText
-      ? [result.ocrText]
-      : []
-  for (const line of extras) {
-    if (assets.length >= 6) break
-    const key = normalizeCode(line)
-    if (!key || key === primaryKey) continue
-    // Skip fragments already contained in the primary value.
-    if (primaryKey.includes(key)) continue
-    push({
-      kind: 'text',
-      value: line,
-      reason:
-        result.source === 'barcode'
-          ? 'Text near barcode'
-          : 'Text line from image',
-    })
-  }
-
-  return assets
+  return checklistItemsFromScan(patched).map((item) =>
+    item.kind === 'barcode'
+      ? {
+          kind: 'barcode' as const,
+          value: item.value,
+          symbology: item.symbology ?? coerceSymbologyForValue(item.value),
+          reason:
+            patched.source === 'barcode' &&
+            normalizeCode(item.value) === normalizeCode(patched.text)
+              ? `Decoded ${patched.symbology ?? 'barcode'}`
+              : 'OCR digits look like a barcode',
+        }
+      : {
+          kind: 'text' as const,
+          value: item.value,
+          reason:
+            patched.source === 'barcode'
+              ? 'Text near barcode'
+              : 'OCR word from image',
+        },
+  )
 }
 
 /** OCR the printed characters and return the best barcode-like token. */

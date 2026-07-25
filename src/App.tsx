@@ -56,6 +56,8 @@ import {
   reloadDefaultLabelPack,
 } from './lib/seedDefaultPack'
 import { coerceSymbologyForValue, type DetectedAsset } from './lib/scan'
+import { TEXT_BOX_PAD_MM } from './lib/elementGeometry'
+import { measureTextBox } from './lib/textMetrics'
 import {
   cropImageNormToDataUrl,
   cutImageRegion,
@@ -485,7 +487,7 @@ export default function App() {
     )
   }
 
-  /** Place a planned set of assets (barcode + optional text) stacked on the label. */
+  /** Place planned assets stacked on the label — one element per word/barcode. */
   function placeDetectedAssets(assets: DetectedAsset[]) {
     if (!assets.length) return
     const created: LabelElement[] = []
@@ -496,10 +498,18 @@ export default function App() {
       if (asset.kind === 'text') {
         const el = createElementAt('text', doc.size)
         if (el.type !== 'text') continue
+        el.value = asset.value
+        // Hug the glyphs so Konva never gets a fixed width that can clip a
+        // short word (same contract as the single-line text paint path).
+        const natural = measureTextBox(asset.value, el.fontSize, {
+          fontFamily: el.fontFamily,
+          bold: el.bold,
+          italic: el.italic,
+        })
+        el.w = Math.max(4, natural.w + TEXT_BOX_PAD_MM * 2)
+        el.h = Math.max(el.fontSize * 1.2, natural.h + TEXT_BOX_PAD_MM * 2)
         el.x = Math.min(startX, Math.max(1, doc.size.w - el.w - 1))
         el.y = Math.min(y, Math.max(1, doc.size.h - el.h - 1))
-        el.value = asset.value
-        el.w = Math.max(12, doc.size.w - 6)
         created.push(el)
         y = el.y + el.h + gap
       } else {

@@ -3,7 +3,7 @@ import type { BarcodeSymbology } from '../types/label'
 import {
   coerceSymbologyForValue,
   guessSymbologyFromText,
-  looksLikeBarcodeValue,
+  checklistItemsFromScan,
   scanImage,
   type DetectedAsset,
   type ScanResult,
@@ -45,9 +45,9 @@ type DetectItem = {
 let itemSeq = 0
 
 /**
- * Scan a barcode/photo, then show every readable line as a checklist. Nothing
+ * Scan a barcode/photo, then show every readable word as a checklist. Nothing
  * is placed automatically — the user ticks what they want and chooses Text vs
- * Barcode per line, then presses Place.
+ * Barcode per word, then presses Place. Decoded barcodes stay one item.
  */
 export function ScanDialog({
   open,
@@ -106,44 +106,15 @@ export function ScanDialog({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  /** Build the checklist from a scan result — everything starts UNCHECKED. */
+  /** Build the checklist from a scan — one row per OCR word; barcodes stay whole. */
   function itemsFromResult(res: ScanResult): DetectItem[] {
-    const seen = new Set<string>()
-    const out: DetectItem[] = []
-    const add = (
-      value: string,
-      kind: 'text' | 'barcode',
-      symbology?: BarcodeSymbology,
-    ) => {
-      const v = value.trim()
-      const key = v.toUpperCase().replace(/\s+/g, ' ')
-      if (!v || seen.has(key)) return
-      seen.add(key)
-      out.push({
-        id: `d${itemSeq++}`,
-        value: v,
-        kind,
-        symbology:
-          kind === 'barcode'
-            ? coerceSymbologyForValue(v, symbology)
-            : undefined,
-        selected: false,
-      })
-    }
-    if (res.source === 'barcode' && res.text) {
-      add(
-        res.text,
-        'barcode',
-        coerceSymbologyForValue(res.text, res.symbology),
-      )
-    }
-    const lines =
-      res.lines && res.lines.length ? res.lines : res.text ? [res.text] : []
-    for (const line of lines) {
-      // Letter words stay Text; only digit-heavy lines default to Barcode.
-      add(line, looksLikeBarcodeValue(line) ? 'barcode' : 'text')
-    }
-    return out
+    return checklistItemsFromScan(res).map((item) => ({
+      id: `d${itemSeq++}`,
+      value: item.value,
+      kind: item.kind,
+      symbology: item.symbology,
+      selected: false,
+    }))
   }
 
   function applyResult(res: ScanResult) {
@@ -335,7 +306,7 @@ export function ScanDialog({
             ) : (
               <div className="scan-placeholder hint">
                 Upload a photo or use the camera. Nothing is added to the label
-                until you check the lines you want below.
+                until you check the words you want below.
               </div>
             )}
             {phase === 'scanning' && (

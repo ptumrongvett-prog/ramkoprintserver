@@ -1527,6 +1527,80 @@ console.log('\nSmoke: print payload generation')
     )
   }
 
+  console.log('\nSmoke: scan OCR word split')
+  {
+    const {
+      checklistItemsFromScan,
+      extractWordsFromLines,
+      planAssetsFromScan,
+    } = await import('../src/lib/scan.ts')
+
+    ok(
+      'HELLO BIG WORLD splits into 3 words',
+      JSON.stringify(extractWordsFromLines(['HELLO BIG WORLD'])) ===
+        JSON.stringify(['HELLO', 'BIG', 'WORLD']),
+    )
+
+    const ocrItems = checklistItemsFromScan({
+      text: 'HELLO BIG WORLD',
+      source: 'ocr',
+      lines: ['HELLO BIG WORLD'],
+    })
+    ok(
+      'OCR checklist is 3 separate text items',
+      ocrItems.length === 3 &&
+        ocrItems.every((it) => it.kind === 'text') &&
+        ocrItems.map((it) => it.value).join(' ') === 'HELLO BIG WORLD',
+      JSON.stringify(ocrItems),
+    )
+
+    const ocrAssets = planAssetsFromScan({
+      text: 'HELLO BIG WORLD',
+      source: 'ocr',
+      lines: ['HELLO BIG WORLD'],
+    })
+    ok(
+      'OCR planAssets yields 3 text assets',
+      ocrAssets.length === 3 &&
+        ocrAssets.every((a) => a.kind === 'text') &&
+        ocrAssets.map((a) => a.value).join('|') === 'HELLO|BIG|WORLD',
+      JSON.stringify(ocrAssets),
+    )
+
+    const barcodeAssets = planAssetsFromScan({
+      text: '012345678905',
+      source: 'barcode',
+      symbology: 'upca',
+      lines: ['HELLO BIG WORLD'],
+    })
+    ok(
+      'decoded barcode stays one barcode asset',
+      barcodeAssets.filter((a) => a.kind === 'barcode').length === 1 &&
+        barcodeAssets.find((a) => a.kind === 'barcode')?.value ===
+          '012345678905',
+      JSON.stringify(barcodeAssets),
+    )
+    ok(
+      'words near a barcode still split',
+      barcodeAssets.filter((a) => a.kind === 'text').map((a) => a.value).join('|') ===
+        'HELLO|BIG|WORLD',
+      JSON.stringify(barcodeAssets),
+    )
+
+    const digitLine = checklistItemsFromScan({
+      text: '123456789012',
+      source: 'ocr',
+      lines: ['123456789012'],
+    })
+    ok(
+      'digit-only OCR line stays a single barcode item',
+      digitLine.length === 1 &&
+        digitLine[0]?.kind === 'barcode' &&
+        digitLine[0]?.value === '123456789012',
+      JSON.stringify(digitLine),
+    )
+  }
+
   console.log(`\n${'—'.repeat(40)}`)
   console.log(`Passed: ${passed}, Failed: ${failed}`)
   process.exit(failed > 0 ? 1 : 0)

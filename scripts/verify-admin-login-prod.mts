@@ -121,8 +121,8 @@ async function main() {
       const uiVersion = await page.evaluate(() =>
         document.documentElement.getAttribute('data-ui-version'),
       )
-      if (uiVersion !== '8') {
-        throw new Error(`Expected data-ui-version=8 after boot, got ${uiVersion}`)
+      if (uiVersion !== '9') {
+        throw new Error(`Expected data-ui-version=9 after boot, got ${uiVersion}`)
       }
       results.push(await shot(page, '01-unknown-hash-login-screen.png'))
       await signIn(page, 'admin', ADMIN_SEED)
@@ -205,7 +205,7 @@ async function main() {
       path.join(OUT_DIR, 'RESULTS.txt'),
       [
         `Verified against ${PROD}`,
-        `data-ui-version=8`,
+        `data-ui-version=9`,
         `admin seed=${ADMIN_SEED}`,
         '',
         ...results.map((r) => `screenshot: ${r}`),
