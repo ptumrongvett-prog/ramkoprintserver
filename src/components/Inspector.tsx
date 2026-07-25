@@ -10,12 +10,10 @@ import type {
   RectElement,
   TextElement,
 } from '../types/label'
+import { FontPicker } from './FontPicker'
 import { ScanDialog } from './ScanDialog'
 import { applyStockSize, reflowDocumentSize, rotateLabelOrientation } from '../lib/applyStock'
 import {
-  FONT_FAMILIES,
-  FONT_FAMILY_GROUPS,
-  FONT_FAMILY_LABELS,
   DEFAULT_LABEL_FONT_FAMILY,
   labelForSymbology,
 } from '../lib/barcodeCatalog'
@@ -307,26 +305,15 @@ export function Inspector({
                 }
               />
             </label>
-            <label className="field-stack">
-              Font
-              <select
-                className="select"
+            <div className="field-stack">
+              <span>Font</span>
+              <FontPicker
                 value={resolveFontFamily((selected as TextElement).fontFamily)}
-                onChange={(e) =>
-                  onElementChange(selected.id, { fontFamily: e.target.value })
+                onChange={(fontFamily) =>
+                  onElementChange(selected.id, { fontFamily })
                 }
-              >
-                {FONT_FAMILY_GROUPS.map((group) => (
-                  <optgroup key={group.label} label={group.label}>
-                    {group.fonts.map((f) => (
-                      <option key={f} value={f}>
-                        {FONT_FAMILY_LABELS[f]}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
+              />
+            </div>
             <label className="field-stack">
               Size (mm)
               <input
@@ -511,6 +498,34 @@ export function Inspector({
                 onChange={(e) =>
                   onElementChange(selected.id, {
                     sourceField: e.target.value.trim() || undefined,
+                  })
+                }
+              />
+            </label>
+            <div className="field-stack">
+              <span>Font</span>
+              <FontPicker
+                value={resolveFontFamily(
+                  (selected as DateTimeElement).fontFamily,
+                )}
+                onChange={(fontFamily) =>
+                  onElementChange(selected.id, { fontFamily })
+                }
+              />
+            </div>
+            <label className="field-stack">
+              Size (mm)
+              <input
+                className="input"
+                type="number"
+                step="0.1"
+                value={round1((selected as DateTimeElement).fontSize)}
+                onChange={(e) =>
+                  onElementChange(selected.id, {
+                    fontSize: Math.max(
+                      0.8,
+                      round1(Number(e.target.value) || 1),
+                    ),
                   })
                 }
               />
@@ -938,8 +953,10 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10
 }
 
-function resolveFontFamily(family: string): string {
-  return (FONT_FAMILIES as readonly string[]).includes(family)
-    ? family
-    : DEFAULT_LABEL_FONT_FAMILY
+/**
+ * Only empty falls back. An imported family that is not in the catalog is a
+ * real choice the user made upstream, and the picker can show it as-is.
+ */
+function resolveFontFamily(family: string | undefined): string {
+  return family?.trim() || DEFAULT_LABEL_FONT_FAMILY
 }

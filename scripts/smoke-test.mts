@@ -40,7 +40,17 @@ import {
   FONT_FAMILIES,
   FONT_FAMILY_GROUPS,
   FONT_FAMILY_LABELS,
+  isCatalogFontFamily,
+  labelForFontFamily,
 } from '../src/lib/barcodeCatalog.ts'
+import { normalizeFontFamily } from '../src/lib/textMetrics.ts'
+import type {
+  BarcodeElement,
+  LabelElement,
+  LineElement,
+  RectElement,
+  TextElement,
+} from '../src/types/label.ts'
 
 let passed = 0
 let failed = 0
@@ -86,7 +96,7 @@ console.log('\nSmoke: label font catalog')
     'default font is in FONT_FAMILIES',
     (FONT_FAMILIES as readonly string[]).includes(DEFAULT_LABEL_FONT_FAMILY),
   )
-  ok('font catalog has at least 15 options', FONT_FAMILIES.length >= 15)
+  ok('font catalog has at least 25 options', FONT_FAMILIES.length >= 25)
   ok(
     'every font has a label',
     FONT_FAMILIES.every((f) => Boolean(FONT_FAMILY_LABELS[f])),
@@ -96,6 +106,37 @@ console.log('\nSmoke: label font catalog')
     'font groups cover the full catalog',
     FONT_FAMILIES.every((f) => grouped.has(f)) &&
       grouped.size === FONT_FAMILIES.length,
+  )
+  ok(
+    'no duplicate family stacks',
+    new Set(FONT_FAMILIES).size === FONT_FAMILIES.length,
+  )
+  // Two rows reading "Menlo" would look like a rendering bug in the picker.
+  const names = FONT_FAMILIES.map((f) => FONT_FAMILY_LABELS[f])
+  ok('no duplicate display names', new Set(names).size === names.length)
+  ok(
+    'group headers are Sans / Serif / Mono / Display',
+    FONT_FAMILY_GROUPS.map((g) => g.label).join(',') ===
+      'Sans,Serif,Mono,Display',
+  )
+  // The picker previews each row with the same string Konva measures with.
+  ok(
+    'every family survives quoting for canvas + preview',
+    FONT_FAMILIES.every((f) => {
+      const q = normalizeFontFamily(f)
+      return q.split(',').length === f.split(',').length && q.includes(',')
+    }),
+  )
+  ok(
+    'catalog membership check agrees with the flat list',
+    FONT_FAMILIES.every((f) => isCatalogFontFamily(f)) &&
+      !isCatalogFontFamily('Wingdings, fantasy'),
+  )
+  // Bartender imports carry families we do not ship; the picker still names them.
+  ok(
+    'imported families fall back to their primary name',
+    labelForFontFamily('"Zurich BT", Arial, sans-serif') === 'Zurich BT' &&
+      labelForFontFamily(DEFAULT_LABEL_FONT_FAMILY) === 'Inter (default)',
   )
   const blank = createDefaultDocument()
   const textEl = blank.elements.find((e) => e.type === 'text') as

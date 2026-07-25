@@ -323,7 +323,7 @@
 }
 
 .panel .field,
-.panel label.field-stack {
+.panel .field-stack {
   display: grid;
   gap: var(--space-1);
   margin-bottom: var(--space-3);
@@ -1606,6 +1606,138 @@
 
 .edit-block {
   margin-bottom: var(--space-3);
+}
+
+/* —— Font picker —— every row previews itself in its own face —— */
+.font-picker-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-h-md);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text-strong);
+  font: inherit;
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  cursor: pointer;
+}
+
+.font-picker-trigger:hover {
+  border-color: var(--color-border-strong);
+}
+
+.font-picker-trigger:focus-visible,
+.font-picker-trigger[aria-expanded='true'] {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-subtle);
+}
+
+.font-picker-current {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.font-picker-caret {
+  flex: 0 0 auto;
+  font-size: var(--text-caption);
+  color: var(--color-text-muted);
+}
+
+.font-picker-popup {
+  position: fixed;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.font-picker-search {
+  flex: 0 0 auto;
+  margin-bottom: var(--space-2);
+}
+
+.font-picker-search .input {
+  min-height: var(--control-h-sm);
+  font-size: var(--text-small);
+}
+
+.font-picker-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.font-picker-list:focus {
+  outline: none;
+}
+
+.font-picker-group-label {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  background: var(--color-surface);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.font-picker-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 34px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.font-picker-option.is-active {
+  background: var(--color-accent-subtle);
+  color: var(--color-text-strong);
+}
+
+/* Fixed px, not a token: the point is to compare faces at one common size. */
+.font-picker-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.font-picker-check {
+  flex: 0 0 auto;
+  width: 1em;
+  font-weight: var(--weight-bold);
+  color: var(--color-accent);
+}
+
+.font-picker-empty {
+  margin: 0;
+  padding: var(--space-3) var(--space-2);
+  font-size: var(--text-caption);
+  color: var(--color-text-muted);
 }
 
 .geo-details {

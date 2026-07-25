@@ -2,6 +2,20 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Font picker that previews every typeface
+
+### Changed
+- **Font control (Edit selected → Font)** is no longer a native `<select>`. A browser paints every `<option>` in the system UI font, so the grouped catalog added earlier the same day still read as one long list of look-alike names — you had to apply a font and look at the canvas to see what it was. The new `FontPicker` (`src/components/FontPicker.tsx`) renders **each row in its own typeface**, the way Google Docs and Figma do, with a type-to-filter search box, Sans / Serif / Mono / Display headers that stick while you scroll, a check on the current font, and the closed control showing the active font in its own face.
+- Keyboard and pointer complete: ↑/↓ · Home/End to move, Enter to apply, Esc to close and return focus to the trigger, Tab trapped inside while open, click-outside dismisses, `combobox`/`listbox`/`option` roles with `aria-activedescendant`. The popup is anchored `position: fixed`, so it can be wider than the narrow inspector column, flips above the trigger when there is no room below, and clamps to stay on-screen.
+
+### Added
+- **Font control for Date / time objects.** `DateTimeElement` has carried a `fontFamily` since it was introduced and both the canvas and PNG/PDF export honour it, but the inspector never exposed a way to change it — date stamps were stuck on whatever the template shipped. The Font picker and a **Size (mm)** field are now wired up there too.
+- **Ten more system faces**, taking the catalog from 19 to 29: Avenir Next, Futura, Optima, Calibri, Franklin Gothic (sans) · Cambria, Baskerville (serif) · Consolas (mono) · Rockwell Slab, Copperplate (display). All web-safe / OS-installed — nothing downloads a webfont, so offline design and print stay byte-identical.
+
+### Notes
+- `FONT_FAMILY_GROUPS` is now the single source of truth in `src/lib/barcodeCatalog.ts`; `FONT_FAMILIES` and the label map derive from it, so a family can no longer appear in the flat list and be missing from a group. Smoke test asserts no duplicate stacks, no duplicate display names, and that every family survives the quoting `textMetrics` applies before Konva measures it.
+- Windows-only faces (Calibri, Cambria, Consolas, Franklin Gothic, Segoe UI) fall back to their nearest installed sibling on macOS, so a Mac shows 22 visually distinct faces out of the 29 rows; a Windows station resolves more of them.
+
 ## 2026-07-25 — Reload shop pack on demand
 
 ### Added

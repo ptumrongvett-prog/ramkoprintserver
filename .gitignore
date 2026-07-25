@@ -21,6 +21,9 @@ dist-ssr
 firebase-debug.log
 .firebase/
 
+# Local screenshot / probe scratch
+tmp/
+
 # Editor / OS
 .vscode/*
 !.vscode/extensions.json

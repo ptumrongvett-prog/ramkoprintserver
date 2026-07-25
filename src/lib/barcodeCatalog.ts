@@ -109,61 +109,16 @@ export function labelForSymbology(id: BarcodeSymbology): string {
 export const DEFAULT_LABEL_FONT_FAMILY =
   'Inter, SF Pro Text, system-ui, sans-serif' as const
 
-export const FONT_FAMILIES = [
-  // Sans
-  DEFAULT_LABEL_FONT_FAMILY,
-  'Helvetica, Arial, sans-serif',
-  'Arial, Helvetica, sans-serif',
-  'Verdana, Geneva, sans-serif',
-  'Tahoma, Geneva, sans-serif',
-  'Trebuchet MS, Helvetica, sans-serif',
-  'Gill Sans, Gill Sans MT, Calibri, sans-serif',
-  'Segoe UI, system-ui, sans-serif',
-  'SF Pro Text, system-ui, sans-serif',
-  'Arial Narrow, Helvetica Condensed, sans-serif',
-  // Serif
-  'Times New Roman, Times, serif',
-  'Georgia, Times, serif',
-  'Palatino Linotype, Book Antiqua, Palatino, serif',
-  'Garamond, Baskerville, Times New Roman, serif',
-  // Mono
-  'Courier New, Courier, monospace',
-  'Menlo, Monaco, Consolas, Liberation Mono, monospace',
-  'Lucida Console, Monaco, monospace',
-  // Display / condensed
-  'Impact, Haettenschweiler, Arial Black, sans-serif',
-  'Arial Black, Gadget, sans-serif',
-] as const
-
-export type FontFamilyOption = (typeof FONT_FAMILIES)[number]
-
-export const FONT_FAMILY_LABELS: Record<FontFamilyOption, string> = {
-  [DEFAULT_LABEL_FONT_FAMILY]: 'Inter (default)',
-  'Helvetica, Arial, sans-serif': 'Helvetica',
-  'Arial, Helvetica, sans-serif': 'Arial',
-  'Verdana, Geneva, sans-serif': 'Verdana',
-  'Tahoma, Geneva, sans-serif': 'Tahoma',
-  'Trebuchet MS, Helvetica, sans-serif': 'Trebuchet MS',
-  'Gill Sans, Gill Sans MT, Calibri, sans-serif': 'Gill Sans',
-  'Segoe UI, system-ui, sans-serif': 'Segoe UI',
-  'SF Pro Text, system-ui, sans-serif': 'SF Pro Text',
-  'Arial Narrow, Helvetica Condensed, sans-serif': 'Arial Narrow',
-  'Times New Roman, Times, serif': 'Times New Roman',
-  'Georgia, Times, serif': 'Georgia',
-  'Palatino Linotype, Book Antiqua, Palatino, serif': 'Palatino',
-  'Garamond, Baskerville, Times New Roman, serif': 'Garamond',
-  'Courier New, Courier, monospace': 'Courier New',
-  'Menlo, Monaco, Consolas, Liberation Mono, monospace': 'Menlo / Monaco / Consolas',
-  'Lucida Console, Monaco, monospace': 'Lucida Console',
-  'Impact, Haettenschweiler, Arial Black, sans-serif': 'Impact',
-  'Arial Black, Gadget, sans-serif': 'Arial Black',
-}
-
-/** Grouped for the Font <select> optgroups. */
-export const FONT_FAMILY_GROUPS: ReadonlyArray<{
-  label: string
-  fonts: readonly FontFamilyOption[]
-}> = [
+/**
+ * The one catalog every font picker reads from. Groups are the source of
+ * truth; the flat list and the label map are derived so a family can never
+ * appear in one and be missing from the other.
+ *
+ * Every stack is web-safe / system-installed on purpose — the designer has to
+ * keep working offline and a downloaded webfont that fails to arrive would
+ * silently reflow a label that was already approved for print.
+ */
+const FONT_GROUP_DEFS = [
   {
     label: 'Sans',
     fonts: [
@@ -176,6 +131,11 @@ export const FONT_FAMILY_GROUPS: ReadonlyArray<{
       'Gill Sans, Gill Sans MT, Calibri, sans-serif',
       'Segoe UI, system-ui, sans-serif',
       'SF Pro Text, system-ui, sans-serif',
+      'Avenir Next, Avenir, Segoe UI, sans-serif',
+      'Futura, Trebuchet MS, Century Gothic, sans-serif',
+      'Optima, Candara, Calibri, sans-serif',
+      'Calibri, Candara, Segoe UI, sans-serif',
+      'Franklin Gothic Medium, Arial Narrow, Arial, sans-serif',
       'Arial Narrow, Helvetica Condensed, sans-serif',
     ],
   },
@@ -184,7 +144,9 @@ export const FONT_FAMILY_GROUPS: ReadonlyArray<{
     fonts: [
       'Times New Roman, Times, serif',
       'Georgia, Times, serif',
+      'Cambria, Georgia, serif',
       'Palatino Linotype, Book Antiqua, Palatino, serif',
+      'Baskerville, Palatino, Georgia, serif',
       'Garamond, Baskerville, Times New Roman, serif',
     ],
   },
@@ -192,6 +154,7 @@ export const FONT_FAMILY_GROUPS: ReadonlyArray<{
     label: 'Mono',
     fonts: [
       'Courier New, Courier, monospace',
+      'Consolas, Menlo, Liberation Mono, monospace',
       'Menlo, Monaco, Consolas, Liberation Mono, monospace',
       'Lucida Console, Monaco, monospace',
     ],
@@ -201,6 +164,67 @@ export const FONT_FAMILY_GROUPS: ReadonlyArray<{
     fonts: [
       'Impact, Haettenschweiler, Arial Black, sans-serif',
       'Arial Black, Gadget, sans-serif',
+      'Rockwell, Rockwell Nova, Courier Bold, Georgia, serif',
+      'Copperplate, Copperplate Gothic Light, Optima, sans-serif',
     ],
   },
-]
+] as const
+
+export type FontFamilyOption =
+  (typeof FONT_GROUP_DEFS)[number]['fonts'][number]
+
+export type FontFamilyGroup = {
+  label: string
+  fonts: readonly FontFamilyOption[]
+}
+
+/** Grouped for the font picker's section headers. */
+export const FONT_FAMILY_GROUPS: readonly FontFamilyGroup[] = FONT_GROUP_DEFS
+
+/** Flat catalog in group order. */
+export const FONT_FAMILIES: readonly FontFamilyOption[] =
+  FONT_GROUP_DEFS.flatMap((g) => g.fonts as readonly FontFamilyOption[])
+
+export const FONT_FAMILY_LABELS: Record<FontFamilyOption, string> = {
+  [DEFAULT_LABEL_FONT_FAMILY]: 'Inter (default)',
+  'Helvetica, Arial, sans-serif': 'Helvetica',
+  'Arial, Helvetica, sans-serif': 'Arial',
+  'Verdana, Geneva, sans-serif': 'Verdana',
+  'Tahoma, Geneva, sans-serif': 'Tahoma',
+  'Trebuchet MS, Helvetica, sans-serif': 'Trebuchet MS',
+  'Gill Sans, Gill Sans MT, Calibri, sans-serif': 'Gill Sans',
+  'Segoe UI, system-ui, sans-serif': 'Segoe UI',
+  'SF Pro Text, system-ui, sans-serif': 'SF Pro Text',
+  'Avenir Next, Avenir, Segoe UI, sans-serif': 'Avenir Next',
+  'Futura, Trebuchet MS, Century Gothic, sans-serif': 'Futura',
+  'Optima, Candara, Calibri, sans-serif': 'Optima',
+  'Calibri, Candara, Segoe UI, sans-serif': 'Calibri',
+  'Franklin Gothic Medium, Arial Narrow, Arial, sans-serif': 'Franklin Gothic',
+  'Arial Narrow, Helvetica Condensed, sans-serif': 'Arial Narrow',
+  'Times New Roman, Times, serif': 'Times New Roman',
+  'Georgia, Times, serif': 'Georgia',
+  'Cambria, Georgia, serif': 'Cambria',
+  'Palatino Linotype, Book Antiqua, Palatino, serif': 'Palatino',
+  'Baskerville, Palatino, Georgia, serif': 'Baskerville',
+  'Garamond, Baskerville, Times New Roman, serif': 'Garamond',
+  'Courier New, Courier, monospace': 'Courier New',
+  'Consolas, Menlo, Liberation Mono, monospace': 'Consolas',
+  'Menlo, Monaco, Consolas, Liberation Mono, monospace': 'Menlo / Monaco',
+  'Lucida Console, Monaco, monospace': 'Lucida Console',
+  'Impact, Haettenschweiler, Arial Black, sans-serif': 'Impact',
+  'Arial Black, Gadget, sans-serif': 'Arial Black',
+  'Rockwell, Rockwell Nova, Courier Bold, Georgia, serif': 'Rockwell Slab',
+  'Copperplate, Copperplate Gothic Light, Optima, sans-serif': 'Copperplate',
+}
+
+/** Catalog label for a family, or the primary family name if it is imported. */
+export function labelForFontFamily(family: string): string {
+  const known = FONT_FAMILY_LABELS[family as FontFamilyOption]
+  if (known) return known
+  const first = family.split(',')[0]?.trim().replace(/^["']|["']$/g, '')
+  return first || family
+}
+
+export function isCatalogFontFamily(family: string): boolean {
+  return Boolean(FONT_FAMILY_LABELS[family as FontFamilyOption])
+}
