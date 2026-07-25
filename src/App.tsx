@@ -848,6 +848,15 @@ export default function App() {
     setStatus('No photo yet — right-click an image and Cut/Copy photo first')
   }
 
+  /** Clipboard elements first; else cut/copied / Template photo. */
+  function paste(at?: { x: number; y: number }) {
+    if (clipboard.length) {
+      pasteElement(at)
+      return
+    }
+    pastePhoto(at)
+  }
+
   /** First image src from selection, then clipboard (after copy/cut). */
   function imageSrcForConvert(
     preferId?: string | null,
@@ -1073,7 +1082,7 @@ export default function App() {
       }
       if (mod && e.key === 'v') {
         e.preventDefault()
-        pasteElement(pasteAtRef.current ?? undefined)
+        paste(pasteAtRef.current ?? undefined)
         return
       }
       if (mod && e.key === 'd') {
@@ -1298,9 +1307,7 @@ export default function App() {
     ? (doc.elements.find((e) => e.id === canvasMenu.elementId) ?? null)
     : null
   const menuIsPhoto = menuEl?.type === 'image' && Boolean(menuEl.src)
-  const photoAvailable =
-    clipboard.some((e) => e.type === 'image' && Boolean(e.src)) ||
-    Boolean(doc.photos?.length)
+  const canPaste = clipboard.length > 0 || Boolean(doc.photos?.length)
 
   if (needsLogin) {
     return <LoginGate onLoggedIn={handleLoggedIn} />
@@ -1551,7 +1558,7 @@ export default function App() {
         <section className="canvas-column" aria-label="Label canvas">
           <CanvasToolbar
             history={history}
-            hasClipboard={clipboard.length > 0}
+            hasClipboard={canPaste}
             hasSelection={hasSelection}
             multiSelect={selectedIds.length >= 2}
             selectionLabel={selectionLabel}
@@ -1581,7 +1588,7 @@ export default function App() {
             onCopy={() => copySelected()}
             onCut={() => cutSelected()}
             onDuplicate={duplicateSelected}
-            onPaste={() => pasteElement()}
+            onPaste={() => paste()}
             onDelete={deleteSelected}
             onAlign={alignSelection}
             onToggleSnap={() => setSnapOn((v) => !v)}
@@ -1904,25 +1911,13 @@ export default function App() {
           <button
             type="button"
             className="cm-item"
-            disabled={!clipboard.length}
+            disabled={!canPaste}
             onClick={() => {
-              pasteElement({ x: canvasMenu.xMm, y: canvasMenu.yMm })
+              paste({ x: canvasMenu.xMm, y: canvasMenu.yMm })
               setCanvasMenu(null)
             }}
           >
-            Paste here
-          </button>
-          <button
-            type="button"
-            className="cm-item"
-            disabled={!photoAvailable}
-            title="Paste the clipboard photo, or the latest Template photo"
-            onClick={() => {
-              pastePhoto({ x: canvasMenu.xMm, y: canvasMenu.yMm })
-              setCanvasMenu(null)
-            }}
-          >
-            Paste photo here
+            Paste
           </button>
         </ContextMenu>
       )}
