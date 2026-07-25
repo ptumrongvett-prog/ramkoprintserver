@@ -10,11 +10,36 @@
 | UI standard | `RAMKO-UI-DEFAULTS.md` (kit copied into `src/styles/` + logo) |
 | Full research plan | `PLAN.md` |
 | Change log | `CHANGELOG.md` |
-| Date of this note | **2026-07-24** |
-| Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors, Drive `appDataFolder` encrypted full backup (phase 2) |
+| Date of this note | **2026-07-25** |
+| Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors, Drive `appDataFolder` encrypted full backup (phase 2). Export still squeezes overflowing text via `maxWidth` (chars kept, can look condensed). |
 | Accountability | Local audit + optional **HTTP audit sync** + **master relay** (mandatory shared serials when URL set) + optional **Google Sheets** research-audit backup (admin). Password lock **on by default**; seeded users admin/peter/pear. SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
 
 > **Training / how-to:** use **[USER-GUIDE.md](./USER-GUIDE.md)**. This STATUS file stays the source of truth for what’s done, what’s missing, and live tunnel URLs. Seed passwords are **not** published here.
+
+---
+
+## 2026-07-25 — Session log (worked / didn’t)
+
+Live UI: **https://a1-ramko-ai-agent.web.app** · `data-ui-version` progressed through the day (currently **11+** in `index.html`). Detail for shipped features also in **[CHANGELOG.md](./CHANGELOG.md)**.
+
+### Worked (shipped / verified)
+
+- **Text clipping fix** (`47f8d98`) — Konva was dropping the last character (`INPUT`→`INPU`, `WORDS`→`WORD`). Root cause: width measured at 100px then scaled; glyph rounding made the box too narrow, and a fixed Konva `width` hard-clips overflow. Fix: measure at real paint size; single-line text gets **no** fixed width.
+- **Font catalog** (`7984f40`) then real **FontPicker** with live typeface previews, **29 fonts** (`632cbfa`). Closed control shows the active face; list rows render in their own typeface.
+- **Admin seed rotated** via versioned one-shot (`028d64f` / `8c77242`, after failed first attempt `9afaf6e`) — `ADMIN_PASSWORD_ROTATION` force-sets only the `admin` hash to the current seed when the station is behind; other accounts untouched. Ask John / see `SEED_USERS` in `accessControl.ts` (not published here). Forgot-password restore still reseeds from those defaults.
+- **OCR Select-all → one asset per word** (`b3cab4b`) — checklist/placer tokenize by whitespace; barcodes stay whole.
+- **OCR checklist kind bulk** (`730de1c`) — changing Text/Barcode on any checked row updates **all** checked rows (value edits stay per-row).
+- **Canvas multi-select Edit Selected** (`b68f510` / `8b62727`) — Bold / font / size / text (and other shared props) apply to **every** selected object; one undo step; live-site Playwright proof.
+- Also today (see CHANGELOG): default shop pack + size folders, Smart OCR pipeline, cloud Controlled serials (Firestore), protected Sheet backup, Cut/Copy photo crop, blank-area paste, etc.
+
+### Didn’t work / false starts / caveats
+
+- **First admin password change looked deployed but login failed** — rotation only rewrote the hash if it matched known retired seeds; John’s stored hash didn’t match, so the seed update never applied. Fixed by versioned one-shot rotation (ignore prior hash).
+- **Misread “select all words → bold/text applies to all”** as OCR checklist bulk-kind. Real ask was **canvas multi-select inspector**. OCR kind-bulk stayed as a separate useful feature; canvas fan-out shipped after the clarification.
+- **Wrong first theory on missing “t”** — blamed OCR/box-width; real bug was Konva Text fixed-width truncation from scaled font metrics.
+- **Export still squeezes** overflowing text via `maxWidth` — characters are not lost, but print can look condensed. Left alone on purpose.
+- **Inter not bundled** — falls back to SF Pro / system. Some catalog faces are OS-specific (Windows-only names look identical on Mac).
+- **Passwords live in browser `localStorage` per origin** — Firebase (`web.app`) and `localhost` are separate user stores; rotating the seed on prod does not change a local-dev login until that origin runs the rotation / reseed.
 
 ---
 
@@ -368,7 +393,10 @@ npm run test:relay   # boots a relay, proves 50 parallel allocations never dupli
 | TCP/watch/API in browser only | Need Tauri |
 | No real printer verified | ZPL/TSPL generated, not hardware-validated — do not demo live print until TCP/OS driver works on your Zebra |
 | Zebra `.exe` drivers | EULA-gated on zebra.com — app links to official pages only; run `./scripts/check-zebra-links.sh` |
-| Login / lock | Lock defaults ON; seeded `admin` / `peter` / `pear` (passwords only in `SEED_USERS` / ask John — not published in docs). Lost password → sign-in screen has **Forgot password — restore default accounts**; admins set any password in **Govern → Advanced** |
+| Login / lock | Lock defaults ON; seeded `admin` / `peter` / `pear` (passwords only in `SEED_USERS` / ask John — not published in docs). Lost password → sign-in screen has **Forgot password — restore default accounts**; admins set any password in **Govern → Advanced**. Admin standing-seed pushes use `ADMIN_PASSWORD_ROTATION` (versioned one-shot) |
+| Passwords per origin | `localStorage` users are **per browser origin** — https://a1-ramko-ai-agent.web.app ≠ `localhost:1420` |
+| Export text squeeze | PNG/PDF/export can still condense overflowing runs via `maxWidth` (chars kept). Canvas single-line clipping fixed 2026-07-25 |
+| Font catalog | Inter not bundled (system fallback). Windows-only faces look identical on Mac |
 | Accountability scope | Print/reprint write Govern audit; serials when master-linked live in `ramko-state.json` on the relay |
 | Some symbologies → ZPL fallback | Unsupported natives may emit ^BC Code128 of resolved text |
 | Italic/underline in ZPL | Preview/PNG/PDF only |

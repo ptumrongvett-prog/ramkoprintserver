@@ -2,6 +2,8 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+**2026-07-25 session (worked + false starts):** skim **[STATUS.md → 2026-07-25 Session log](./STATUS.md#2026-07-25--session-log-worked--didnt)** — Konva last-char clip, FontPicker (29), admin versioned rotation, OCR per-word + kind-bulk, canvas multi-select Edit Selected; plus honest “didn’t work” notes.
+
 ## 2026-07-25 — Edit selected writes to every selected object
 
 ### Fixed
