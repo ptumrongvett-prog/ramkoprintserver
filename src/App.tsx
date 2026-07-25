@@ -53,6 +53,7 @@ import {
 } from './lib/import'
 import { ensureDefaultLabelPack } from './lib/seedDefaultPack'
 import { coerceSymbologyForValue, type DetectedAsset } from './lib/scan'
+import { cropImageNormToDataUrl } from './lib/cropImage'
 import { ImportPicker } from './components/ImportPicker'
 import type { ActiveLibrarySource, TemplateFolder } from './lib/templateLibrary'
 import {
@@ -121,6 +122,11 @@ export default function App() {
     () => restored.meta.leftTab ?? 'design',
   )
   const [clipboard, setClipboard] = useState<LabelElement[]>([])
+  /** Cut/Copy photo → drag a square on the image to crop that region. */
+  const [photoCrop, setPhotoCrop] = useState<{
+    mode: 'cut' | 'copy'
+    elementId: string
+  } | null>(null)
   const [canvasMenu, setCanvasMenu] = useState<{
     clientX: number
     clientY: number
@@ -577,6 +583,7 @@ export default function App() {
   }
 
   function copySelected(id?: string | null) {
+    setPhotoCrop(null)
     const ids =
       id && !selectedIds.includes(id) ? [id] : selectedIds.length ? selectedIds : id ? [id] : []
     const els = ids
@@ -604,6 +611,7 @@ export default function App() {
 
   /** Cut = copy then delete selection (images keep src on the clipboard). */
   function cutSelected(id?: string | null) {
+    setPhotoCrop(null)
     const ids =
       id && !selectedIds.includes(id) ? [id] : selectedIds.length ? selectedIds : id ? [id] : []
     const els = ids
@@ -629,6 +637,81 @@ export default function App() {
           ? `Cut ${els.length} objects`
           : 'Cut',
     )
+  }
+
+  /** Enter simple crop mode: drag a square on the photo to cut/copy that region. */
+  function startPhotoCrop(mode: 'cut' | 'copy', elementId: string) {
+    const el = doc.elements.find((e) => e.id === elementId)
+    if (!el || el.type !== 'image' || !el.src) {
+      setStatus('Select a photo first')
+      return
+    }
+    setSelectedIds([elementId])
+    setPhotoCrop({ mode, elementId })
+    setStatus(
+      mode === 'cut'
+        ? 'Drag a square on the photo to cut — Esc cancels'
+        : 'Drag a square on the photo to copy — Esc cancels',
+    )
+  }
+
+  /** Crop the drawn square from the photo → clipboard + Template photos. */
+  async function applyPhotoCrop(info: {
+    elementId: string
+    mode: 'cut' | 'copy'
+    rectMm: { x: number; y: number; w: number; h: number }
+  }) {
+    const el = doc.elements.find((e) => e.id === info.elementId)
+    if (!el || el.type !== 'image' || !el.src) {
+      setPhotoCrop(null)
+      setStatus('Photo missing — crop cancelled')
+      return
+    }
+    try {
+      const nw = el.w > 0 ? el.w : 1
+      const nh = el.h > 0 ? el.h : 1
+      const dataUrl = await cropImageNormToDataUrl(el.src, {
+        x: (info.rectMm.x - el.x) / nw,
+        y: (info.rectMm.y - el.y) / nh,
+        w: info.rectMm.w / nw,
+        h: info.rectMm.h / nh,
+      })
+
+      const cropped: Extract<LabelElement, { type: 'image' }> = {
+        ...structuredClone(el),
+        id: newId('el'),
+        src: dataUrl,
+        name: el.name ? `${el.name} crop` : 'Cropped photo',
+        x: info.rectMm.x,
+        y: info.rectMm.y,
+        w: info.rectMm.w,
+        h: info.rectMm.h,
+      }
+
+      setClipboard([structuredClone(cropped)])
+      setDoc((d) => {
+        let next = withPhotoAssets(d, [cropped])
+        if (info.mode === 'cut') {
+          next = {
+            ...next,
+            elements: next.elements.filter((e) => e.id !== info.elementId),
+          }
+        }
+        return next
+      })
+      if (info.mode === 'cut') {
+        setSelectedIds((cur) => cur.filter((id) => id !== info.elementId))
+      }
+      setPhotoCrop(null)
+      setStatus(
+        info.mode === 'cut'
+          ? 'Cut square — saved to Template photos · Paste (⌘V) to place'
+          : 'Copied square — saved to Template photos · Paste (⌘V) any time',
+      )
+    } catch (err) {
+      setPhotoCrop(null)
+      setStatus(err instanceof Error ? err.message : 'Could not crop photo')
+    }
   }
 
   function pasteElement(at?: { x: number; y: number }) {
@@ -1474,6 +1557,14 @@ export default function App() {
             onCanvasMenu={(info) => setCanvasMenu(info)}
             onDeleteSelected={() => deleteSelected()}
             onStatus={setStatus}
+            photoCrop={photoCrop}
+            onPhotoCrop={(info) => {
+              void applyPhotoCrop(info)
+            }}
+            onCancelPhotoCrop={() => {
+              setPhotoCrop(null)
+              setStatus('Crop cancelled')
+            }}
           />
         </section>
 
@@ -1624,7 +1715,7 @@ export default function App() {
                 type="button"
                 className="cm-item cm-item-strong"
                 onClick={() => {
-                  cutSelected(canvasMenu.elementId)
+                  startPhotoCrop('cut', canvasMenu.elementId!)
                   setCanvasMenu(null)
                 }}
               >
@@ -1634,14 +1725,14 @@ export default function App() {
                 type="button"
                 className="cm-item cm-item-strong"
                 onClick={() => {
-                  copySelected(canvasMenu.elementId)
+                  startPhotoCrop('copy', canvasMenu.elementId!)
                   setCanvasMenu(null)
                 }}
               >
                 Copy photo
               </button>
               <div className="cm-note">
-                Saves to Template photos (Build tab) — paste back any time
+                Then drag a square on the photo — Esc cancels · ⌘X/⌘C cuts the whole photo
               </div>
             </>
           )}

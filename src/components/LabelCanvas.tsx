@@ -301,6 +301,18 @@ type Props = {
   onDeleteSelected?: () => void
   /** Status bar messages (marquee hint, etc.). */
   onStatus?: (msg: string) => void
+  /**
+   * After Cut photo / Copy photo: drag a square on the target image to crop
+   * that region onto the clipboard immediately.
+   */
+  photoCrop?: { mode: 'cut' | 'copy'; elementId: string } | null
+  onPhotoCrop?: (info: {
+    elementId: string
+    mode: 'cut' | 'copy'
+    /** Crop rectangle in label mm (clamped to the image). */
+    rectMm: { x: number; y: number; w: number; h: number }
+  }) => void
+  onCancelPhotoCrop?: () => void
 }
 
 function useHtmlImage(src: string) {
@@ -332,9 +344,11 @@ function ImageNode({
   snapMm,
   selectionStrokeWidth = 1.5,
   draggable = true,
+  cropActive = false,
   onSelect,
   onChange,
   onContextMenu,
+  onCropMouseDown,
   onDragStartExtra,
   onDragMoveExtra,
   onDragEndPos,
@@ -345,9 +359,12 @@ function ImageNode({
   snapMm: number
   selectionStrokeWidth?: number
   draggable?: boolean
+  /** When true, drag draws a crop square instead of moving the image. */
+  cropActive?: boolean
   onSelect: (additive?: boolean) => void
   onChange: (patch: Partial<ImageElement>) => void
   onContextMenu?: (e: Konva.KonvaEventObject<PointerEvent>) => void
+  onCropMouseDown?: (e: Konva.KonvaEventObject<MouseEvent>) => void
   onDragStartExtra?: () => void
   onDragMoveExtra?: (e: Konva.KonvaEventObject<DragEvent>) => void
   onDragEndPos?: (e: Konva.KonvaEventObject<DragEvent>) => void
@@ -363,21 +380,42 @@ function ImageNode({
       height={mmToPx(element.h)}
       rotation={element.rotation || 0}
       opacity={opacity}
-      draggable={draggable}
+      draggable={draggable && !cropActive}
       stroke={
-        selected
+        cropActive
           ? SELECTION_STROKE
-          : element.src
-            ? undefined
-            : tokenColor('--color-text-muted', '#9A9A9A')
+          : selected
+            ? SELECTION_STROKE
+            : element.src
+              ? undefined
+              : tokenColor('--color-text-muted', '#9A9A9A')
       }
-      strokeWidth={selected ? selectionStrokeWidth : element.src ? 0 : 1.5}
-      dash={element.src ? undefined : [6, 4]}
+      strokeWidth={
+        cropActive || selected ? selectionStrokeWidth : element.src ? 0 : 1.5
+      }
+      dash={cropActive ? [8, 5] : element.src ? undefined : [6, 4]}
       onMouseDown={(e) => {
         e.cancelBubble = true
+        if (cropActive && onCropMouseDown) {
+          onCropMouseDown(e as Konva.KonvaEventObject<MouseEvent>)
+          return
+        }
         onSelect(e.evt.shiftKey)
       }}
-      onTap={() => onSelect(false)}
+      onMouseEnter={(e) => {
+        if (!cropActive) return
+        const c = e.target.getStage()?.container()
+        if (c) c.style.cursor = 'crosshair'
+      }}
+      onMouseLeave={(e) => {
+        if (!cropActive) return
+        const c = e.target.getStage()?.container()
+        if (c) c.style.cursor = ''
+      }}
+      onTap={() => {
+        if (cropActive) return
+        onSelect(false)
+      }}
       onDragStart={() => {
         onDragStartExtra?.()
       }}
@@ -522,6 +560,9 @@ export function LabelCanvas({
   onCanvasMenu,
   onDeleteSelected,
   onStatus,
+  photoCrop = null,
+  onPhotoCrop,
+  onCancelPhotoCrop,
 }: Props) {
   const trRef = useRef<Konva.Transformer>(null)
   const stageRef = useRef<Konva.Stage>(null)
@@ -547,6 +588,26 @@ export function LabelCanvas({
     prevCursor: string
   } | null>(null)
   const marqueeListeners = useRef<{
+    onMove: (ev: MouseEvent) => void
+    onUp: (ev: MouseEvent) => void
+  } | null>(null)
+  /** Crop marquee while Cut/Copy photo mode is active. */
+  const [photoCropMm, setPhotoCropMm] = useState<{
+    x0: number
+    y0: number
+    x1: number
+    y1: number
+  } | null>(null)
+  const photoCropDrag = useRef<{
+    elementId: string
+    mode: 'cut' | 'copy'
+    bounds: { x: number; y: number; w: number; h: number }
+    startClient: { x: number; y: number }
+    start: { xMm: number; yMm: number }
+    active: boolean
+    prevCursor: string
+  } | null>(null)
+  const photoCropListeners = useRef<{
     onMove: (ev: MouseEvent) => void
     onUp: (ev: MouseEvent) => void
   } | null>(null)
@@ -589,9 +650,139 @@ export function LabelCanvas({
     restoreMarqueeCursor(drag.prevCursor)
   }
 
+  function detachPhotoCropListeners() {
+    const listeners = photoCropListeners.current
+    if (!listeners) return
+    window.removeEventListener('mousemove', listeners.onMove)
+    window.removeEventListener('mouseup', listeners.onUp)
+    photoCropListeners.current = null
+  }
+
+  function cancelPhotoCropDrag() {
+    const drag = photoCropDrag.current
+    if (!drag) return
+    detachPhotoCropListeners()
+    photoCropDrag.current = null
+    setPhotoCropMm(null)
+    restoreMarqueeCursor(drag.prevCursor)
+  }
+
+  function clampToBounds(
+    xMm: number,
+    yMm: number,
+    bounds: { x: number; y: number; w: number; h: number },
+  ) {
+    return {
+      xMm: Math.min(Math.max(xMm, bounds.x), bounds.x + bounds.w),
+      yMm: Math.min(Math.max(yMm, bounds.y), bounds.y + bounds.h),
+    }
+  }
+
+  function finishPhotoCrop(clientX: number, clientY: number) {
+    const drag = photoCropDrag.current
+    detachPhotoCropListeners()
+    photoCropDrag.current = null
+    setPhotoCropMm(null)
+    if (drag) restoreMarqueeCursor(drag.prevCursor)
+    if (!drag || !editable || !onPhotoCrop) return
+
+    if (!drag.active) {
+      // Tiny click — stay in crop mode (status already shows the hint).
+      return
+    }
+
+    const end = clampToBounds(
+      pointerToMm(clientX, clientY).xMm,
+      pointerToMm(clientX, clientY).yMm,
+      drag.bounds,
+    )
+    const x0 = Math.min(drag.start.xMm, end.xMm)
+    const y0 = Math.min(drag.start.yMm, end.yMm)
+    const x1 = Math.max(drag.start.xMm, end.xMm)
+    const y1 = Math.max(drag.start.yMm, end.yMm)
+    const w = x1 - x0
+    const h = y1 - y0
+    // Ignore hairline crops.
+    if (w < 0.5 || h < 0.5) return
+
+    onPhotoCrop({
+      elementId: drag.elementId,
+      mode: drag.mode,
+      rectMm: { x: x0, y: y0, w, h },
+    })
+  }
+
+  function beginPhotoCrop(
+    e: Konva.KonvaEventObject<MouseEvent>,
+    el: ImageElement,
+    mode: 'cut' | 'copy',
+  ) {
+    if (!editable || e.evt.button !== 0) return
+    e.cancelBubble = true
+    e.evt.preventDefault()
+    cancelMarquee()
+
+    const stage = stageRef.current
+    const container = stage?.container()
+    const prevCursor = container?.style.cursor ?? ''
+    const bounds = { x: el.x, y: el.y, w: el.w, h: el.h }
+    const raw = pointerToMm(e.evt.clientX, e.evt.clientY)
+    const start = clampToBounds(raw.xMm, raw.yMm, bounds)
+    photoCropDrag.current = {
+      elementId: el.id,
+      mode,
+      bounds,
+      startClient: { x: e.evt.clientX, y: e.evt.clientY },
+      start,
+      active: false,
+      prevCursor,
+    }
+    if (container) container.style.cursor = 'crosshair'
+
+    const onMove = (ev: MouseEvent) => {
+      const drag = photoCropDrag.current
+      if (!drag) return
+      const dist = Math.hypot(
+        ev.clientX - drag.startClient.x,
+        ev.clientY - drag.startClient.y,
+      )
+      if (!drag.active) {
+        if (dist < MARQUEE_MIN_PX) return
+        drag.active = true
+      }
+      const end = clampToBounds(
+        pointerToMm(ev.clientX, ev.clientY).xMm,
+        pointerToMm(ev.clientX, ev.clientY).yMm,
+        drag.bounds,
+      )
+      setPhotoCropMm({
+        x0: Math.min(drag.start.xMm, end.xMm),
+        y0: Math.min(drag.start.yMm, end.yMm),
+        x1: Math.max(drag.start.xMm, end.xMm),
+        y1: Math.max(drag.start.yMm, end.yMm),
+      })
+    }
+    const onUp = (ev: MouseEvent) => {
+      finishPhotoCrop(ev.clientX, ev.clientY)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    photoCropListeners.current = { onMove, onUp }
+  }
+
   useEffect(() => {
     function onEsc(e: KeyboardEvent) {
       if (e.key !== 'Escape') return
+      if (photoCropDrag.current) {
+        e.preventDefault()
+        cancelPhotoCropDrag()
+        return
+      }
+      if (photoCrop) {
+        e.preventDefault()
+        onCancelPhotoCrop?.()
+        return
+      }
       if (marqueeDrag.current) {
         e.preventDefault()
         cancelMarquee()
@@ -601,7 +792,14 @@ export function LabelCanvas({
     }
     window.addEventListener('keydown', onEsc)
     return () => window.removeEventListener('keydown', onEsc)
-  }, [])
+  }, [photoCrop, onCancelPhotoCrop])
+
+  // Clear in-progress crop rect if mode is dismissed from App.
+  useEffect(() => {
+    if (!photoCrop) {
+      cancelPhotoCropDrag()
+    }
+  }, [photoCrop])
 
   useEffect(() => {
     const el = wrapRef.current
@@ -673,7 +871,7 @@ export function LabelCanvas({
     const stage = stageRef.current
     const tr = trRef.current
     if (!stage || !tr) return
-    if (!selectedIds.length || !editable) {
+    if (!selectedIds.length || !editable || photoCrop) {
       tr.nodes([])
       tr.getLayer()?.batchDraw()
       return
@@ -688,7 +886,7 @@ export function LabelCanvas({
       })
     tr.nodes(nodes)
     tr.getLayer()?.batchDraw()
-  }, [selectedIds, doc.elements, z, editable])
+  }, [selectedIds, doc.elements, z, editable, photoCrop])
 
   function pointerToMm(clientX: number, clientY: number): { xMm: number; yMm: number } {
     const stage = stageRef.current
@@ -747,6 +945,8 @@ export function LabelCanvas({
   function beginMarquee(e: Konva.KonvaEventObject<MouseEvent>) {
     // Left button only — ignore middle/right (context menu uses right-click).
     if (!editable || e.evt.button !== 0) return
+    // Cut/Copy photo crop mode owns the pointer — don't start a select marquee.
+    if (photoCrop) return
     e.cancelBubble = true
     e.evt.preventDefault()
 
@@ -1251,6 +1451,8 @@ export function LabelCanvas({
                 }
 
                 if (el.type === 'image') {
+                  const cropping =
+                    Boolean(photoCrop) && photoCrop!.elementId === el.id
                   return (
                     <ImageNode
                       key={el.id}
@@ -1259,11 +1461,18 @@ export function LabelCanvas({
                       opacity={opacity}
                       snapMm={snapMm}
                       selectionStrokeWidth={selectionStrokeWidth}
-                      draggable={drag}
+                      draggable={drag && !photoCrop}
+                      cropActive={cropping}
                       onSelect={(additive) =>
                         selectOnPointer(el.id, additive)
                       }
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
+                      onCropMouseDown={
+                        cropping
+                          ? (e) =>
+                              beginPhotoCrop(e, el, photoCrop!.mode)
+                          : undefined
+                      }
                       onChange={(patch) => onUpdateElement(el.id, patch)}
                       onDragStartExtra={() => {
                         if (!selectedSet.has(el.id)) onSelect(el.id)
@@ -1450,6 +1659,21 @@ export function LabelCanvas({
                   // Keep stroke ~1 CSS px crisp at any zoom (stage is scaled by z).
                   strokeWidth={1 / z}
                   dash={[6 / z, 4 / z]}
+                  perfectDrawEnabled={false}
+                  listening={false}
+                />
+              )}
+
+              {photoCropMm && (
+                <Rect
+                  x={mmToPx(photoCropMm.x0)}
+                  y={mmToPx(photoCropMm.y0)}
+                  width={mmToPx(photoCropMm.x1 - photoCropMm.x0)}
+                  height={mmToPx(photoCropMm.y1 - photoCropMm.y0)}
+                  fill="rgba(225, 29, 72, 0.12)"
+                  stroke={SELECTION_STROKE}
+                  strokeWidth={1.5 / z}
+                  dash={[8 / z, 5 / z]}
                   perfectDrawEnabled={false}
                   listening={false}
                 />

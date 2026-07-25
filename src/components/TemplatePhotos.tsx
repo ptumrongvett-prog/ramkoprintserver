@@ -17,7 +17,7 @@ export function TemplatePhotos({ photos, onPlace, onRemove }: Props) {
     <section className="template-photos">
       <h2>Template photos</h2>
       <p className="hint">
-        Saved with this label (Cut/Copy photo) — click to place again.
+        Saved when you Cut/Copy a square (or whole photo) — click to place again.
       </p>
       <div className="photo-grid">
         {photos.map((p) => (
