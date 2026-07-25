@@ -146,12 +146,23 @@ export function createTemplateFolder(name: string): TemplateFolder {
   const clean = name.trim().slice(0, 80)
   if (!clean) throw new Error('Enter a folder name')
   const folder = {
-    id: `folder_${Date.now().toString(36)}`,
+    id: `folder_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     name: clean,
     createdAt: new Date().toISOString(),
   }
   saveTemplateFolders([...loadTemplateFolders(), folder])
   return folder
+}
+
+/** Find a folder by name (case-insensitive) or create it. */
+export function ensureTemplateFolder(name: string): TemplateFolder {
+  const clean = name.trim().slice(0, 80)
+  if (!clean) throw new Error('Enter a folder name')
+  const existing = loadTemplateFolders().find(
+    (folder) => folder.name.toLowerCase() === clean.toLowerCase(),
+  )
+  if (existing) return existing
+  return createTemplateFolder(clean)
 }
 
 export function renameTemplateFolder(id: string, name: string): TemplateFolder {

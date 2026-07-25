@@ -292,7 +292,7 @@ export {
   peekBtwLabelSize,
   resolveBtwLabelSize,
 } from './btw'
-export { listLabelFilesFromZip, isLabelImportPath } from './zip'
+export { listLabelFilesFromZip, isLabelImportPath, sizeFolderFromZipPath } from './zip'
 export {
   importAllAsLibraryTemplates,
   type ImportAsTemplatesResult,

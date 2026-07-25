@@ -42,6 +42,7 @@ import {
   formatSizeInches,
   importAllAsLibraryTemplates,
   prepareImport,
+  sizeFolderFromZipPath,
   summarizeImportWarnings,
   type ImportPickItem,
   type ImportResult,
@@ -837,32 +838,35 @@ export default function App() {
     items: ImportPickItem[],
     load: (path: string) => Promise<ImportResult>,
     folder?: TemplateFolder,
+    foldersFromZipPaths = false,
   ) {
-    const { saved, updated, failed, total } = await importAllAsLibraryTemplates(
-      items,
-      load,
-      {
+    const { saved, updated, failed, total, folderNames } =
+      await importAllAsLibraryTemplates(items, load, {
         author: session.name,
         packName,
         folder,
+        foldersFromZipPaths,
         onProgress: (done, count, path) => {
           if (done < count && path) {
             setStatus(`Saving templates… ${done + 1}/${count}`)
           }
         },
-      },
-    )
+      })
     setImportPick(null)
     const failNote = failed.length > 0 ? ` · ${failed.length} failed` : ''
     audit(
       'import',
       `pack→templates: ${packName} (+${saved} ~${updated}${failNote})`,
     )
+    const where =
+      folderNames.length > 0
+        ? folderNames.join(', ')
+        : (folder?.name ?? 'My template folders')
     setStatus(
       `Saved ${saved + updated} of ${total} labels as Ramko templates` +
         (updated ? ` (${updated} updated)` : '') +
         failNote +
-        ` — see Build → Templates → ${folder?.name ?? 'My template folders'}`,
+        ` — see Build → Templates → ${where}`,
     )
     setLeftTab('design')
     setTemplateModal(true)
@@ -876,6 +880,8 @@ export default function App() {
         importPick.zipName,
         importPick.items,
         importPick.load,
+        undefined,
+        true,
       )
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Could not save templates')
@@ -903,14 +909,19 @@ export default function App() {
           ],
           async () => prepared.result,
           folder,
+          false,
         )
         return
       }
+      // Explicit "Import here…" keeps one folder; otherwise mirror the zip's size folders.
+      const foldersFromZipPaths =
+        !folder && prepared.items.some((item) => sizeFolderFromZipPath(item.path))
       await savePreparedAsTemplates(
         prepared.zipName,
         prepared.items,
         prepared.load,
-        folder,
+        foldersFromZipPaths ? undefined : folder,
+        foldersFromZipPaths,
       )
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Import failed')

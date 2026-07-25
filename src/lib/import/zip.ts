@@ -46,6 +46,21 @@ export function formatForImportPath(path: string): string {
 }
 
 /**
+ * BarTender-style pack folder that encodes WxH (e.g. `Bartender1/2x1/Fastport.btw` → `2x1`).
+ * Used to mirror Finder size folders in the Template Library.
+ */
+export function sizeFolderFromZipPath(path: string): string | null {
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean)
+  for (let i = parts.length - 2; i >= 0; i--) {
+    const part = parts[i]!
+    if (/^\d{1,2}(?:\.\d+)?\s*[x×]\s*\d{1,2}(?:\.\d+)?$/i.test(part.trim())) {
+      return part.trim().replace(/\s*[x×]\s*/i, 'x')
+    }
+  }
+  return null
+}
+
+/**
  * Unzip a buffer in-browser and return label files only.
  * Skips directories, OS junk (Thumbs.db, __MACOSX), and non-label extensions.
  */

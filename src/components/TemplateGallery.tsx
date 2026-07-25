@@ -33,7 +33,7 @@ type Props = {
   /** Open a saved library template (including imported BarTender packs). */
   onPickLibrary?: (doc: LabelDocument, entry: LibraryEntry) => void
   /** One-click path: pick Bartender1.zip (or similar) → save as Ramko templates. */
-  onImportBartenderZip?: (file: File, folder: TemplateFolder) => void
+  onImportBartenderZip?: (file: File, folder?: TemplateFolder) => void
   importBusy?: boolean
 }
 
@@ -287,6 +287,16 @@ export function TemplateGallery({
     return () => window.removeEventListener('ramko-library-changed', onChange)
   }, [])
 
+  useEffect(() => {
+    if (importBusy) return
+    setBusyFolderId(null)
+    // After a pack import, expand every folder so size folders (1x0.5, 4x2…) are visible.
+    const next = loadTemplateFolders()
+    setFolders(next)
+    setLibrary(loadLibrary())
+    setExpandedFolders(new Set(next.map((folder) => folder.id)))
+  }, [importBusy])
+
   function sizeMm(): { w: number; h: number } | null {
     const wn = Number(w)
     const hn = Number(h)
@@ -447,25 +457,19 @@ export function TemplateGallery({
 
   /**
    * Single path for every import affordance (CTA, row menu, empty state, drop).
-   * Without a folder the zip's filename picks — or creates — one.
+   * Dropping onto a folder (or Import here) keeps that folder.
+   * The main CTA / library drop lets the app mirror zip size folders (1x0.5, 4x2…).
    */
   function importZip(file: File, folder?: TemplateFolder) {
     if (!onImportBartenderZip) return
-    const base = file.name.replace(/\.zip$/i, '')
-    let target = folder
-    if (!target) {
-      const matching = folders.find(
-        (candidate) => candidate.name.toLowerCase() === base.toLowerCase(),
-      )
-      target = matching ?? createTemplateFolder(base || 'Imported pack')
-      setFolders(loadTemplateFolders())
-    }
     setFolderError('')
-    setBusyFolderId(target.id)
-    setExpandedFolders((current) => new Set(current).add(target.id))
+    setBusyFolderId(folder?.id ?? null)
+    if (folder) {
+      setExpandedFolders((current) => new Set(current).add(folder.id))
+    }
     setFolderMenu(null)
     setDropTarget(null)
-    onImportBartenderZip(file, target)
+    onImportBartenderZip(file, folder)
   }
 
   function importFromInput(input: HTMLInputElement, folder?: TemplateFolder) {
@@ -611,7 +615,7 @@ export function TemplateGallery({
           </p>
           {showImportCta && (
             <label className={`btn btn-primary imported-zip-cta${importBusy ? ' is-disabled' : ''}`}
-              title="Choose a label pack zip. Its filename becomes the folder name unless that folder already exists.">
+              title="Choose a label pack zip. Size folders inside the zip (1x0.5, 4x2…) become library folders.">
               {importBusy && <span className="spinner spinner-inline" aria-hidden />}
               {importBusy ? 'Importing label pack…' : 'Import into a folder'}
               <input ref={zipInputRef} type="file" accept=".zip,application/zip,application/x-zip-compressed"
