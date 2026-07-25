@@ -667,9 +667,9 @@ export function EnterprisePanel({
       onStatus('Only an admin can create a Controlled / sequential master source')
       return
     }
-    if (uploadMode === 'controlled' && !relayCfg.url) {
+    if (uploadMode === 'controlled' && !doc.serial) {
       onStatus(
-        'Set a reachable Master server URL before uploading a Controlled template',
+        'Turn on Auto-increment barcode / serial (Data & Print) before uploading as Controlled',
       )
       return
     }
@@ -720,7 +720,7 @@ export function EnterprisePanel({
     void refreshMasterSources(false)
     onStatus(
       uploadMode === 'controlled'
-        ? `Published “${entry.name}” as Controlled / sequential (always from server · exclusive edit · numbers never repeat)`
+        ? `Published “${entry.name}” as Controlled / sequential (cloud never-repeat · exclusive edit)`
         : publishToRelay
           ? `Published “${entry.name}” as Shared / open (anyone can open; no exclusive lock)`
           : `Saved “${entry.name}” to this station’s library`,
@@ -1241,10 +1241,10 @@ export function EnterprisePanel({
         <section className="govern-card">
           <h3>Saved labels</h3>
           <p className="section-lead">
-            Keep versions of the current label here.{' '}
-            {relayShared
-              ? 'Upload mode is stated at save — Shared / open or Controlled / sequential.'
-              : 'Stored on this PC only until a Master server URL is set.'}
+            Keep versions of the current label here. Upload mode at save:{' '}
+            <strong>Shared / open</strong> or{' '}
+            <strong>Controlled / sequential</strong> (cloud never-repeat
+            serials — no Mac required).
           </p>
           <label className="field-stack govern-field">
             Note (optional)
@@ -1274,12 +1274,12 @@ export function EnterprisePanel({
                 type="radio"
                 name="upload-mode"
                 checked={uploadMode === 'controlled'}
-                disabled={!relayCfg.url || !can(session, 'manageUsers')}
+                disabled={!can(session, 'manageUsers')}
                 onChange={() => setUploadMode('controlled')}
               />
               <span>
-                <strong>Controlled / sequential</strong> — always from server ·
-                exclusive edit · never-repeat serial count
+                <strong>Controlled / sequential</strong> — cloud never-repeat
+                counter · exclusive edit · no Mac required
               </span>
             </label>
             {!can(session, 'manageUsers') && (
@@ -1287,9 +1287,8 @@ export function EnterprisePanel({
             )}
             {uploadMode === 'controlled' && (
               <p className="hint">
-                Always from server · exclusive edit · sequential numbers never
-                repeat. This is your LAN/central relay — not a public cloud
-                unless you host the relay.
+                Numbers come from the cloud serial master. Every station shares
+                one counter for this template — duplicates are blocked.
               </p>
             )}
           </fieldset>
