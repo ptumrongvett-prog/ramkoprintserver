@@ -1,0 +1,18 @@
+Verified against http://127.0.0.1:1420
+inspector header: Editing 2 selected · 2 Text objects
+Bold → both bold
+Font → Georgia, Times, serif
+Size → both 7 mm
+Text → both "FOO"
+Single selection still edits one object
+One undo restores a whole multi-element edit
+
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/multiselect-inspector/01-two-text-objects.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/multiselect-inspector/02-both-selected-mixed.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/multiselect-inspector/03-bold-both.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/multiselect-inspector/04-font-both.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/multiselect-inspector/05-text-foo-both.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/multiselect-inspector/06-single-select-still-scoped.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/multiselect-inspector/07-single-undo-restores-both.png
+
+ALL PASS — multi-select inspector broadcasts to every selected object

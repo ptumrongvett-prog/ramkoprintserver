@@ -12,6 +12,13 @@ import type {
 } from '../types/label'
 import { FontPicker } from './FontPicker'
 import { ScanDialog } from './ScanDialog'
+import type { ElementPatch, SharedValue } from '../lib/multiEdit'
+import {
+  buildSelectionPatches,
+  describeSelection,
+  selectionForProp,
+  sharedValue,
+} from '../lib/multiEdit'
 import { applyStockSize, reflowDocumentSize, rotateLabelOrientation } from '../lib/applyStock'
 import {
   DEFAULT_LABEL_FONT_FAMILY,
@@ -31,11 +38,15 @@ import {
 type Props = {
   doc: LabelDocument
   selected: LabelElement | null
+  /** Every selected element; edits broadcast to all of them. */
+  selection?: LabelElement[]
   /** Bumped when the value field should receive focus (click-to-edit). */
   editFocusKey?: number
   onDocChange: (patch: Partial<LabelDocument>) => void
   onReplaceDoc: (next: LabelDocument) => void
   onElementChange: (id: string, patch: Partial<LabelElement>) => void
+  /** Batched multi-element write — one undo step for the whole selection. */
+  onElementsChange?: (patches: ElementPatch[]) => void
   onSampleDataChange: (key: string, value: string) => void
   onSampleDataRemove?: (key: string) => void
   onDeleteSelected: () => void
@@ -45,10 +56,12 @@ type Props = {
 export function Inspector({
   doc,
   selected,
+  selection,
   editFocusKey = 0,
   onDocChange,
   onReplaceDoc,
   onElementChange,
+  onElementsChange,
   onSampleDataChange,
   onSampleDataRemove,
   onDeleteSelected,
@@ -65,6 +78,29 @@ export function Inspector({
   const selectedIssues = selected
     ? issuesForElement(preflight, selected.id)
     : []
+
+  /** Everything the panel writes to. Falls back to the primary alone. */
+  const targets = useMemo<LabelElement[]>(() => {
+    if (selection && selection.length) return selection
+    return selected ? [selected] : []
+  }, [selection, selected])
+  const multi = targets.length > 1
+
+  /** Common value across the selection, or `mixed` when they disagree. */
+  function shared<T>(prop: string, normalize?: (raw: unknown) => T) {
+    return sharedValue<T>(targets, prop, selected, normalize)
+  }
+  /** How many selected objects a control will actually write to. */
+  function countFor(prop: string): number {
+    return selectionForProp(targets, prop, selected).length
+  }
+  function appliesHint(prop: string): string | null {
+    const n = countFor(prop)
+    return multi && n > 1 ? `Applies to all ${n} selected` : null
+  }
+  function geoMixed(prop: string): boolean {
+    return multi && shared<number>(prop, asNum).mixed
+  }
 
   useEffect(() => {
     if (!selected || editFocusKey < 1) return
@@ -90,9 +126,24 @@ export function Inspector({
     onReplaceDoc(reflowDocumentSize(doc, { w: nextW, h: nextH }))
   }
 
+  /**
+   * Write to the whole selection, not just the primary. Every selected object
+   * that supports a property gets it; the rest are skipped, so text + barcode
+   * together is safe.
+   */
   function patchSelected(patch: Partial<LabelElement>) {
     if (!selected) return
-    onElementChange(selected.id, patch)
+    if (targets.length < 2) {
+      onElementChange(selected.id, patch)
+      return
+    }
+    const patches = buildSelectionPatches(targets, patch, selected)
+    if (!patches.length) return
+    if (patches.length === 1 || !onElementsChange) {
+      for (const p of patches) onElementChange(p.id, p.patch)
+      return
+    }
+    onElementsChange(patches)
   }
 
   function addSampleKey() {
@@ -121,7 +172,18 @@ export function Inspector({
 
         {selected && (
           <p className="edit-kind">
-            Editing <strong>{typeTitle(selected)}</strong>
+            Editing{' '}
+            <strong>
+              {multi ? `${targets.length} selected` : typeTitle(selected)}
+            </strong>
+            {multi && ` · ${describeSelection(targets)}`}
+          </p>
+        )}
+
+        {multi && (
+          <p className="hint edit-multi-hint">
+            Changes below apply to <strong>all selected</strong> objects that
+            support them. Fields that differ show blank / “Mixed”.
           </p>
         )}
 
@@ -215,13 +277,24 @@ export function Inspector({
               <input
                 ref={barcodeValueRef}
                 className="input"
-                value={(selected as BarcodeElement).value}
-                placeholder="{{sku}} or (01)…"
+                value={
+                  shared<string>('value').mixed
+                    ? ''
+                    : (selected as BarcodeElement).value
+                }
+                placeholder={
+                  shared<string>('value').mixed
+                    ? 'Mixed — type to set all selected'
+                    : '{{sku}} or (01)…'
+                }
                 onChange={(e) =>
-                  onElementChange(selected.id, { value: e.target.value })
+                  patchSelected({ value: e.target.value })
                 }
               />
             </label>
+            {appliesHint('value') && (
+              <p className="hint">{appliesHint('value')} barcodes.</p>
+            )}
             <p className="hint">
               Edits update the canvas live. Use {'{{fields}}'} for batch data.
               Double-click the barcode to change symbology.
@@ -254,21 +327,16 @@ export function Inspector({
               allowPlace={false}
               onClose={() => setScanOpen(false)}
               onUse={(scanValue, symbology?: BarcodeSymbology) => {
-                onElementChange(selected.id, {
+                patchSelected({
                   value: scanValue,
                   ...(symbology ? { symbology } : {}),
                 })
               }}
             />
             <label className="check">
-              <input
-                type="checkbox"
-                checked={Boolean((selected as BarcodeElement).humanReadable)}
-                onChange={(e) =>
-                  onElementChange(selected.id, {
-                    humanReadable: e.target.checked,
-                  })
-                }
+              <TriCheckbox
+                state={shared<boolean>('humanReadable', asBool)}
+                onChange={(next) => patchSelected({ humanReadable: next })}
               />
               Show human-readable text
             </label>
@@ -298,19 +366,37 @@ export function Inspector({
               <textarea
                 ref={textRef}
                 className="textarea"
+                data-testid="text-value"
                 rows={4}
-                value={(selected as TextElement).value}
+                value={
+                  shared<string>('value').mixed
+                    ? ''
+                    : (selected as TextElement).value
+                }
+                placeholder={
+                  shared<string>('value').mixed
+                    ? 'Mixed — type to set all selected'
+                    : undefined
+                }
                 onChange={(e) =>
-                  onElementChange(selected.id, { value: e.target.value })
+                  patchSelected({ value: e.target.value })
                 }
               />
             </label>
+            {appliesHint('value') && (
+              <p className="hint">{appliesHint('value')} text objects.</p>
+            )}
             <div className="field-stack">
-              <span>Font</span>
+              <span>
+                Font
+                {shared<string>('fontFamily', asFont).mixed && (
+                  <span className="mixed-tag"> · Mixed</span>
+                )}
+              </span>
               <FontPicker
                 value={resolveFontFamily((selected as TextElement).fontFamily)}
                 onChange={(fontFamily) =>
-                  onElementChange(selected.id, { fontFamily })
+                  patchSelected({ fontFamily })
                 }
               />
             </div>
@@ -320,9 +406,16 @@ export function Inspector({
                 className="input"
                 type="number"
                 step="0.1"
-                value={round1((selected as TextElement).fontSize)}
+                placeholder={
+                  shared<number>('fontSize', asNum).mixed ? 'Mixed' : undefined
+                }
+                value={
+                  shared<number>('fontSize', asNum).mixed
+                    ? ''
+                    : round1((selected as TextElement).fontSize)
+                }
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     fontSize: Math.max(
                       0.8,
                       round1(Number(e.target.value) || 1),
@@ -333,33 +426,26 @@ export function Inspector({
             </label>
             <div className="row2">
               <label className="check">
-                <input
-                  type="checkbox"
-                  checked={Boolean((selected as TextElement).bold)}
-                  onChange={(e) =>
-                    onElementChange(selected.id, { bold: e.target.checked })
-                  }
+                <TriCheckbox
+                  testId="text-bold"
+                  state={shared<boolean>('bold', asBool)}
+                  onChange={(next) => patchSelected({ bold: next })}
                 />
                 Bold
               </label>
               <label className="check">
-                <input
-                  type="checkbox"
-                  checked={Boolean((selected as TextElement).italic)}
-                  onChange={(e) =>
-                    onElementChange(selected.id, { italic: e.target.checked })
-                  }
+                <TriCheckbox
+                  testId="text-italic"
+                  state={shared<boolean>('italic', asBool)}
+                  onChange={(next) => patchSelected({ italic: next })}
                 />
                 Italic
               </label>
             </div>
             <label className="check">
-              <input
-                type="checkbox"
-                checked={Boolean((selected as TextElement).autoFit)}
-                onChange={(e) =>
-                  onElementChange(selected.id, { autoFit: e.target.checked })
-                }
+              <TriCheckbox
+                state={shared<boolean>('autoFit', asBool)}
+                onChange={(next) => patchSelected({ autoFit: next })}
               />
               Auto-fit text to box
             </label>
@@ -374,7 +460,7 @@ export function Inspector({
                 className="input"
                 value={selected.columns}
                 onChange={(e) =>
-                  onElementChange(selected.id, { columns: e.target.value })
+                  patchSelected({ columns: e.target.value })
                 }
               />
             </label>
@@ -384,7 +470,7 @@ export function Inspector({
                 className="input"
                 value={selected.columnFields}
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     columnFields: e.target.value,
                   })
                 }
@@ -399,7 +485,7 @@ export function Inspector({
                 max={40}
                 value={selected.rows}
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     rows: Math.max(1, Number(e.target.value) || 1),
                   })
                 }
@@ -410,7 +496,7 @@ export function Inspector({
                 type="checkbox"
                 checked={selected.showHeader !== false}
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     showHeader: e.target.checked,
                   })
                 }
@@ -428,7 +514,7 @@ export function Inspector({
                 className="input"
                 value={selected.value}
                 onChange={(e) =>
-                  onElementChange(selected.id, { value: e.target.value })
+                  patchSelected({ value: e.target.value })
                 }
               />
             </label>
@@ -438,7 +524,7 @@ export function Inspector({
                 className="input"
                 value={selected.bank ?? 'E'}
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     bank: e.target.value as 'E' | 'U' | 'T' | 'K',
                   })
                 }
@@ -468,7 +554,7 @@ export function Inspector({
                 }
                 onChange={(e) => {
                   if (e.target.value === '__custom') return
-                  onElementChange(selected.id, { format: e.target.value })
+                  patchSelected({ format: e.target.value })
                 }}
               >
                 {DATETIME_FORMAT_PRESETS.map((p) => (
@@ -485,7 +571,7 @@ export function Inspector({
                 className="input"
                 value={(selected as DateTimeElement).format}
                 onChange={(e) =>
-                  onElementChange(selected.id, { format: e.target.value })
+                  patchSelected({ format: e.target.value })
                 }
               />
             </label>
@@ -496,20 +582,25 @@ export function Inspector({
                 value={(selected as DateTimeElement).sourceField || ''}
                 placeholder="Empty = print time"
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     sourceField: e.target.value.trim() || undefined,
                   })
                 }
               />
             </label>
             <div className="field-stack">
-              <span>Font</span>
+              <span>
+                Font
+                {shared<string>('fontFamily', asFont).mixed && (
+                  <span className="mixed-tag"> · Mixed</span>
+                )}
+              </span>
               <FontPicker
                 value={resolveFontFamily(
                   (selected as DateTimeElement).fontFamily,
                 )}
                 onChange={(fontFamily) =>
-                  onElementChange(selected.id, { fontFamily })
+                  patchSelected({ fontFamily })
                 }
               />
             </div>
@@ -519,9 +610,16 @@ export function Inspector({
                 className="input"
                 type="number"
                 step="0.1"
-                value={round1((selected as DateTimeElement).fontSize)}
+                placeholder={
+                  shared<number>('fontSize', asNum).mixed ? 'Mixed' : undefined
+                }
+                value={
+                  shared<number>('fontSize', asNum).mixed
+                    ? ''
+                    : round1((selected as DateTimeElement).fontSize)
+                }
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     fontSize: Math.max(
                       0.8,
                       round1(Number(e.target.value) || 1),
@@ -549,7 +647,7 @@ export function Inspector({
                   if (!file) return
                   const reader = new FileReader()
                   reader.onload = () => {
-                    onElementChange(selected.id, {
+                    patchSelected({
                       src: String(reader.result),
                       name: file.name,
                     })
@@ -573,7 +671,7 @@ export function Inspector({
                 min={0.05}
                 value={(selected as RectElement).strokeWidth ?? 0.3}
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     strokeWidth: Math.max(0.05, Number(e.target.value) || 0.3),
                   })
                 }
@@ -585,7 +683,7 @@ export function Inspector({
                 className="input"
                 value={(selected as RectElement).stroke || '#0B1F1A'}
                 onChange={(e) =>
-                  onElementChange(selected.id, { stroke: e.target.value })
+                  patchSelected({ stroke: e.target.value })
                 }
               />
             </label>
@@ -600,7 +698,7 @@ export function Inspector({
                 }
                 placeholder="transparent"
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     fill: e.target.value.trim() || 'transparent',
                   })
                 }
@@ -620,7 +718,7 @@ export function Inspector({
                 min={0.5}
                 value={round1(selected.w)}
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     w: Math.max(0.5, Number(e.target.value) || 0.5),
                   })
                 }
@@ -635,7 +733,7 @@ export function Inspector({
                 min={0.05}
                 value={(selected as LineElement).strokeWidth ?? 0.4}
                 onChange={(e) =>
-                  onElementChange(selected.id, {
+                  patchSelected({
                     strokeWidth: Math.max(0.05, Number(e.target.value) || 0.4),
                   })
                 }
@@ -646,7 +744,14 @@ export function Inspector({
 
         {selected && (
           <details className="geo-details">
-            <summary>Position &amp; size</summary>
+            <summary>
+              Position &amp; size{multi ? ` · ${targets.length} objects` : ''}
+            </summary>
+            {multi && (
+              <p className="hint">
+                Setting a value here moves/resizes every selected object to it.
+              </p>
+            )}
             <div className="row2">
               <label className="field-stack">
                 X (mm)
@@ -654,7 +759,8 @@ export function Inspector({
                   className="input"
                   type="number"
                   step="0.1"
-                  value={round1(selected.x)}
+                  placeholder={geoMixed('x') ? 'Mixed' : undefined}
+                  value={geoMixed('x') ? '' : round1(selected.x)}
                   onChange={(e) =>
                     patchSelected({ x: Number(e.target.value) || 0 })
                   }
@@ -666,7 +772,8 @@ export function Inspector({
                   className="input"
                   type="number"
                   step="0.1"
-                  value={round1(selected.y)}
+                  placeholder={geoMixed('y') ? 'Mixed' : undefined}
+                  value={geoMixed('y') ? '' : round1(selected.y)}
                   onChange={(e) =>
                     patchSelected({ y: Number(e.target.value) || 0 })
                   }
@@ -681,7 +788,8 @@ export function Inspector({
                   type="number"
                   step="0.1"
                   min={0.5}
-                  value={round1(selected.w)}
+                  placeholder={geoMixed('w') ? 'Mixed' : undefined}
+                  value={geoMixed('w') ? '' : round1(selected.w)}
                   onChange={(e) => {
                     const side = Math.max(0.5, Number(e.target.value) || 0.5)
                     if (
@@ -702,7 +810,8 @@ export function Inspector({
                   type="number"
                   step="0.1"
                   min={0.5}
-                  value={round1(selected.h)}
+                  placeholder={geoMixed('h') ? 'Mixed' : undefined}
+                  value={geoMixed('h') ? '' : round1(selected.h)}
                   onChange={(e) => {
                     const side = Math.max(0.5, Number(e.target.value) || 0.5)
                     if (
@@ -723,7 +832,10 @@ export function Inspector({
                 className="input"
                 type="number"
                 step="1"
-                value={round1(selected.rotation || 0)}
+                placeholder={geoMixed('rotation') ? 'Mixed' : undefined}
+                value={
+                  geoMixed('rotation') ? '' : round1(selected.rotation || 0)
+                }
                 onChange={(e) =>
                   patchSelected({ rotation: Number(e.target.value) || 0 })
                 }
@@ -940,6 +1052,47 @@ export function Inspector({
       </section>
     </aside>
   )
+}
+
+/**
+ * Checkbox that shows indeterminate when the selection disagrees; clicking a
+ * mixed box turns the property on for everything selected.
+ */
+function TriCheckbox({
+  state,
+  onChange,
+  testId,
+}: {
+  state: SharedValue<boolean>
+  onChange: (next: boolean) => void
+  testId?: string
+}) {
+  const ref = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = state.mixed
+  }, [state.mixed])
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      data-testid={testId}
+      data-mixed={state.mixed ? 'true' : undefined}
+      checked={state.mixed ? false : Boolean(state.value)}
+      onChange={(e) => onChange(state.mixed ? true : e.target.checked)}
+    />
+  )
+}
+
+function asBool(raw: unknown): boolean {
+  return Boolean(raw)
+}
+
+function asNum(raw: unknown): number {
+  return round1(Number(raw) || 0)
+}
+
+function asFont(raw: unknown): string {
+  return resolveFontFamily(typeof raw === 'string' ? raw : undefined)
 }
 
 function typeTitle(el: LabelElement): string {

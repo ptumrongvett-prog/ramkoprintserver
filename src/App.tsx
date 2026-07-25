@@ -345,6 +345,15 @@ export default function App() {
     [doc.elements, selectedId],
   )
 
+  /** Every selected object, in selection order — the inspector writes to all. */
+  const selectedElements = useMemo(
+    () =>
+      selectedIds
+        .map((id) => doc.elements.find((e) => e.id === id))
+        .filter((e): e is LabelElement => Boolean(e)),
+    [doc.elements, selectedIds],
+  )
+
   // Persist the open label + tab/selection so refresh keeps every edit.
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -1640,10 +1649,12 @@ export default function App() {
         <Inspector
           doc={doc}
           selected={selected}
+          selection={selectedElements}
           editFocusKey={editFocusKey}
           onDocChange={updateDoc}
           onReplaceDoc={replaceDoc}
           onElementChange={updateElement}
+          onElementsChange={updateElements}
           onSampleDataChange={(key, value) => {
             setDoc((d) => {
               const next = {

@@ -937,6 +937,127 @@ console.log('\nSmoke: print payload generation')
   )
   ok('table emits ZPL', zplTbl.includes('^GB') && zplTbl.includes('^FD'))
 
+  console.log('\nSmoke: multi-select inspector edits')
+  {
+    const {
+      buildSelectionPatches,
+      describeSelection,
+      selectionForProp,
+      sharedValue,
+      supportsProp,
+    } = await import('../src/lib/multiEdit.ts')
+
+    const t1: TextElement = {
+      id: 't1',
+      type: 'text',
+      x: 2,
+      y: 2,
+      w: 20,
+      h: 8,
+      value: 'INPUT',
+      fontSize: 4,
+      fontFamily: 'Helvetica, Arial, sans-serif',
+      bold: true,
+    }
+    const t2: TextElement = {
+      ...t1,
+      id: 't2',
+      y: 12,
+      value: 'WORDS',
+      fontSize: 6,
+      bold: false,
+    }
+    const bc: BarcodeElement = {
+      id: 'b1',
+      type: 'barcode',
+      x: 2,
+      y: 24,
+      w: 30,
+      h: 12,
+      value: '012345678905',
+      symbology: 'upca',
+    }
+
+    const bolded = buildSelectionPatches([t1, t2], { bold: true }, t1)
+    ok(
+      'bold broadcasts to every selected text',
+      bolded.length === 2 &&
+        bolded.every((p) => (p.patch as TextElement).bold === true),
+      JSON.stringify(bolded),
+    )
+
+    const retyped = buildSelectionPatches([t1, t2], { value: 'FOO' }, t1)
+    ok(
+      'text content broadcasts to every selected text',
+      retyped.length === 2 &&
+        retyped.every((p) => (p.patch as TextElement).value === 'FOO'),
+      JSON.stringify(retyped),
+    )
+
+    const mixedKinds = buildSelectionPatches([t1, bc], { value: 'FOO' }, t1)
+    ok(
+      'text value never leaks into a selected barcode',
+      mixedKinds.length === 1 && mixedKinds[0]?.id === 't1',
+      JSON.stringify(mixedKinds),
+    )
+
+    const fontAcross = buildSelectionPatches(
+      [t1, bc],
+      { fontFamily: 'Georgia, serif' },
+      t1,
+    )
+    ok(
+      'font only patches elements that have a font',
+      fontAcross.length === 1 && fontAcross[0]?.id === 't1',
+      JSON.stringify(fontAcross),
+    )
+
+    const geoAll = buildSelectionPatches([t1, t2, bc], { x: 5 }, t1)
+    ok(
+      'geometry patches every selected kind',
+      geoAll.length === 3 && geoAll.every((p) => (p.patch as TextElement).x === 5),
+      JSON.stringify(geoAll),
+    )
+
+    ok(
+      'unknown props are dropped, not written blindly',
+      buildSelectionPatches([t1], { nope: 1 } as never, t1).length === 0,
+    )
+    ok('empty patch is a no-op', buildSelectionPatches([t1, t2], {}, t1).length === 0)
+    ok('empty selection is a no-op', buildSelectionPatches([], { bold: true }).length === 0)
+
+    ok(
+      'shared value reports mixed bold',
+      sharedValue<boolean>([t1, t2], 'bold', t1, Boolean).mixed,
+    )
+    ok(
+      'shared value agrees on a common font',
+      sharedValue<string>([t1, t2], 'fontFamily', t1).mixed === false &&
+        sharedValue<string>([t1, t2], 'fontFamily', t1).value ===
+          'Helvetica, Arial, sans-serif',
+    )
+    ok(
+      'shared value reports mixed size',
+      sharedValue<number>([t1, t2], 'fontSize', t1, Number).mixed,
+    )
+    ok(
+      'single selection is never mixed',
+      sharedValue<boolean>([t1], 'bold', t1, Boolean).mixed === false,
+    )
+
+    ok(
+      'bold control speaks for the text objects only',
+      selectionForProp([t1, t2, bc], 'bold', t1).length === 2,
+    )
+    ok('supportsProp knows kinds', supportsProp('text', 'bold') && !supportsProp('barcode', 'bold'))
+    ok(
+      'selection summary reads plainly',
+      describeSelection([t1, t2]) === '2 Text objects' &&
+        describeSelection([t1, bc]).startsWith('2 objects ('),
+      describeSelection([t1, bc]),
+    )
+  }
+
   console.log('\nSmoke: BarTender zip → Ramko templates')
   const store = new Map<string, string>()
   ;(globalThis as { localStorage?: Storage }).localStorage = {

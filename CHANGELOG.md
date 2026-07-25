@@ -2,6 +2,17 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-25 — Edit selected writes to every selected object
+
+### Fixed
+- **Multi-select in the label editor was single-select in disguise.** Selecting two text objects showed "2 selected" on the canvas, but the **Edit selected** panel was rendered from — and wrote only to — the last one clicked, so ticking Bold, picking a Font, changing Size or retyping the Text moved one object and left the rest alone. Every control in the panel now broadcasts to the whole selection.
+- Properties travel only where they belong: font family / size / bold / italic / underline / colour / align / auto-fit reach text **and** date-time objects, stroke and stroke width reach boxes, lines and tables, position / size / rotation reach everything. A `value` (or date `format`) stays inside its own kind, so editing text with a barcode also selected can never overwrite the barcode data.
+- The whole fan-out is one `setDoc`, so a multi-object change is a **single undo step** — one ⌘Z puts every object back.
+
+### Added
+- Multi-select affordances in the panel: header reads **"Editing 2 selected · 2 Text objects"**, a hint says changes apply to all, controls whose values disagree render blank with a **"Mixed"** placeholder (typing writes the new value to all), and Bold / Italic / Auto-fit / human-readable render **indeterminate** — clicking a mixed box turns the property on everywhere.
+- `src/lib/multiEdit.ts` — pure `buildSelectionPatches` / `sharedValue` / `selectionForProp` / `describeSelection`, covered by 15 smoke assertions, plus `scripts/verify-multiselect-inspector.mts` (Playwright) proving Bold, Font, Size and Text all land on both objects and that single-selection editing is unchanged.
+
 ## 2026-07-25 — Font picker that previews every typeface
 
 ### Changed

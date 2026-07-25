@@ -1608,6 +1608,20 @@
   margin-bottom: var(--space-3);
 }
 
+/* Multi-select: make it obvious an edit hits every selected object. */
+.edit-multi-hint {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2);
+  border-left: 3px solid var(--color-accent, currentColor);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised, transparent);
+}
+
+.mixed-tag {
+  font-weight: var(--weight-regular);
+  color: var(--color-text-secondary);
+}
+
 /* —— Font picker —— every row previews itself in its own face —— */
 .font-picker-trigger {
   display: flex;
