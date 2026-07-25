@@ -355,8 +355,10 @@ export function ScanDialog({
                 result.candidates &&
                 result.candidates.length > 1 && (
                   <div className="scan-candidates">
-                    <span className="hint">Other readings:</span>
-                    {result.candidates.slice(0, 5).map((c) => (
+                    <span className="hint">
+                      Other readings (click to use as the main value):
+                    </span>
+                    {result.candidates.slice(0, 6).map((c) => (
                       <button
                         key={c}
                         type="button"

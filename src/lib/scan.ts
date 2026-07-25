@@ -30,6 +30,11 @@ export type ScanResult = {
    * when it differs from the decoded value.
    */
   ocrText?: string
+  /**
+   * Every readable line OCR found, in reading order. Multi-line art
+   * ("INPUT" / "WORDS") becomes one asset per line instead of a single word.
+   */
+  lines?: string[]
 }
 
 /** One canvas asset the scanner thinks should be created. */
@@ -200,16 +205,33 @@ function normalizeCode(s: string): string {
   return s.replace(/[\s\-_()]/g, '').toUpperCase()
 }
 
+/**
+ * Every readable line, cleaned but with words kept intact. This is what makes
+ * multi-line art come through whole instead of collapsing to one token.
+ */
+export function extractTextLines(raw: string): string[] {
+  const seen = new Set<string>()
+  return raw
+    .split(/\r?\n/)
+    .map((l) =>
+      l.replace(/[^0-9A-Za-z\s\-./()+$%]/g, ' ').replace(/\s+/g, ' ').trim(),
+    )
+    .filter((l) => l.length >= 2 && /[0-9A-Za-z]/.test(l))
+    .filter((l) => {
+      const key = normalizeCode(l)
+      if (!key || seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+}
+
 /** Prefer a non-barcode OCR line (product name / title) when present. */
 export function extractHumanReadable(
   raw: string,
   barcodeValue?: string,
 ): string | undefined {
   const barcodeNorm = barcodeValue ? normalizeCode(barcodeValue) : ''
-  const lines = raw
-    .split(/\n/)
-    .map((l) => l.replace(/[^0-9A-Za-z\s\-.]/g, ' ').replace(/\s+/g, ' ').trim())
-    .filter((l) => l.length >= 2)
+  const lines = extractTextLines(raw)
 
   for (const line of lines) {
     if (barcodeNorm && normalizeCode(line) === barcodeNorm) continue
@@ -258,40 +280,55 @@ export function planAssetsFromScan(
   if (!value) return []
 
   const assets: DetectedAsset[] = []
+  const claimed = new Set<string>()
+  const push = (asset: DetectedAsset) => {
+    const key = normalizeCode(asset.value)
+    if (!key || claimed.has(key)) return
+    claimed.add(key)
+    assets.push(asset)
+  }
 
   if (result.source === 'barcode') {
-    assets.push({
+    push({
       kind: 'barcode',
       value,
       symbology: result.symbology ?? guessSymbologyFromText(value),
       reason: `Decoded ${result.symbology ?? 'barcode'}`,
     })
-    const ocr = result.ocrText?.trim()
-    if (ocr && normalizeCode(ocr) !== normalizeCode(value)) {
-      assets.push({
-        kind: 'text',
-        value: ocr,
-        reason: 'Human-readable text near barcode',
-      })
-    }
-    return assets
-  }
-
-  // OCR-only: codes → barcode, words → text.
-  if (looksLikeBarcodeValue(value)) {
-    assets.push({
+  } else if (looksLikeBarcodeValue(value)) {
+    push({
       kind: 'barcode',
       value,
       symbology: guessSymbologyFromText(value),
       reason: 'OCR digits look like a barcode',
     })
   } else {
-    assets.push({
+    push({ kind: 'text', value, reason: 'OCR text' })
+  }
+
+  // Keep every other readable line so nothing on the image is dropped.
+  const primaryKey = normalizeCode(value)
+  const extras = result.lines?.length
+    ? result.lines
+    : result.ocrText
+      ? [result.ocrText]
+      : []
+  for (const line of extras) {
+    if (assets.length >= 6) break
+    const key = normalizeCode(line)
+    if (!key || key === primaryKey) continue
+    // Skip fragments already contained in the primary value.
+    if (primaryKey.includes(key)) continue
+    push({
       kind: 'text',
-      value,
-      reason: 'OCR text',
+      value: line,
+      reason:
+        result.source === 'barcode'
+          ? 'Text near barcode'
+          : 'Text line from image',
     })
   }
+
   return assets
 }
 
@@ -302,6 +339,7 @@ export async function ocrDigits(input: ScanInput): Promise<{
   candidates: string[]
   raw: string
   humanReadable?: string
+  lines: string[]
 } | undefined> {
   const { url, revoke } = await toImageUrl(input)
   try {
@@ -310,15 +348,37 @@ export async function ocrDigits(input: ScanInput): Promise<{
     }
     const { data } = await worker.recognize(url)
     const raw = data.text || ''
-    const candidates = extractBarcodeCandidates(raw)
+    const lines = extractTextLines(raw)
+    const tokens = extractBarcodeCandidates(raw)
     const humanReadable = extractHumanReadable(raw)
-    if (candidates.length === 0 && !humanReadable) return undefined
+    // A real code wins; otherwise keep the whole line, not one word out of it.
+    const primary =
+      tokens.find(looksLikeBarcodeValue) ??
+      lines.find(looksLikeBarcodeValue) ??
+      humanReadable ??
+      lines[0] ??
+      tokens[0]
+    if (!primary) return undefined
+    // Offer the joined text, then whole lines, then single tokens.
+    const joined = lines.join(' ').trim()
+    const options = [
+      ...(lines.length > 1 && joined.length <= 60 ? [joined] : []),
+      ...lines,
+      ...tokens,
+    ]
+    const candidates: string[] = []
+    for (const c of options) {
+      if (!candidates.some((x) => normalizeCode(x) === normalizeCode(c))) {
+        candidates.push(c)
+      }
+    }
     return {
-      text: candidates[0] ?? humanReadable ?? '',
+      text: primary,
       confidence: Math.round(data.confidence || 0),
       candidates,
       raw,
       humanReadable,
+      lines,
     }
   } catch {
     return undefined
@@ -358,6 +418,7 @@ export async function scanImage(input: ScanInput): Promise<ScanResult> {
         confidence: ocr?.confidence,
         candidates: ocr?.candidates,
         ocrText,
+        lines: ocr?.lines,
       }
     }
 
@@ -368,9 +429,10 @@ export async function scanImage(input: ScanInput): Promise<ScanResult> {
         confidence: ocr.confidence,
         candidates: ocr.candidates,
         ocrText: ocr.humanReadable,
+        lines: ocr.lines,
       }
     }
-    return { text: '', source: 'ocr', candidates: [] }
+    return { text: '', source: 'ocr', candidates: [], lines: [] }
   } finally {
     if (revoke) URL.revokeObjectURL(url)
   }
