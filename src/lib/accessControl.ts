@@ -89,6 +89,13 @@ export const SEED_USERS: ReadonlyArray<{
     role: 'designer',
     mustChangePin: true,
   },
+  {
+    id: 'u_matt',
+    name: 'matt',
+    pin: '626262',
+    role: 'designer',
+    mustChangePin: false,
+  },
 ]
 
 export const ROLE_PERMS: Record<

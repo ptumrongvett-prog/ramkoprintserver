@@ -708,8 +708,16 @@ console.log('\nSmoke: print payload generation')
     ),
   )
   ok(
-    'designers still must change their default',
-    SEED_USERS.filter((u) => u.name !== 'admin').every((u) => u.mustChangePin),
+    'peter and pear still must change their default',
+    SEED_USERS.filter((u) => u.name === 'peter' || u.name === 'pear').every(
+      (u) => u.mustChangePin,
+    ),
+  )
+  ok(
+    'matt seed password is ready to use',
+    SEED_USERS.some(
+      (u) => u.name === 'matt' && u.pin === '626262' && !u.mustChangePin,
+    ),
   )
 
   // A station stranded on the old store with a session for a user that the
