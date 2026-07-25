@@ -26,8 +26,10 @@ import {
   TEXT_BOX_PAD_MM,
   textGlyphBox,
 } from '../src/lib/elementGeometry.ts'
+import { renderThumbSvg, thumbDataUri } from '../src/lib/renderThumb.ts'
 import type {
   BarcodeElement,
+  LabelElement,
   LineElement,
   RectElement,
   TextElement,
@@ -895,6 +897,135 @@ console.log('\nSmoke: print payload generation')
         prefs.accessToken === '',
     )
     ok('queueSheetUser is a function', typeof queueSheetUser === 'function')
+  }
+
+  console.log('\nSmoke: label thumbnails (SVG)')
+  {
+    const thumbDoc = createDefaultDocument()
+    const svg = renderThumbSvg(thumbDoc)
+    ok(
+      'svg root with document viewBox',
+      svg.startsWith('<svg ') &&
+        svg.endsWith('</svg>') &&
+        svg.includes(`viewBox="0 0 ${thumbDoc.size.w} ${thumbDoc.size.h}"`) &&
+        svg.includes('preserveAspectRatio="xMidYMid meet"'),
+      svg.slice(0, 120),
+    )
+    ok('no fixed width/height on the root', !/<svg [^>]*\swidth=/.test(svg))
+    ok('default white label background', svg.includes('fill="#ffffff"'))
+
+    // Every interpolated string has to survive XML, or the whole card breaks.
+    const escaped = renderThumbSvg({
+      ...thumbDoc,
+      name: 'Acme & Sons <Labels>',
+      elements: [
+        {
+          id: 'el_amp',
+          type: 'text',
+          x: 2,
+          y: 2,
+          w: 60,
+          h: 6,
+          value: '{{brand}} & Co <Ltd> "x"',
+          fontSize: 3,
+          fontFamily: 'Arial',
+        } satisfies TextElement,
+      ],
+      sampleData: { brand: 'R&D' },
+    })
+    ok(
+      'text value is XML-escaped',
+      escaped.includes('R&amp;D &amp; Co &lt;Ltd&gt; &quot;x&quot;') &&
+        !escaped.includes('<Ltd>'),
+    )
+    ok(
+      'document name is XML-escaped',
+      escaped.includes('Acme &amp; Sons &lt;Labels&gt;'),
+    )
+
+    const barcodeDoc = {
+      ...thumbDoc,
+      elements: [
+        {
+          id: 'el_bc',
+          type: 'barcode',
+          x: 4,
+          y: 4,
+          w: 40,
+          h: 16,
+          value: '{{sku}}',
+          symbology: 'code128',
+        } satisfies BarcodeElement,
+        {
+          id: 'el_qr',
+          type: 'barcode',
+          x: 50,
+          y: 4,
+          w: 16,
+          h: 16,
+          value: 'QR-PAYLOAD',
+          symbology: 'qrcode',
+        } satisfies BarcodeElement,
+      ],
+    }
+    const bars = renderThumbSvg(barcodeDoc)
+    const barCount = (bars.match(/<rect /g) ?? []).length
+    ok('barcode draws bars/modules', barCount > 8, `${barCount} rects`)
+    ok('barcode render is deterministic', bars === renderThumbSvg(barcodeDoc))
+    ok(
+      'a different value gives a different pattern',
+      bars !==
+        renderThumbSvg({ ...barcodeDoc, sampleData: { ...thumbDoc.sampleData, sku: 'OTHER-SKU' } }),
+    )
+
+    const uri = thumbDataUri(thumbDoc)
+    ok('data uri prefix', uri.startsWith('data:image/svg+xml;charset=utf-8,'))
+    ok('data uri is percent-encoded, not base64', uri.includes('%3Csvg'))
+
+    // A bad element must degrade to nothing, never break the card.
+    const brokenDoc = {
+      ...thumbDoc,
+      elements: [
+        { id: 'el_bogus', type: 'donut', x: 1, y: 1, w: 5, h: 5 } as unknown as LabelElement,
+        {
+          id: 'el_boom',
+          type: 'text',
+          x: 1,
+          y: 10,
+          w: 20,
+          h: 5,
+          fontSize: 3,
+          fontFamily: 'Arial',
+          get value(): string {
+            throw new Error('boom')
+          },
+        } as unknown as LabelElement,
+        {
+          id: 'el_ok',
+          type: 'rect',
+          x: 1,
+          y: 20,
+          w: 20,
+          h: 5,
+          stroke: '#000',
+        } satisfies RectElement,
+      ],
+    }
+    let broken = ''
+    assert('a bogus/throwing element does not crash the render', () => {
+      broken = renderThumbSvg(brokenDoc)
+      if (!broken.endsWith('</svg>')) throw new Error('truncated svg')
+    })
+    ok('good elements still render beside a bad one', broken.includes('y="20"'))
+
+    for (const t of LABEL_TEMPLATES) {
+      const tSvg = renderThumbSvg(t.build())
+      ok(
+        `thumb ${t.id} non-empty`,
+        tSvg.length > 200 && tSvg.includes('</svg>'),
+        `${tSvg.length} chars`,
+      )
+    }
   }
 
   console.log(`\n${'—'.repeat(40)}`)
