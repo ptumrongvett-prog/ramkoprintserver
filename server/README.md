@@ -99,6 +99,8 @@ Separate append-only files under `server/data/audit/` (default; override with `a
 
 Each event is one JSON line. When `auditKey` (or env `AUDIT_KEY` / `RAMKO_AUDIT_KEY`) is set — or when only `token` is set — payloads are **AES-256-GCM** encrypted; `id` + `at` stay in the clear for dedupe/rotation. Set a non-empty `token` before any Cloudflare/public tunnel so read/export requires Bearer auth. Soft limit `auditLimitBytes` (default 500MB) surfaces `warn` + `message` on `/health` and `/audit/status` — **never auto-deletes**. Back up the whole `audit/` folder with state + parts.
 
+Optional **Google Sheets** backup (admin, Govern → Activity): the browser pulls decrypted research rows from these endpoints and appends them to a Sheet in the admin’s Google account. Sheets is not a serial source of truth — see STATUS.md.
+
 Back it up like any other file — it is plain JSON and safe to copy while the
 relay runs, because writes never modify it in place.
 

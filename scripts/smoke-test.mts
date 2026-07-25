@@ -851,6 +851,31 @@ console.log('\nSmoke: print payload generation')
     ok('Bartender1.zip optional (skipped)', true)
   }
 
+  console.log('\nSmoke: Google Sheets audit helpers')
+  {
+    const {
+      AUDIT_SHEET_HEADERS,
+      isGoogleSheetsConfigured,
+      loadGoogleSheetsPrefs,
+    } = await import('../src/lib/googleSheetsAudit.ts')
+    ok(
+      'sheet headers start with id + at',
+      AUDIT_SHEET_HEADERS[0] === 'id' &&
+        AUDIT_SHEET_HEADERS[1] === 'at' &&
+        AUDIT_SHEET_HEADERS.includes('serials') &&
+        AUDIT_SHEET_HEADERS.includes('sku'),
+    )
+    ok(
+      'google client id helper is boolean',
+      typeof isGoogleSheetsConfigured() === 'boolean',
+    )
+    const prefs = loadGoogleSheetsPrefs()
+    ok(
+      'sheets prefs default empty',
+      prefs.spreadsheetId === '' && prefs.accessToken === '',
+    )
+  }
+
   console.log(`\n${'—'.repeat(40)}`)
   console.log(`Passed: ${passed}, Failed: ${failed}`)
   process.exit(failed > 0 ? 1 : 0)

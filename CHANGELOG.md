@@ -2,6 +2,14 @@
 
 All notable changes to **Ramko Track** are summarized here. For full handoff context see **[STATUS.md](./STATUS.md)**.
 
+## 2026-07-24 — Google Sheets research-audit backup
+
+### Added
+- **Govern → Activity** (admin): Connect Google · Sync now · Open audit Sheet — durable off-Mac copy of the research audit in the admin’s Google account.
+- `src/lib/googleSheetsAudit.ts` — GIS OAuth token client + Sheets append (id-deduped); columns match research CSV for sort/filter in Sheets.
+- Config: `VITE_GOOGLE_CLIENT_ID` (`.env.example`); UI disabled with setup hints until configured. No client secret / no secrets in USER-GUIDE.
+- Architecture notes in STATUS / USER-GUIDE: Sheets = backup/visibility; **serial allocation stays single-writer on the relay**. Drive `appDataFolder` left as phase 2.
+
 ## 2026-07-24 — Indefinite research audit (encrypted, admin)
 
 ### Added

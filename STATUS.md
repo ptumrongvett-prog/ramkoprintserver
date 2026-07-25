@@ -11,8 +11,8 @@
 | Full research plan | `PLAN.md` |
 | Change log | `CHANGELOG.md` |
 | Date of this note | **2026-07-24** |
-| Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors |
-| Accountability | Local audit + optional **HTTP audit sync** + **master relay** (mandatory shared serials when URL set). Password lock **on by default**; seeded users admin/peter/pear. SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
+| Leaving off | Real Zebra + Godex/TSC hardware validation, Windows `tauri:build` smoke, SQL/ODBC connectors, Drive `appDataFolder` encrypted full backup (phase 2) |
+| Accountability | Local audit + optional **HTTP audit sync** + **master relay** (mandatory shared serials when URL set) + optional **Google Sheets** research-audit backup (admin). Password lock **on by default**; seeded users admin/peter/pear. SSO = authorize URL kickoff only. DB = HTTP/local CSV (not native ODBC). |
 
 > **Training / how-to:** use **[USER-GUIDE.md](./USER-GUIDE.md)**. This STATUS file stays the source of truth for what’s done, what’s missing, and live tunnel URLs. Seed passwords are **not** published here.
 
@@ -45,6 +45,34 @@ Users live in `localStorage` under `ramko-track-users-v3`. The key was bumped fr
 5. Once linked: shared serials are **forced ON**. Offline master **blocks** any print that needs a serial — never falls back to localStorage.
 
 Verify two stations: two browser profiles (or two curls) calling `POST /serial/allocate` — numbers must be unique and contiguous. `npm run test:relay` proves 50 parallel allocations never duplicate.
+
+### Google Sheets research-audit backup (off-Mac)
+
+John’s pain: the master (including research audit) only lived on one Mac. **First slice:** admin pushes the research audit into a **Google Sheet** owned by his Google account — familiar sort/filter/search, free, durable if the Mac dies.
+
+| | |
+|---|---|
+| **UI** | **Govern → Activity** (admin / `research` permission) → Connect Google · Sync now · Open audit Sheet |
+| **Code** | `src/lib/googleSheetsAudit.ts` |
+| **Config** | `VITE_GOOGLE_CLIENT_ID` (public OAuth Web client ID) — see `.env.example` |
+| **Sheet columns** | `id, at, user, role, action, detail, station, labelName, method, copies, serials, printer, host, port, sku, part, success` |
+| **Live truth** | Relay `server/data/audit/*.jsonl` (+ AES-GCM when `auditKey`/token set) |
+| **Sheets role** | Durable **backup / visibility** — append + id-dedupe; **not** a serial allocator |
+
+**Serials stay single-writer:** only the Mac/LAN relay mutex (`POST /serial/allocate`) issues never-duplicate numbers. Google Sheets never allocates serials. Drive `appDataFolder` encrypted full-file backup is **phase 2** (optional); Sheets is the preferred admin mental model for audit rows.
+
+**Google Cloud setup (John — one-time; no secrets in docs):**
+
+1. [Google Cloud Console](https://console.cloud.google.com/) → create/select a project.
+2. **APIs & Services → Library** → enable **Google Sheets API** (and Drive API if prompted for `drive.file`).
+3. **APIs & Services → OAuth consent screen** → External (or Internal if Workspace) → app name e.g. “Ramko Track” → add scopes later via the client; add your Google account as a test user while in Testing.
+4. **Credentials → Create credentials → OAuth client ID** → type **Web application**.
+5. **Authorized JavaScript origins** (examples): `http://localhost:1420`, your trycloudflare / Vercel origin(s). No redirect URI required for the GIS token client popup flow.
+6. Copy the **Client ID** only (`….apps.googleusercontent.com`). Do **not** create/use a client secret for this SPA flow.
+7. Local: create `.env` (gitignored) with `VITE_GOOGLE_CLIENT_ID=…` and restart `npm run dev`. Hosted build: set the same env at build time.
+8. Sign in as **admin** → Govern → Activity → **Connect Google** → **Sync now** → **Open audit Sheet**.
+
+Until the client ID is set, the UI shows a disabled state with the same instructions. Never commit `.env` or any Google client secret.
 
 ### Master parts database (protected)
 

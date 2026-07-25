@@ -97,7 +97,7 @@ Users are stored in browser `localStorage` (`ramko-track-users-v3`).
 | Shared / open | Anyone can open; no exclusive lock; local serials OK offline |
 | Controlled / sequential | Always from server · **exclusive checkout** while editing · sequential numbers never repeat · offline sequential print **blocked** |
 | Master sources refresh | Lists refresh ~every 25s; **Pull shared labels** brings other stations’ Shared templates |
-| Research audit | **Admin only** — Govern → Activity. Indefinite login/print archive on the master (`server/data/audit/`). Filter + export CSV/JSON. Soft size alert only (never auto-deletes). |
+| Research audit | **Admin only** — Govern → Activity. Indefinite login/print archive on the master (`server/data/audit/`). Filter + export CSV/JSON. Soft size alert only (never auto-deletes). Optional **Google Sheets backup**: Connect Google → Sync now → Open audit Sheet (off-Mac copy you can sort/filter). Serials still only come from the master relay — Sheets is backup, not the counter. |
 | Users / passwords | Advanced → Login (admin set password / reset defaults). Credentials live in STATUS.md for admins — not listed here. |
 | Parts DB | Live Part # / Description / Customer catalog on the relay (admin + designer). Needs Master URL |
 
@@ -120,6 +120,8 @@ npm run relay
 | Default port | `17777` |
 
 **Back up `ramko-state.json`**, `parts-master.json`, and the whole **`server/data/audit/`** folder. Set a relay `token` before any public tunnel; optional `auditKey` encrypts research events at rest (AES-GCM). Soft disk-size alerts appear in Govern for admins — nothing is auto-deleted.
+
+**Off-Mac audit copy:** an admin can sync the research log to a **Google Sheet** (Govern → Activity). That Sheet lives in the admin’s Google account so history isn’t trapped on one Mac. Setup (OAuth client ID only — no passwords here) is in **STATUS.md**. Sheets does **not** issue serial numbers; the relay remains the single writer for never-duplicate serials.
 
 **Always-on host:** the Mac (or PC) running the relay must stay up for Controlled serials and Parts DB. Sleep / crash / tunnel death = stations cannot allocate Controlled numbers.
 

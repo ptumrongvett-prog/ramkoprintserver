@@ -30,6 +30,17 @@ import {
   syncAuditToServer,
 } from '../lib/auditSync'
 import {
+  auditSheetUrl,
+  clearGoogleSheetsSession,
+  connectGoogleSheets,
+  isGoogleConnected,
+  isGoogleSheetsConfigured,
+  loadGoogleSheetsPrefs,
+  setManualSpreadsheetId,
+  syncResearchAuditToSheet,
+  type GoogleSheetsPrefs,
+} from '../lib/googleSheetsAudit'
+import {
   importCsvAsTable,
   loadDbPrefs,
   loadLocalTable,
@@ -234,6 +245,15 @@ export function EnterprisePanel({
     bytes: number
     limitBytes: number
   } | null>(null)
+  const [gSheets, setGSheets] = useState<GoogleSheetsPrefs>(() =>
+    loadGoogleSheetsPrefs(),
+  )
+  const [gSheetsBusy, setGSheetsBusy] = useState(false)
+  const [gSheetsMsg, setGSheetsMsg] = useState('')
+  const [gSheetIdDraft, setGSheetIdDraft] = useState(
+    () => loadGoogleSheetsPrefs().spreadsheetId,
+  )
+  const googleConfigured = isGoogleSheetsConfigured()
   const [rules, setRules] = useState<AutomationRule[]>(() =>
     loadAutomationRules(),
   )
@@ -432,6 +452,69 @@ export function EnterprisePanel({
     })
     setAudit(entries)
     pushAuditEntryOptional(entries[0]!)
+  }
+
+  async function handleGoogleConnect() {
+    setGSheetsBusy(true)
+    setGSheetsMsg('')
+    try {
+      const prefs = await connectGoogleSheets()
+      setGSheets(prefs)
+      setGSheetsMsg(
+        prefs.email
+          ? `Connected as ${prefs.email}`
+          : 'Connected to Google',
+      )
+      onStatus('Google account connected for Sheets audit backup')
+      log('settings', 'Google Sheets audit connected')
+    } catch (err: unknown) {
+      setGSheetsMsg(err instanceof Error ? err.message : 'Google connect failed')
+      onStatus(err instanceof Error ? err.message : 'Google connect failed')
+    } finally {
+      setGSheetsBusy(false)
+    }
+  }
+
+  async function handleGoogleSync() {
+    setGSheetsBusy(true)
+    setGSheetsMsg('')
+    try {
+      if (gSheetIdDraft.trim() && gSheetIdDraft.trim() !== gSheets.spreadsheetId) {
+        setManualSpreadsheetId(gSheetIdDraft.trim())
+      }
+      const result = await syncResearchAuditToSheet({
+        spreadsheetId: gSheetIdDraft.trim() || undefined,
+      })
+      const prefs = loadGoogleSheetsPrefs()
+      setGSheets(prefs)
+      setGSheetIdDraft(prefs.spreadsheetId)
+      setGSheetsMsg(
+        `Synced ${result.added} new row(s) from ${result.source} (${result.skipped} already in Sheet · ${result.totalInSheet} total)`,
+      )
+      onStatus(
+        result.added
+          ? `Google Sheet: added ${result.added} audit row(s)`
+          : 'Google Sheet already up to date',
+      )
+      log(
+        'settings',
+        `Google Sheets audit sync +${result.added} (source ${result.source})`,
+      )
+    } catch (err: unknown) {
+      setGSheetsMsg(err instanceof Error ? err.message : 'Sheet sync failed')
+      onStatus(err instanceof Error ? err.message : 'Sheet sync failed')
+    } finally {
+      setGSheetsBusy(false)
+    }
+  }
+
+  function handleGoogleDisconnect() {
+    clearGoogleSheetsSession()
+    const prefs = loadGoogleSheetsPrefs()
+    setGSheets(prefs)
+    setGSheetsMsg('Disconnected Google session (Sheet kept in your Drive)')
+    onStatus('Google session cleared')
+    log('settings', 'Google Sheets audit disconnected')
   }
 
   async function downloadResearch(format: 'csv' | 'json' | 'jsonl') {
@@ -948,6 +1031,90 @@ export function EnterprisePanel({
                   Clear local recent
                 </button>
               </div>
+
+              <div className="govern-note">
+                <strong>Google Sheets backup (off-Mac)</strong>
+                <p>
+                  Durable copy of the research audit in your Google account —
+                  sort, filter, and search in Sheets. The Mac relay stays the
+                  only writer for never-duplicate serials; Sheets is backup /
+                  visibility only (not a serial counter).
+                </p>
+                {!googleConfigured ? (
+                  <p className="hint">
+                    Disabled until <code>VITE_GOOGLE_CLIENT_ID</code> is set.
+                    Create an OAuth client in Google Cloud (Sheets API +
+                    authorized JavaScript origin), paste the client ID into{' '}
+                    <code>.env</code> / build env, restart Vite. Steps in{' '}
+                    <code>STATUS.md</code> — no secrets in this guide.
+                  </p>
+                ) : (
+                  <>
+                    <p className="hint">
+                      {isGoogleConnected(gSheets)
+                        ? `Connected${gSheets.email ? ` as ${gSheets.email}` : ''}${
+                            gSheets.lastSyncAt
+                              ? ` · last sync ${new Date(gSheets.lastSyncAt).toLocaleString()} (+${gSheets.lastSyncAdded})`
+                              : ' · not synced yet'
+                          }`
+                        : 'Not connected — sign in with Google once, then Sync now.'}
+                    </p>
+                    <label className="field-stack govern-field">
+                      Spreadsheet ID (optional — leave blank to auto-create)
+                      <input
+                        className="input"
+                        value={gSheetIdDraft}
+                        onChange={(e) => setGSheetIdDraft(e.target.value)}
+                        placeholder="from the Sheet URL …/d/SPREADSHEET_ID/edit"
+                        disabled={gSheetsBusy}
+                      />
+                    </label>
+                    <div className="govern-actions">
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={gSheetsBusy}
+                        onClick={() => void handleGoogleConnect()}
+                      >
+                        {isGoogleConnected(gSheets)
+                          ? 'Reconnect Google'
+                          : 'Connect Google'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={gSheetsBusy}
+                        onClick={() => void handleGoogleSync()}
+                      >
+                        {gSheetsBusy ? 'Working…' : 'Sync now'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={!auditSheetUrl(gSheets) || gSheetsBusy}
+                        onClick={() => {
+                          const url = auditSheetUrl(gSheets)
+                          if (url) {
+                            window.open(url, '_blank', 'noopener,noreferrer')
+                          }
+                        }}
+                      >
+                        Open audit Sheet
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-subtle"
+                        disabled={gSheetsBusy || !gSheets.accessToken}
+                        onClick={handleGoogleDisconnect}
+                      >
+                        Disconnect
+                      </button>
+                    </div>
+                  </>
+                )}
+                {gSheetsMsg && <p className="hint">{gSheetsMsg}</p>}
+              </div>
+
               {researchLoading && <p className="hint">Loading research log…</p>}
               {researchErr && <p className="login-error">{researchErr}</p>}
               {research && (
