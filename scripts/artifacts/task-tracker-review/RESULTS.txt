@@ -1,0 +1,52 @@
+TASK TRACKER (http://localhost:8765/) — RAMKO UI COMPLIANCE REVIEW
+Date: 2026-07-25
+Method: static file audit + Playwright (chromium) live checks + screenshots
+Spec: RAMKO-UI-DEFAULTS.md v1.2 / SUPER-APP-CREATION.md §12/§16 + HARD RULE logo
+
+CHECKLIST
+[PASS] Official logo in header       img.brand-logo -> /assets/ramko-logo.png, HTTP 200,
+                                     visible (naturalSize 522x104), NOT a text substitute.
+                                     MD5 ea56fc19defbca40fc3db33bb9d2373d == byte-identical
+                                     copy of Ramko-Track public/assets/ramko-logo.png
+                                     (local copy — NOT downloaded/invented). HARD RULE honored.
+[PASS] Themes: Light + Brand only    Toggle offers exactly Light | Brand (text-labeled).
+                                     Brand is default. Legacy dark tokens present in CSS but
+                                     NOT selectable in UI. dark->brand migration in app.js.
+[PASS] Brand tokens correct          --color-accent computes #2E6EB0 in brand,
+                                     #1A1A1A (monochrome) in light. body bg rgb(0,0,0) brand.
+                                     tokens.css values match spec tables verbatim.
+[FAIL] Theme localStorage key        MD requires key "ramko-theme"; app uses
+       (minor)                       "task-tracker-theme". Persistence itself works
+                                     (survives reload; dark->brand migration present).
+[PASS] Kit CSS fidelity              tokens.css copied verbatim; app.css is a faithful
+                                     equivalent of base+components (.btn, .input, .toast,
+                                     stat tiles, cards) built on token vars.
+[PASS*] No hardcoded hex             2 minor exceptions in app.css:
+       (near-pass)                   L223 .btn-destructive color:#fff (should be
+                                     var(--color-accent-fg)); L525 modal overlay
+                                     rgba(0,0,0,.55) scrim. Everything else tokenized.
+[PASS] Typography/density/controls   System UI stack, 17px body, 40px controls,
+                                     token radii/spacing. Matches kit feel.
+[PASS] Header chrome                 Logo + "Task Tracker" product-title pattern,
+                                     subtitle line, theme toggle right — same pattern
+                                     as Ramko Track.
+[PASS] Logo provenance               Local copy, no download code anywhere, no invented URL.
+[PASS] Overall vibe                  Reads as a sibling Ramko app, not a half-kit utility.
+                                     Compared side-by-side with live a1-ramko-ai-agent.web.app
+                                     login (04-ramko-track-live.png): same black canvas,
+                                     same blue accent, same wordmark.
+
+Extras observed (beyond minimum): data-ui/data-ui-version on <html>,
+aria-pressed on toggle, :focus-visible ring (app.css L38),
+prefers-reduced-motion honored (app.css L552), safeStorage fallback.
+
+SCORE: 9 pass / 1 minor fail / 1 near-pass  ->  GRADE: A-
+
+SCREENSHOTS
+  01-brand-default.png   Brand theme (default) with sample people/tasks
+  02-light.png           Light theme
+  03-header-brand.png    Header close-up, brand
+  04-ramko-track-live.png  Live Ramko Track login for vibe comparison
+
+TO REACH A: rename theme key to "ramko-theme" (2-line change in app.js),
+swap #fff -> var(--color-accent-fg) on .btn-destructive.

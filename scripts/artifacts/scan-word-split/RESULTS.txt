@@ -1,0 +1,9 @@
+Verified against http://127.0.0.1:1420
+checklist values: ["HELLO","BIG","WORLD"]
+
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/scan-word-split/01-scan-dialog-open.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/scan-word-split/02-ocr-checklist.png
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/scan-word-split/03-canvas-words-placed.png
+source image: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/scan-word-split/source-hello-big-world.png
+
+ALL PASS — each OCR word is its own checklist item / asset

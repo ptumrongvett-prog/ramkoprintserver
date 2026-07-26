@@ -1,0 +1,6 @@
+Verified against http://127.0.0.1:1420
+kinds after: ["barcode","barcode","barcode"]
+
+screenshot: /Users/exey-macbook-pro/Documents/GitHub/Ramko-Track/scripts/artifacts/scan-kind-bulk/01-all-checked-barcode.png
+
+ALL PASS — kind change applied to all checked rows
