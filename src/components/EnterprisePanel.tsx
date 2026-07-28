@@ -783,7 +783,7 @@ export function EnterprisePanel({
           `${id} blocked — checked out by ${result.checkedOutBy}`,
         )
         onStatus(
-          `Checked out by ${result.checkedOutBy} — opened read-only / print-only. Exclusive edit until they check in or the lease expires.`,
+          `Checked out by ${result.checkedOutBy} — opened read-only. Print still needs this computer’s exclusive template lock.`,
         )
         return
       }

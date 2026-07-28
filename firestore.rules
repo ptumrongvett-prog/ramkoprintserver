@@ -18,5 +18,26 @@ service cloud.firestore {
       allow create: if true;
       allow update, delete: if false;
     }
+
+    // Exclusive per-template print lock — one computer at a time.
+    // Client transactions enforce session ownership and the request / hand-over
+    // flow; lease reclaim uses heartbeatAtMs. sessionId is empty mid-handover.
+    match /templatePrintLocks/{templateId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.sessionId is string
+        && request.resource.data.holderName is string
+        && request.resource.data.station is string
+        && request.resource.data.heartbeatAtMs is number
+        && request.resource.data.grantedTo is string
+        && request.resource.data.status in ['open', 'printing'];
+      allow delete: if true;
+    }
+
+    // Append-only shared print history (who printed which template).
+    match /printEvents/{id} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if false;
+    }
   }
 }

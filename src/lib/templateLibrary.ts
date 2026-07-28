@@ -10,10 +10,22 @@ import {
   listRelayTemplates,
   newCheckoutSessionId,
   saveRelayTemplate,
+  stationName,
   type MasterSourceMetadata,
   type RelayTemplate,
   type SharedSourceMetadata,
 } from './relay'
+import {
+  cancelTemplatePrintRequest,
+  claimTemplatePrintLock,
+  heartbeatTemplatePrintLock,
+  newPrintSessionId,
+  PrintLockConflictError,
+  releaseTemplatePrintLock,
+  requestTemplatePrintAccess,
+  respondToTemplatePrintRequest,
+  type PrintAccessRequestResult,
+} from './printLock'
 
 /**
  * Template library with check-in versions. Local by default; when a central
@@ -66,6 +78,12 @@ export type ActiveLibrarySource = {
   mode: 'edit' | 'readonly'
   checkoutSessionId?: string
   checkedOutBy?: string
+  /** Exclusive Firestore print lock session — one computer at a time. */
+  printSessionId?: string
+  /** True when this station holds the shared print lock. */
+  printLockOk?: boolean
+  /** Who holds the lock when printLockOk is false. */
+  printLockedBy?: string
 }
 
 /** Stable library id for a zip/pack path so re-import upserts instead of duplicating. */
@@ -653,4 +671,117 @@ export async function resolvePrintDocument(
   return structuredClone(live.doc)
 }
 
-export { CheckoutConflictError, isControlledTemplate }
+/**
+ * Claim exclusive Firestore print lock for a library template.
+ * One computer at a time — conflict leaves print disabled but keeps our
+ * session id so this station can ask the holder for access.
+ */
+export async function claimLibraryPrintLock(
+  source: ActiveLibrarySource,
+  holderName: string,
+): Promise<ActiveLibrarySource> {
+  const sessionId = source.printSessionId || newPrintSessionId()
+  try {
+    await claimTemplatePrintLock({
+      templateId: source.templateId,
+      sessionId,
+      holderName: holderName || 'station',
+      station: stationName(),
+    })
+    return {
+      ...source,
+      printSessionId: sessionId,
+      printLockOk: true,
+      printLockedBy: undefined,
+    }
+  } catch (err) {
+    if (err instanceof PrintLockConflictError) {
+      return {
+        ...source,
+        printSessionId: sessionId,
+        printLockOk: false,
+        printLockedBy: err.holderLabel,
+      }
+    }
+    const why = err instanceof Error ? err.message : 'cloud unreachable'
+    return {
+      ...source,
+      printSessionId: sessionId,
+      printLockOk: false,
+      printLockedBy: `print lock unavailable (${why})`,
+    }
+  }
+}
+
+export async function releaseLibraryPrintLock(
+  source: ActiveLibrarySource | null | undefined,
+): Promise<void> {
+  if (!source?.templateId || !source.printSessionId) return
+  if (source.printLockOk) {
+    await releaseTemplatePrintLock({
+      templateId: source.templateId,
+      sessionId: source.printSessionId,
+    })
+    return
+  }
+  // Not the holder — make sure we do not leave a request hanging on their screen.
+  await cancelTemplatePrintRequest({
+    templateId: source.templateId,
+    sessionId: source.printSessionId,
+  })
+}
+
+export async function heartbeatLibraryPrintLock(
+  source: ActiveLibrarySource | null | undefined,
+): Promise<void> {
+  if (!source?.printLockOk || !source.printSessionId) return
+  await heartbeatTemplatePrintLock({
+    templateId: source.templateId,
+    sessionId: source.printSessionId,
+  })
+}
+
+/** Ask the current holder to hand this template over. */
+export async function requestLibraryPrintAccess(
+  source: ActiveLibrarySource | null | undefined,
+  requesterName: string,
+): Promise<PrintAccessRequestResult> {
+  if (!source?.templateId || !source.printSessionId) {
+    throw new Error('Open a library template first')
+  }
+  return requestTemplatePrintAccess({
+    templateId: source.templateId,
+    sessionId: source.printSessionId,
+    requesterName: requesterName || 'station',
+    station: stationName(),
+  })
+}
+
+/** Holder allows (hands over) or declines a waiting station. */
+export async function respondLibraryPrintRequest(
+  source: ActiveLibrarySource | null | undefined,
+  approve: boolean,
+  holderName: string,
+): Promise<{ requesterLabel: string } | null> {
+  if (!source?.templateId || !source.printSessionId || !source.printLockOk) {
+    return null
+  }
+  return respondToTemplatePrintRequest({
+    templateId: source.templateId,
+    sessionId: source.printSessionId,
+    holderName: holderName || 'the holder',
+    approve,
+  })
+}
+
+export async function cancelLibraryPrintRequest(
+  source: ActiveLibrarySource | null | undefined,
+): Promise<void> {
+  if (!source?.templateId || !source.printSessionId) return
+  await cancelTemplatePrintRequest({
+    templateId: source.templateId,
+    sessionId: source.printSessionId,
+  })
+}
+
+export { CheckoutConflictError, isControlledTemplate, PrintLockConflictError }

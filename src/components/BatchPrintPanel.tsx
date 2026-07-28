@@ -101,6 +101,11 @@ import {
 import { Gs1Helper } from './Gs1Helper'
 import { ScanDialog } from './ScanDialog'
 import {
+  recordPrintEvent,
+  setTemplatePrintLockStatus,
+  PrintLockConflictError,
+} from '../lib/printLock'
+import {
   initialFormValues,
   loadPrintForm,
   newFormField,
@@ -115,6 +120,19 @@ type Props = {
   controlled?: boolean
   /** Library/relay id when opened from a shared or Controlled source. */
   sourceTemplateId?: string | null
+  /** False when another computer holds the exclusive print lock. */
+  printLockOk?: boolean
+  /** Who holds the lock when printLockOk is false. */
+  printLockedBy?: string | null
+  /** Our Firestore print-lock session (required to mark printing / release). */
+  printSessionId?: string | null
+  /** Set while another station is waiting for us to hand the template over. */
+  pendingPrintRequest?: string | null
+  /** True once this station has asked the holder for access. */
+  printRequestSent?: boolean
+  onRequestPrintAccess?: () => void
+  onCancelPrintRequest?: () => void
+  onRespondPrintRequest?: (approve: boolean) => void
   onPreviewRow: (row: DataRow | null, index: number) => void
   onStatus: (msg: string) => void
   onDocChange: (patch: Partial<LabelDocument>) => void
@@ -134,6 +152,14 @@ export function BatchPrintPanel({
   doc,
   controlled = false,
   sourceTemplateId = null,
+  printLockOk = true,
+  printLockedBy = null,
+  printSessionId = null,
+  pendingPrintRequest = null,
+  printRequestSent = false,
+  onRequestPrintAccess,
+  onCancelPrintRequest,
+  onRespondPrintRequest,
   onPreviewRow,
   onStatus,
   onDocChange,
@@ -333,7 +359,64 @@ export function BatchPrintPanel({
     }
   }
 
+  function printLockBlocked(): string | null {
+    if (!sourceTemplateId) return null
+    if (printLockOk && printSessionId) return null
+    return (
+      printLockedBy?.trim() ||
+      'another computer — only one station may print this template at a time'
+    )
+  }
+
+  function assertPrintAllowed() {
+    const blocked = printLockBlocked()
+    if (blocked) {
+      throw new Error(
+        `Nothing printed — template locked by ${blocked}`,
+      )
+    }
+  }
+
+  async function beginExclusivePrint() {
+    assertPrintAllowed()
+    if (!sourceTemplateId || !printSessionId) return
+    try {
+      await setTemplatePrintLockStatus({
+        templateId: sourceTemplateId,
+        sessionId: printSessionId,
+        status: 'printing',
+      })
+    } catch (err) {
+      if (err instanceof PrintLockConflictError) {
+        throw new Error(
+          `Nothing printed — ${err.message}`,
+        )
+      }
+      throw err
+    }
+  }
+
+  async function endExclusivePrint() {
+    if (!sourceTemplateId || !printSessionId || !printLockOk) return
+    try {
+      await setTemplatePrintLockStatus({
+        templateId: sourceTemplateId,
+        sessionId: printSessionId,
+        status: 'open',
+      })
+    } catch {
+      /* lease may have expired — open/reclaim handles it */
+    }
+  }
+
   function printReadiness(): { ok: boolean; detail: string } {
+    const lockBlock = printLockBlocked()
+    if (lockBlock) {
+      return {
+        ok: false,
+        detail: `Blocked — template in use by ${lockBlock}. Only one computer at a time.`,
+      }
+    }
     // Controlled serials live in the cloud (Firestore) — Mac relay optional.
     if (doc.serial && usesControlledSerials(controlled, relayCfg)) {
       return {
@@ -548,6 +631,10 @@ export function BatchPrintPanel({
       const leaveInPlace = keepInPlaceRef.current
       const afterOk = leaveInPlace ? 'kept in place' : '→ processed/'
       try {
+        assertPrintAllowed()
+        if (sourceTemplateId && printSessionId) {
+          await beginExclusivePrint()
+        }
         if (payload.kind === 'zpl' || payload.kind === 'tspl') {
           await sendRawTcp(host, port, payload.contents)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
@@ -648,6 +735,8 @@ export function BatchPrintPanel({
         } catch {
           onStatus(err instanceof Error ? err.message : 'Watch print failed')
         }
+      } finally {
+        await endExclusivePrint()
       }
     }).then((fn) => {
       unlistenDrop = fn
@@ -663,7 +752,22 @@ export function BatchPrintPanel({
       unlistenDrop?.()
       unlistenErr?.()
     }
-  }, [doc, host, port, onStatus, operatorFields, opQty])
+    // Lock helpers read the same props listed here; re-subscribing on identity
+    // churn would drop watch-folder listeners mid-job.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    doc,
+    host,
+    port,
+    onStatus,
+    operatorFields,
+    opQty,
+    controlled,
+    sourceTemplateId,
+    printSessionId,
+    printLockOk,
+    printLockedBy,
+  ])
 
   useEffect(() => {
     if (!isTauri()) return
@@ -824,6 +928,32 @@ export function BatchPrintPanel({
     } catch {
       /* ledger optional */
     }
+    if (sourceTemplateId) {
+      const serials = rows
+        .map((r) => {
+          const v =
+            r.serial ??
+            r.Serial ??
+            r.SERIAL ??
+            r.barcode ??
+            r.Barcode
+          return v != null && String(v).trim() ? String(v) : ''
+        })
+        .filter(Boolean)
+      void recordPrintEvent({
+        templateId: sourceTemplateId,
+        templateName: doc.name,
+        station: relayCfg.station || stationName(),
+        user: effectiveSession().name,
+        copies,
+        method,
+        success,
+        serials,
+        note,
+      }).catch(() => {
+        /* shared ledger best-effort */
+      })
+    }
   }
 
   function auditPrintFailure(method: string, err: unknown, copies = 0) {
@@ -856,6 +986,7 @@ export function BatchPrintPanel({
    * Controlled templates: always re-fetch the live server doc first.
    */
   async function preparePrintJob(): Promise<DataRow[]> {
+    await beginExclusivePrint()
     let printDoc = doc
     if (controlled && sourceTemplateId && isMasterBound(relayCfg)) {
       try {
@@ -916,6 +1047,11 @@ export function BatchPrintPanel({
     }
   }
 
+  async function finishPrintBusy() {
+    await endExclusivePrint()
+    setBusy(false)
+  }
+
   async function exportPdfBatch() {
     try {
       setBusy(true)
@@ -928,7 +1064,7 @@ export function BatchPrintPanel({
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'Batch PDF failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
@@ -943,7 +1079,7 @@ export function BatchPrintPanel({
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'ZPL export failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
@@ -958,7 +1094,7 @@ export function BatchPrintPanel({
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'TSPL export failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
@@ -986,7 +1122,7 @@ export function BatchPrintPanel({
       auditPrintFailure('tcp', err)
       onStatus(err instanceof Error ? err.message : 'TCP print failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
@@ -1006,7 +1142,7 @@ export function BatchPrintPanel({
       auditPrintFailure('usb-serial', err)
       onStatus(err instanceof Error ? err.message : 'USB serial print failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
@@ -1042,7 +1178,7 @@ export function BatchPrintPanel({
       auditPrintFailure('os-driver', err)
       onStatus(err instanceof Error ? err.message : 'OS driver print failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
@@ -1073,7 +1209,7 @@ export function BatchPrintPanel({
       auditPrintFailure(printerConn || 'print', err)
       onStatus(err instanceof Error ? err.message : 'Print failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
@@ -1117,13 +1253,17 @@ export function BatchPrintPanel({
       auditPrintFailure('browser-print', err)
       onStatus(err instanceof Error ? err.message : 'Browser Print failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
   async function reprint(entry: PrintLogEntry) {
     try {
       setBusy(true)
+      assertPrintAllowed()
+      if (sourceTemplateId && printSessionId) {
+        await beginExclusivePrint()
+      }
       if (isTauri()) {
         await sendRawTcp(entry.host || host, entry.port || port, entry.zpl)
         setLog(
@@ -1152,6 +1292,18 @@ export function BatchPrintPanel({
             rowsSummary: `reprint of ${entry.id}`,
           },
         )
+        if (sourceTemplateId) {
+          void recordPrintEvent({
+            templateId: sourceTemplateId,
+            templateName: entry.labelName,
+            station: relayCfg.station || stationName(),
+            user: effectiveSession().name,
+            copies: entry.copies,
+            method: 'reprint',
+            success: true,
+            note: `reprint of ${entry.id}`,
+          }).catch(() => null)
+        }
         onStatus(`Reprinted ${entry.copies} label(s)`)
       } else {
         downloadText(entry.zpl, `reprint-${entry.id}.zpl`)
@@ -1161,7 +1313,7 @@ export function BatchPrintPanel({
       auditPrintFailure('reprint', err, entry.copies)
       onStatus(err instanceof Error ? err.message : 'Reprint failed')
     } finally {
-      setBusy(false)
+      await finishPrintBusy()
     }
   }
 
@@ -1221,6 +1373,79 @@ export function BatchPrintPanel({
 
   return (
     <div className="batch-embed">
+      {sourceTemplateId ? (
+        <div
+          className={`alert ${printLockOk ? 'alert-success' : 'alert-danger'}`}
+          role="status"
+        >
+          {printLockOk ? (
+            <p className="body">
+              <strong>Exclusive print lock:</strong> this computer holds “
+              {doc.name}”. Other stations cannot print this template until you
+              close it, switch labels, or hand it over.
+            </p>
+          ) : (
+            <>
+              <p className="body">
+                <strong>Print blocked:</strong> in use by{' '}
+                {printLockedBy || 'another computer'}. Only one computer may
+                print this template at a time.
+              </p>
+              <div className="print-inline-actions">
+                {printRequestSent ? (
+                  <>
+                    <span className="hint">
+                      Waiting for {printLockedBy || 'them'} to allow or decline…
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => onCancelPrintRequest?.()}
+                    >
+                      Cancel request
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onRequestPrintAccess?.()}
+                  >
+                    Request access
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {pendingPrintRequest ? (
+        <div className="alert alert-info" role="status">
+          <p className="body">
+            <strong>{pendingPrintRequest}</strong> would like to print “
+            {doc.name}”. Allowing hands the template over — you will not be able
+            to print it again until you ask for it back.
+          </p>
+          <div className="print-inline-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => onRespondPrintRequest?.(true)}
+            >
+              {busy ? 'Finishing print…' : 'Allow and hand over'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => onRespondPrintRequest?.(false)}
+            >
+              Not right now
+            </button>
+          </div>
+        </div>
+      ) : null}
       <section className="print-control">
         <header className="print-control-head">
           <h2 className="print-control-title">Print</h2>
@@ -1409,10 +1634,14 @@ export function BatchPrintPanel({
         <button
           type="button"
           className="btn btn-primary print-go-btn"
-          disabled={busy || !ready.ok}
+          disabled={busy || !ready.ok || Boolean(printLockBlocked())}
           onClick={() => void printEasy()}
         >
-          {busy ? 'Printing…' : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
+          {busy
+            ? 'Printing…'
+            : printLockBlocked()
+              ? 'Print locked'
+              : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
         </button>
       </section>
 

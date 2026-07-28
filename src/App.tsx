@@ -66,10 +66,27 @@ import {
 import { ImportPicker } from './components/ImportPicker'
 import type { ActiveLibrarySource, TemplateFolder } from './lib/templateLibrary'
 import {
+  cancelLibraryPrintRequest,
+  claimLibraryPrintLock,
   heartbeatLibraryCheckout,
+  heartbeatLibraryPrintLock,
   openLibraryTemplate,
   releaseLibraryCheckout,
+  releaseLibraryPrintLock,
+  requestLibraryPrintAccess,
+  respondLibraryPrintRequest,
 } from './lib/templateLibrary'
+import {
+  hasLiveHolder,
+  isGrantLive,
+  isRequestPending,
+  printLockHolderLabel,
+  printRequesterLabel,
+  watchTemplatePrintLock,
+  PRINT_LOCK_HEARTBEAT_MS,
+  PRINT_REQUEST_TTL_MS,
+  type TemplatePrintLock,
+} from './lib/printLock'
 import { alignElements, type AlignMode } from './lib/align'
 import { isFullBleedBorder } from './lib/reflowLabel'
 import {
@@ -178,6 +195,14 @@ export default function App() {
   )
   /** Forces TemplateGallery to re-read localStorage after background seed. */
   const [libraryEpoch, setLibraryEpoch] = useState(0)
+  /** Live shared print-lock state for the open library template. */
+  const [printLock, setPrintLock] = useState<TemplatePrintLock | null>(null)
+  const [printRequestSent, setPrintRequestSent] = useState(false)
+  /** Mirrors lock ownership so an in-flight heartbeat cannot report a stale loss. */
+  const holdsPrintLockRef = useRef(false)
+  const announcedRequestRef = useRef<string | null>(null)
+  /** Re-evaluates request expiry while a prompt is on screen. */
+  const [, setLockTick] = useState(0)
 
   useEffect(() => {
     void ensureSeedUsers()
@@ -260,12 +285,192 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [activeSource])
 
-  // Release Controlled checkout on tab close / unload.
+  useEffect(() => {
+    holdsPrintLockRef.current = Boolean(activeSource?.printLockOk)
+  }, [activeSource?.printLockOk])
+
+  // Heartbeat exclusive template print lock (one computer at a time).
+  useEffect(() => {
+    if (!activeSource?.printLockOk || !activeSource.printSessionId) return
+    const beat = () => {
+      void heartbeatLibraryPrintLock(activeSource).catch(() => {
+        // A deliberate hand-over already dropped the lock — not a failure.
+        if (!holdsPrintLockRef.current) return
+        holdsPrintLockRef.current = false
+        setStatus(
+          'Print lock lost — another computer took this template, or the lease expired. Ask for access to print.',
+        )
+        setActiveSource((s) =>
+          s
+            ? {
+                ...s,
+                printLockOk: false,
+                printLockedBy: 'lock lost — ask for access',
+              }
+            : s,
+        )
+      })
+    }
+    beat()
+    const timer = window.setInterval(beat, PRINT_LOCK_HEARTBEAT_MS)
+    return () => window.clearInterval(timer)
+  }, [activeSource])
+
+  // Re-claim / refresh exclusive print lock whenever a library template is open.
+  useEffect(() => {
+    if (!activeSource?.templateId) return
+    let cancelled = false
+    const base = activeSource
+    void claimLibraryPrintLock(base, effectiveSession().name).then((next) => {
+      if (cancelled) {
+        if (next.printLockOk && next.printSessionId) {
+          void releaseLibraryPrintLock(next)
+        }
+        return
+      }
+      setActiveSource((prev) => {
+        if (!prev || prev.templateId !== next.templateId) return prev
+        if (
+          prev.printLockOk === next.printLockOk &&
+          prev.printSessionId === next.printSessionId &&
+          prev.printLockedBy === next.printLockedBy
+        ) {
+          return prev
+        }
+        return { ...prev, ...next }
+      })
+      if (!next.printLockOk) {
+        setStatus(
+          `Print locked — in use by ${next.printLockedBy || 'another computer'}`,
+        )
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSource?.templateId])
+
+  // Live shared lock state — drives the request / allow / deny prompts.
+  useEffect(() => {
+    const templateId = activeSource?.templateId
+    if (!templateId) {
+      setPrintLock(null)
+      setPrintRequestSent(false)
+      return
+    }
+    return watchTemplatePrintLock(templateId, setPrintLock)
+  }, [activeSource?.templateId])
+
+  // Reconcile ownership from the shared doc — the database is the referee.
+  useEffect(() => {
+    const mine = activeSource?.printSessionId
+    if (!activeSource?.templateId || !mine || !printLock) return
+    if (printLock.templateId !== activeSource.templateId) return
+
+    const iHold = printLock.sessionId === mine && hasLiveHolder(printLock)
+    if (iHold === Boolean(activeSource.printLockOk)) return
+
+    if (iHold) {
+      setActiveSource((s) =>
+        s ? { ...s, printLockOk: true, printLockedBy: undefined } : s,
+      )
+      return
+    }
+    const heldBy = hasLiveHolder(printLock)
+      ? printLockHolderLabel(printLock)
+      : isGrantLive(printLock)
+        ? printLock.grantedToName || 'another computer'
+        : 'another computer'
+    setActiveSource((s) =>
+      s ? { ...s, printLockOk: false, printLockedBy: heldBy } : s,
+    )
+  }, [printLock, activeSource])
+
+  // The holder handed it to us — pick it up automatically.
+  useEffect(() => {
+    const mine = activeSource?.printSessionId
+    if (!activeSource?.templateId || !mine) return
+    if (activeSource.printLockOk) return
+    if (!printLock || printLock.grantedTo !== mine || !isGrantLive(printLock)) {
+      return
+    }
+    let cancelled = false
+    const base = activeSource
+    void claimLibraryPrintLock(base, effectiveSession().name).then((next) => {
+      if (cancelled) return
+      setActiveSource((prev) =>
+        prev && prev.templateId === next.templateId ? { ...prev, ...next } : prev,
+      )
+      if (next.printLockOk) {
+        setPrintRequestSent(false)
+        setStatus(
+          'Access granted — you now hold this template and can print. The other station is locked out until you release it.',
+        )
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [printLock, activeSource])
+
+  // Tell the asking station their request was declined.
+  useEffect(() => {
+    const mine = activeSource?.printSessionId
+    if (!mine || !printLock || printLock.deniedSessionId !== mine) return
+    if (!printRequestSent) return
+    setPrintRequestSent(false)
+    setStatus(
+      `Access declined by ${printLock.deniedByName || 'the holder'} — they are still printing this template.`,
+    )
+  }, [printLock, activeSource?.printSessionId, printRequestSent])
+
+  // Gentle nudge for the holder when they are not on the print tab.
+  useEffect(() => {
+    const mine = activeSource?.printSessionId
+    const req = printLock?.request
+    if (!mine || !activeSource?.printLockOk || !req || !isRequestPending(printLock)) {
+      if (!req) announcedRequestRef.current = null
+      return
+    }
+    if (req.sessionId === mine || announcedRequestRef.current === req.sessionId) {
+      return
+    }
+    announcedRequestRef.current = req.sessionId
+    setStatus(
+      `${printRequesterLabel(req)} is asking to print “${doc.name}” — open Data & Print to allow or decline.`,
+    )
+  }, [printLock, activeSource, doc.name])
+
+  // Keep the request prompt honest as its lease runs out.
+  useEffect(() => {
+    if (!printLock?.request) return
+    const timer = window.setInterval(() => setLockTick((n) => n + 1), 15_000)
+    return () => window.clearInterval(timer)
+  }, [printLock?.request])
+
+  // Keep our pending request alive so the holder's prompt does not expire.
+  useEffect(() => {
+    if (!printRequestSent || !activeSource?.templateId) return
+    if (activeSource.printLockOk) return
+    const refresh = () => {
+      void requestLibraryPrintAccess(activeSource, effectiveSession().name).catch(
+        () => null,
+      )
+    }
+    const timer = window.setInterval(refresh, Math.floor(PRINT_REQUEST_TTL_MS / 3))
+    return () => window.clearInterval(timer)
+  }, [printRequestSent, activeSource])
+
+  // Release Controlled checkout + print lock on tab close / unload.
   useEffect(() => {
     const release = () => {
-      if (!activeSource?.controlled || !activeSource.checkoutSessionId) return
-      // keepalive best-effort — checkinRelay uses fetch; navigator.sendBeacon not JSON-friendly here
-      void releaseLibraryCheckout(activeSource)
+      if (activeSource?.controlled && activeSource.checkoutSessionId) {
+        void releaseLibraryCheckout(activeSource)
+      }
+      if (activeSource?.printSessionId) {
+        void releaseLibraryPrintLock(activeSource)
+      }
     }
     window.addEventListener('pagehide', release)
     window.addEventListener('beforeunload', release)
@@ -286,8 +491,96 @@ export default function App() {
         name: opts?.saveDoc?.name,
       })
     }
+    if (prev?.printSessionId) {
+      await releaseLibraryPrintLock(prev)
+    }
     setActiveSource(null)
+    setPrintLock(null)
+    setPrintRequestSent(false)
     if (opts?.announce) setStatus(opts.announce)
+  }
+
+  /** Blocked station asks the holder to hand the template over. */
+  async function handleRequestPrintAccess() {
+    if (!activeSource?.templateId) return
+    try {
+      const result = await requestLibraryPrintAccess(
+        activeSource,
+        effectiveSession().name,
+      )
+      if (result.status === 'free') {
+        const next = await claimLibraryPrintLock(
+          activeSource,
+          effectiveSession().name,
+        )
+        setActiveSource((s) =>
+          s && s.templateId === next.templateId ? { ...s, ...next } : s,
+        )
+        setStatus(
+          next.printLockOk
+            ? 'Template was free — you now hold the exclusive print lock'
+            : `Still locked by ${next.printLockedBy || 'another computer'}`,
+        )
+        return
+      }
+      if (result.status === 'self') return
+      if (result.status === 'busy') {
+        setStatus(
+          `${result.otherRequester} already asked for this template — waiting on the holder’s answer.`,
+        )
+        return
+      }
+      setPrintRequestSent(true)
+      setStatus(
+        `Access requested — waiting for ${result.holderLabel} to allow or decline.`,
+      )
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : 'Could not request print access',
+      )
+    }
+  }
+
+  async function handleCancelPrintRequest() {
+    if (!activeSource?.templateId) return
+    await cancelLibraryPrintRequest(activeSource).catch(() => null)
+    setPrintRequestSent(false)
+    setStatus('Access request withdrawn')
+  }
+
+  /** Holder answers: allow hands over print, decline keeps the lock here. */
+  async function handleRespondPrintRequest(approve: boolean) {
+    if (!activeSource?.templateId || !activeSource.printLockOk) return
+    try {
+      const result = await respondLibraryPrintRequest(
+        activeSource,
+        approve,
+        effectiveSession().name,
+      )
+      if (!result) return
+      if (approve) {
+        holdsPrintLockRef.current = false
+        announcedRequestRef.current = null
+        setActiveSource((s) =>
+          s
+            ? {
+                ...s,
+                printLockOk: false,
+                printLockedBy: result.requesterLabel,
+              }
+            : s,
+        )
+        setStatus(
+          `Handed printing to ${result.requesterLabel} — you cannot print this template until you ask for it back.`,
+        )
+        return
+      }
+      setStatus(`Declined ${result.requesterLabel} — you keep the print lock.`)
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : 'Could not answer the request',
+      )
+    }
   }
 
   function audit(
@@ -443,16 +736,28 @@ export default function App() {
     next: LabelDocument,
     source: ActiveLibrarySource | null = null,
   ) {
-    void clearActiveSource().then(() => {
-      setActiveSource(source)
+    void clearActiveSource().then(async () => {
+      let lockedSource = source
+      if (source?.templateId) {
+        lockedSource = await claimLibraryPrintLock(
+          source,
+          effectiveSession().name,
+        )
+        if (!lockedSource.printLockOk) {
+          setStatus(
+            `Opened “${next.name}” — print locked by ${lockedSource.printLockedBy || 'another computer'}`,
+          )
+        }
+      }
+      setActiveSource(lockedSource)
       setHistory(createHistory(next))
       setSelectedIds([])
       setPreviewData(
         buildRowData(next, undefined, 0, {
-          controlled: Boolean(source?.controlled),
+          controlled: Boolean(lockedSource?.controlled),
         }),
       )
-      setLeftTab(source?.mode === 'readonly' ? 'data' : 'design')
+      setLeftTab(lockedSource?.mode === 'readonly' ? 'data' : 'design')
     })
   }
 
@@ -461,7 +766,7 @@ export default function App() {
       if (!result.ok && result.conflict) {
         loadLibraryDoc(result.doc, result.source)
         setStatus(
-          `Checked out by ${result.checkedOutBy} — opened read-only / print-only`,
+          `Checked out by ${result.checkedOutBy} — opened read-only. Print needs exclusive lock on this computer.`,
         )
         return
       }
@@ -469,7 +774,7 @@ export default function App() {
       loadLibraryDoc(result.doc, result.source)
       setStatus(
         result.source.controlled
-          ? `Opened Controlled “${entry.name}” from server · exclusive edit`
+          ? `Opened Controlled “${entry.name}” from server · exclusive edit + exclusive print`
           : `Opened “${entry.name}” · ${formatSizeInches(result.doc.size.w, result.doc.size.h)}`,
       )
     }).catch((err: unknown) => {
@@ -1525,6 +1830,27 @@ export default function App() {
                 doc={doc}
                 controlled={Boolean(activeSource?.controlled)}
                 sourceTemplateId={activeSource?.templateId ?? null}
+                printLockOk={
+                  activeSource?.templateId
+                    ? Boolean(activeSource.printLockOk)
+                    : true
+                }
+                printLockedBy={activeSource?.printLockedBy ?? null}
+                printSessionId={activeSource?.printSessionId ?? null}
+                pendingPrintRequest={
+                  activeSource?.printLockOk &&
+                  isRequestPending(printLock) &&
+                  printLock?.request &&
+                  printLock.request.sessionId !== activeSource.printSessionId
+                    ? printRequesterLabel(printLock.request)
+                    : null
+                }
+                printRequestSent={printRequestSent}
+                onRequestPrintAccess={() => void handleRequestPrintAccess()}
+                onCancelPrintRequest={() => void handleCancelPrintRequest()}
+                onRespondPrintRequest={(approve) =>
+                  void handleRespondPrintRequest(approve)
+                }
                 onDocChange={updateDoc}
                 onStatus={setStatus}
                 onInsertField={insertField}

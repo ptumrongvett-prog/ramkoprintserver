@@ -6,13 +6,16 @@ const META_KEY = 'ramko-track-working-meta-v1'
 export type WorkingMeta = {
   leftTab?: 'design' | 'data' | 'govern'
   selectedIds?: string[]
-  /** Open library source — Controlled checkouts need session id for heartbeat/release. */
+  /** Open library source — Controlled checkouts + exclusive print lock session. */
   activeSource?: {
     templateId: string
     controlled: boolean
     mode: 'edit' | 'readonly'
     checkoutSessionId?: string
     checkedOutBy?: string
+    printSessionId?: string
+    printLockOk?: boolean
+    printLockedBy?: string
   } | null
 }
 
