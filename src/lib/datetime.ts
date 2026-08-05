@@ -1,18 +1,76 @@
 import type { DataRow, DateTimeElement } from '../types/label'
 
-/** Format a Date with simple tokens: YYYY YY MM DD HH mm ss. */
+/** Julian (YYDDD) day boundary — before this hour still counts as yesterday. */
+export const JULIAN_DAY_ROLLOVER_HOUR = 6
+
+/** Calendar date used for labels: before 06:00 local = previous calendar day. */
+export function labelCalendarDate(
+  now = new Date(),
+  rolloverHour = JULIAN_DAY_ROLLOVER_HOUR,
+): Date {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  if (now.getHours() < rolloverHour) {
+    d.setDate(d.getDate() - 1)
+  }
+  return d
+}
+
+/** 1-based day of year from local Y/M/D (DST-safe). */
+export function dayOfYearLocal(date: Date): number {
+  const y = date.getFullYear()
+  const start = Date.UTC(y, 0, 1)
+  const cur = Date.UTC(y, date.getMonth(), date.getDate())
+  return Math.floor((cur - start) / 86_400_000) + 1
+}
+
+/** 5-digit Julian date YYDDD — e.g. 1 Jan 2026 → `26001`. */
+export function formatJulianYyDdd(date: Date): string {
+  const yy = String(date.getFullYear()).slice(-2)
+  const ddd = String(dayOfYearLocal(date)).padStart(3, '0')
+  return `${yy}${ddd}`
+}
+
+/** Live Julian for print/preview (applies 06:00 day rollover). */
+export function currentJulianYyDdd(now = new Date()): string {
+  return formatJulianYyDdd(labelCalendarDate(now))
+}
+
+export function usesJulianDayRollover(format: string): boolean {
+  const f = format.trim().toUpperCase()
+  return (
+    f === 'YYDDD' ||
+    f === 'JULIAN' ||
+    f.includes('YYDDD') ||
+    /\bJULIAN\b/.test(f)
+  )
+}
+
+/** Format a Date with simple tokens: YYYY YY MM DD DDD HH mm ss YYDDD JULIAN. */
 export function formatDateTime(date: Date, format: string): string {
+  const trimmed = format.trim()
+  if (trimmed === 'YYDDD' || trimmed === 'JULIAN') {
+    return formatJulianYyDdd(date)
+  }
+
   const pad = (n: number, len = 2) => String(n).padStart(len, '0')
+  const julian = formatJulianYyDdd(date)
   const tokens: Record<string, string> = {
     YYYY: String(date.getFullYear()),
+    YYDDD: julian,
+    JULIAN: julian,
     YY: String(date.getFullYear()).slice(-2),
     MM: pad(date.getMonth() + 1),
+    DDD: String(dayOfYearLocal(date)).padStart(3, '0'),
     DD: pad(date.getDate()),
     HH: pad(date.getHours()),
     mm: pad(date.getMinutes()),
     ss: pad(date.getSeconds()),
   }
-  return format.replace(/YYYY|YY|MM|DD|HH|mm|ss/g, (t) => tokens[t] ?? t)
+  // Longer tokens first so YYDDD / DDD win over YY / DD.
+  return format.replace(
+    /YYYY|YYDDD|JULIAN|YY|MM|DDD|DD|HH|mm|ss/g,
+    (t) => tokens[t] ?? t,
+  )
 }
 
 function parseLooseDate(raw: string): Date | null {
@@ -39,6 +97,7 @@ function parseLooseDate(raw: string): Date | null {
     const d = new Date(year, Number(s.slice(2, 4)) - 1, Number(s.slice(4, 6)))
     return Number.isNaN(d.getTime()) ? null : d
   }
+  // Already a 5-digit Julian YYDDD — not parseable as calendar here
   const parsed = new Date(s)
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
@@ -49,6 +108,7 @@ export function resolveDateTime(
   data: DataRow,
   now = new Date(),
 ): string {
+  const format = el.format || 'YYYY-MM-DD'
   let date = now
   if (el.sourceField) {
     const raw = data[el.sourceField]
@@ -56,11 +116,18 @@ export function resolveDateTime(
       const parsed = parseLooseDate(raw)
       if (parsed) date = parsed
     }
+  } else if (usesJulianDayRollover(format)) {
+    // Print-time Julian: day flips at 06:00, not midnight.
+    date = labelCalendarDate(now)
   }
-  return formatDateTime(date, el.format || 'YYYY-MM-DD')
+  return formatDateTime(date, format)
 }
 
 export const DATETIME_FORMAT_PRESETS = [
+  {
+    label: 'Julian YYDDD (day @ 6:00 AM)',
+    value: 'YYDDD',
+  },
   { label: 'YYYY-MM-DD', value: 'YYYY-MM-DD' },
   { label: 'MM/DD/YYYY', value: 'MM/DD/YYYY' },
   { label: 'DD/MM/YYYY', value: 'DD/MM/YYYY' },

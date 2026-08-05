@@ -13,6 +13,47 @@ const LANG_KEY = 'ramko-printer-lang'
 const CONN_KEY = 'ramko-printer-connection'
 const BAUD_KEY = 'ramko-serial-baud'
 const OS_PRINTER_KEY = 'ramko-os-printer-name'
+const ACROSS_KEY = 'ramko-labels-across'
+const COLUMN_GAP_KEY = 'ramko-column-gap-mm'
+const PRINT_SCALE_KEY = 'ramko-print-scale-pct'
+
+/** How many labels sit side-by-side across the printhead (1–4). */
+export function getLabelsAcross(): number {
+  const n = Number(localStorage.getItem(ACROSS_KEY))
+  if (Number.isInteger(n) && n >= 1 && n <= 4) return n
+  return 1
+}
+
+export function setLabelsAcross(n: number) {
+  const v = Math.max(1, Math.min(4, Math.round(n) || 1))
+  localStorage.setItem(ACROSS_KEY, String(v))
+}
+
+/** Gap between columns on multi-across stock (mm). */
+export function getColumnGapMm(): number {
+  const n = Number(localStorage.getItem(COLUMN_GAP_KEY))
+  return Number.isFinite(n) && n >= 0 && n <= 20 ? n : 2
+}
+
+export function setColumnGapMm(mm: number) {
+  const v = Math.max(0, Math.min(20, Number(mm) || 0))
+  localStorage.setItem(COLUMN_GAP_KEY, String(v))
+}
+
+/**
+ * Enlarge/shrink printed geometry vs the design (100 = match mm exactly).
+ * Useful when the printhead DPI or Zebra fonts look smaller than the preview.
+ */
+export function getPrintScalePct(): number {
+  const n = Number(localStorage.getItem(PRINT_SCALE_KEY))
+  if (Number.isFinite(n) && n >= 80 && n <= 200) return Math.round(n)
+  return 100
+}
+
+export function setPrintScalePct(pct: number) {
+  const v = Math.max(80, Math.min(200, Math.round(Number(pct) || 100)))
+  localStorage.setItem(PRINT_SCALE_KEY, String(v))
+}
 
 export function getPrinterLanguage(): PrinterLanguage {
   const v = localStorage.getItem(LANG_KEY)

@@ -10,6 +10,8 @@ cannot do on its own:
   same barcode.
 - **Parts** — a protected master parts catalog (`parts-master.json`) seeded from
   `server/seed/parts-master.csv`, editable from **Govern → Parts DB**.
+- **Print operators** — short hashed print codes (`operators.json`) verified
+  before Print; names go on PrintTrace. Manage under **Govern → Print operators**.
 
 Zero dependencies, no Docker. For multi-station shops this process **is** the
 master source of truth — every browser must link to it (Data & Print → Master
@@ -35,22 +37,22 @@ In the app: **Data & Print → Master server URL**, paste the URL, **Test
 connection**, then (admin) **Lock master URL**. Shared serials turn on
 automatically and cannot be toggled off while the URL is set.
 
-Flags: `--port` `--host` `--config` `--state` `--parts` `--token` `--force`.
+Flags: `--port` `--host` `--config` `--state` `--parts` `--operators` `--token` `--force`.
 Env: `RAMKO_RELAY_PORT`, `RAMKO_RELAY_HOST`, `RAMKO_RELAY_STATE`,
-`RAMKO_RELAY_PARTS`, `RAMKO_RELAY_TOKEN`, `RAMKO_RELAY_CONFIG`.
+`RAMKO_RELAY_PARTS`, `RAMKO_RELAY_OPERATORS`, `RAMKO_RELAY_TOKEN`, `RAMKO_RELAY_CONFIG`.
 
 Set `token` in the config (or `--token` / `RAMKO_RELAY_TOKEN`) to require
 `Authorization: Bearer <token>` (or `X-Ramko-Token`) on every route except
 `/health`. **Turn the token on before exposing the relay through any tunnel** —
-especially `/parts*`, which holds the customer parts catalog. `--parts` (or
-`partsFile`) overrides the live parts path (default: beside the state file →
-`parts-master.json`).
+especially `/parts*` and `/operators*`. `--parts` / `--operators` (or
+`partsFile` / `operatorsFile`) override live paths (defaults beside the state
+file → `parts-master.json` / `operators.json`).
 
 ## Endpoints
 
 | Route | Body / query | Does |
 |-------|--------------|------|
-| `GET /health` | — | Liveness, version, state + parts summary. Never requires the token. |
+| `GET /health` | — | Liveness, version, state + parts + operators summary. Never requires the token. |
 | `GET /printers` | — | Printers from `relay.config.json`. |
 | `POST /print` | `{ payload, host, port }` or `{ payload, printer }` | Opens TCP, writes, returns `{ bytes, ms, target }`. |
 | `POST /serial/allocate` | `{ counterId, count, step, start, by }` | Reserves a contiguous block, persists, returns `{ values, next }`. |
@@ -59,6 +61,8 @@ especially `/parts*`, which holds the customer parts catalog. `--parts` (or
 | `GET /templates` · `POST /templates` · `DELETE /templates?id=` | `{ id, name, doc }` | Shared label library. |
 | `GET /parts` · `POST /parts` · `PUT /parts` · `PATCH /parts/:id` · `DELETE /parts/:id` | JSON rows | Master parts CRUD (`Cache-Control: no-store`). |
 | `POST /parts/import` · `GET /parts/export` | `{ csv/text/rows, replace? }` / CSV | Merge or replace import; CSV download. |
+| `GET /operators` · `POST /operators` · `PATCH /operators/:id` · `DELETE /operators/:id` | JSON rows | Print operators CRUD (no hashes returned). |
+| `POST /operators/verify` | `{ code }` | `{ ok, id, name }` or 401 — used by the Print gate. |
 | `GET /audit?limit=` · `POST /audit` | `{ entries: [...] }` | Recent audit ring in state.json + append to research JSONL. |
 | `GET /audit/status` · `GET /audit/research` · `GET /audit/research/export` | filters / `format=` | Indefinite research archive (`data/audit/*.jsonl`). Soft size alert only — never auto-deletes. |
 | `GET /state` | — | Whole serial/template file, for backup or debugging. |

@@ -131,10 +131,13 @@ Users are stored in browser `localStorage` (`ramko-track-users-v3`).
 | Saved labels | Upload as **Shared / open** or **Controlled / sequential** (admin only for Controlled) |
 | Shared / open | Anyone can open; no exclusive lock; local serials OK offline |
 | Controlled / sequential | Always from server · **exclusive checkout** while editing · sequential numbers never repeat · offline sequential print **blocked** |
-| Master sources refresh | Lists refresh ~every 25s; **Pull shared labels** brings other stations’ Shared templates |
+| Master sources refresh | Auto-pulls Shared / Controlled from the master ~every 25s (and on tab focus) while the app is open — no click needed. **Pull shared labels** is still there for an instant refresh |
+| FS01 templates | Host PC (running Vite) scans `\\FS01\production\RamkoPrintServer\templates` for `.ramko.json` and syncs into each browser’s library (~60s / on focus). Friend PCs need **no** UNC map — only reach the host UI. Button: **Sync FS01**. Save labels as `.ramko.json` to that share for others to pick up |
+| Controlled serials | On **Save template**, tick **Controlled serials** (needs Auto-increment + Master URL). Every station then gets the next cloud number — no duplicate barcodes. Or Govern → upload as Controlled |
 | Research / print trace | **Admin only** — top bar **Open print log Sheet**, or Govern → Activity. Durable **Google Sheet** (MasterDataBaseGH → **PrintTrace** / **Users**). Connect Google once. **Controlled serials** live in the **cloud** (Firestore) — no Mac required; they never repeat across stations. |
 | Users / passwords | Advanced → Login: **Add user**, set password, reset defaults. Passwords never go to the Sheet. |
 | Parts DB | Live Part # / Description / Customer catalog on the relay (admin + designer). Needs Master URL |
+| Print operators | Central short print codes on the relay (`operators.json`). **Not** the browser Sign-in accounts. Everyone on the LAN shares one list; Print asks for a code and logs the operator name to PrintTrace |
 
 ---
 
@@ -151,6 +154,7 @@ npm run relay
 | State file | `server/data/ramko-state.json` (gitignored) |
 | Lock file | `server/data/ramko-state.json.lock` — one relay owns one state file |
 | Parts live file | `server/data/parts-master.json` (gitignored), seeded from `server/seed/parts-master.csv` |
+| Print operators | `server/data/operators.json` (gitignored) — hashed print codes only; seeded Line 1/2 + QC on first relay start |
 | Research audit | `server/data/audit/*.jsonl` (gitignored) — append-only login/print archive; separate from serials/parts |
 | Default port | `17777` |
 
@@ -164,7 +168,7 @@ npm run relay
 
 Admin one-time: keep `npm run relay` with `sheetsSync.enabled` (uses `gcloud` as `it@ramko.com`) — **this is live today** and needs no Google sign-in in the app. The in-app **Connect Google** button is an optional extra; it stays greyed out with a "Connect requires setup" hint until an OAuth Web client ID is created and applied with `npm run set-google-client-id -- <id>` (see STATUS.md). Serials stay on the Mac relay either way.
 
-**Always-on host:** the Mac (or PC) running the relay must stay up for Controlled serials and Parts DB. Sleep / crash / tunnel death = stations cannot allocate Controlled numbers.
+**Always-on host:** the Mac (or PC) running the relay must stay up for Controlled serials, Parts DB, and print-operator verify. Sleep / crash / tunnel death = stations cannot allocate Controlled numbers or print (code gate blocks).
 
 In the app: **Data & Print → Master server URL** → paste → **Test connection** → admin ticks **Lock master URL**.
 

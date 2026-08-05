@@ -228,8 +228,10 @@ export function importRamkoJson(text: string): BtxmlImportResult {
   if (parsed.version !== 1 || !parsed.elements || !parsed.size) {
     throw new Error('Not a Ramko Track v1 template (.ramko.json)')
   }
+  // Never reflow a saved .ramko.json — fitDocumentLayout was shifting x/y and
+  // shrinking fonts on every FS01 sync / reopen. Positions are authorial.
   return {
-    doc: fitDocumentLayout(parsed),
+    doc: parsed,
     warnings: [],
   }
 }

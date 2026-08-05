@@ -3,6 +3,7 @@
   "host": "0.0.0.0",
   "stateFile": "./data/ramko-state.json",
   "partsFile": "./data/parts-master.json",
+  "operatorsFile": "./data/operators.json",
   "auditDir": "./data/audit",
   "allowOrigin": "*",
   "token": "",
@@ -17,19 +18,37 @@
   },
   "printers": [
     {
-      "id": "zt510",
-      "name": "Line 1 — Zebra ZT510",
-      "host": "192.168.1.50",
+      "id": "inj-trainer-1",
+      "name": "INJTrainer1",
+      "host": "10.6.0.26",
       "port": 9100,
       "language": "zpl",
-      "default": true
+      "dpi": 203
     },
     {
-      "id": "shipping",
-      "name": "Shipping — Zebra ZD421",
-      "host": "192.168.1.51",
+      "id": "shp",
+      "name": "SHP",
+      "host": "10.6.0.31",
       "port": 9100,
-      "language": "zpl"
+      "language": "zpl",
+      "dpi": 203
+    },
+    {
+      "id": "inw-trainer",
+      "name": "INWTrainer",
+      "host": "10.6.0.29",
+      "port": 9100,
+      "language": "zpl",
+      "dpi": 203
+    },
+    {
+      "id": "inj-trainer-2",
+      "name": "INJTrainer2",
+      "host": "10.6.0.22",
+      "port": 9100,
+      "language": "zpl",
+      "dpi": 300,
+      "default": true
     }
   ]
 }

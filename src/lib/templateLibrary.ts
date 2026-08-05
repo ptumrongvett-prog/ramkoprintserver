@@ -20,6 +20,7 @@ import {
   claimTemplatePrintLock,
   heartbeatTemplatePrintLock,
   newPrintSessionId,
+  PRINT_LOCK_ENABLED,
   PrintLockConflictError,
   releaseTemplatePrintLock,
   requestTemplatePrintAccess,
@@ -33,7 +34,7 @@ import {
  * brings other stations' labels in.
  *
  * Two upload modes (stated at create/check-in):
- *  • Shared / open — anyone may open; no exclusive lock; local serials OK offline
+ *  • Shared / open — anyone may open; no exclusive lock; serials still from cloud
  *  • Controlled / sequential — always from server; exclusive edit; never-repeat serials
  *
  * Browser web builds persist here via localStorage (`ramko-track-library-v1`).
@@ -283,6 +284,7 @@ export function checkInTemplate(
   const entry: LibraryEntry = {
     id: `lib_${Date.now().toString(36)}`,
     name: doc.name,
+    ...(folder ? { folderId: folder.id, folderName: folder.name } : {}),
     ...(controlledMeta ? { masterSource: controlledMeta } : {}),
     versions: [
       {
@@ -309,9 +311,18 @@ export function upsertLibraryTemplate(
   author: string,
   note: string,
   folder?: Pick<TemplateFolder, 'id' | 'name'>,
+  opts?: { skipRelayMirror?: boolean },
 ): { entry: LibraryEntry; updated: boolean } {
   const existed = loadLibrary().some((e) => e.id === id)
-  const entry = checkInTemplate(doc, author, note, id, folder)
+  const entry = checkInTemplate(
+    doc,
+    author,
+    note,
+    id,
+    folder,
+    undefined,
+    opts?.skipRelayMirror === true,
+  )
   return { entry, updated: existed }
 }
 
@@ -337,6 +348,90 @@ export function getLatest(id: string): LibraryVersion | null {
 
 export function deleteLibraryEntry(id: string) {
   saveLibrary(loadLibrary().filter((e) => e.id !== id))
+}
+
+/**
+ * Soft-update the latest library snapshot’s serial / sampleData (no new version).
+ * Keeps left-rail thumbs in every size folder aligned with the live canvas next #.
+ */
+export function patchLibrarySerialPreview(
+  id: string,
+  doc: LabelDocument,
+): boolean {
+  const lib = loadLibrary()
+  const idx = lib.findIndex((e) => e.id === id)
+  if (idx < 0) return false
+  const entry = lib[idx]!
+  const latest = entry.versions[0]
+  if (!latest) return false
+  const nextDoc = {
+    ...latest.doc,
+    serial: doc.serial ? { ...doc.serial } : latest.doc.serial,
+    sampleData: { ...latest.doc.sampleData, ...doc.sampleData },
+  }
+  const sameSerial =
+    JSON.stringify(latest.doc.serial) === JSON.stringify(nextDoc.serial)
+  const field = nextDoc.serial?.field
+  const sameSample =
+    !field || latest.doc.sampleData?.[field] === nextDoc.sampleData?.[field]
+  if (sameSerial && sameSample) return false
+  lib[idx] = {
+    ...entry,
+    versions: [{ ...latest, doc: nextDoc }, ...entry.versions.slice(1)],
+  }
+  saveLibrary(lib)
+  return true
+}
+
+function entryLatestRank(entry: LibraryEntry): { version: number; at: number } {
+  const latest = entry.versions[0]
+  return {
+    version: latest?.version ?? 0,
+    at: Date.parse(latest?.at || '') || 0,
+  }
+}
+
+/**
+ * Same label name in the same folder → keep only the newest revision.
+ * (Duplicate cards appear when FS01 / Controlled / re-import used different ids.)
+ */
+export function preferLatestLibraryEntries(
+  entries: LibraryEntry[],
+): LibraryEntry[] {
+  const winners = new Map<string, LibraryEntry>()
+  for (const entry of entries) {
+    const key = `${entry.folderId || ''}::${entry.name.trim().toLowerCase()}`
+    const prev = winners.get(key)
+    if (!prev) {
+      winners.set(key, entry)
+      continue
+    }
+    const a = entryLatestRank(prev)
+    const b = entryLatestRank(entry)
+    const takeNext =
+      b.version > a.version ||
+      (b.version === a.version && b.at >= a.at) ||
+      (b.version === a.version &&
+        b.at === a.at &&
+        Boolean(entry.masterSource?.enabled) &&
+        !prev.masterSource?.enabled)
+    if (takeNext) winners.set(key, entry)
+  }
+  return entries.filter((e) => {
+    const key = `${e.folderId || ''}::${e.name.trim().toLowerCase()}`
+    return winners.get(key)?.id === e.id
+  })
+}
+
+/** Drop older duplicate name/folder cards from localStorage. Returns how many removed. */
+export function pruneOlderDuplicateLibraryEntries(): number {
+  const lib = loadLibrary()
+  const keep = new Set(preferLatestLibraryEntries(lib).map((e) => e.id))
+  if (keep.size === lib.length) return 0
+  const next = lib.filter((e) => keep.has(e.id))
+  const removed = lib.length - next.length
+  saveLibrary(next)
+  return removed
 }
 
 function applyRemoteToLibrary(t: RelayTemplate): void {
@@ -548,7 +643,28 @@ export async function openLibraryTemplate(
   const local = loadLibrary().find((e) => e.id === id)
   if (!local) throw new Error('Saved label not found')
 
-  const looksControlled = isControlledLibraryEntry(local)
+  let openId = id
+  let looksControlled = isControlledLibraryEntry(local)
+
+  // FS01 sync can leave a Shared copy while the same name is Controlled on
+  // the relay — prefer the Controlled twin so serials never rewind to local 18.
+  if (!looksControlled && isRelayConfigured()) {
+    try {
+      const remote = await listRelayTemplates()
+      const nameKey = local.name.trim().toLowerCase()
+      const twin = remote.find(
+        (t) =>
+          isControlledTemplate(t) && t.name.trim().toLowerCase() === nameKey,
+      )
+      if (twin) {
+        openId = twin.id
+        looksControlled = true
+        applyRemoteToLibrary(twin)
+      }
+    } catch {
+      /* fall through to local open */
+    }
+  }
 
   if (!looksControlled || !isRelayConfigured()) {
     const doc = checkoutTemplate(id, user)
@@ -566,7 +682,7 @@ export async function openLibraryTemplate(
     }
   }
 
-  const live = await fetchRelayTemplate(id)
+  const live = await fetchRelayTemplate(openId)
   applyRemoteToLibrary(live)
 
   if (!isControlledTemplate(live)) {
@@ -585,7 +701,7 @@ export async function openLibraryTemplate(
       ok: true,
       doc: structuredClone(live.doc),
       source: {
-        templateId: id,
+        templateId: openId,
         controlled: true,
         mode: 'readonly',
         checkedOutBy: live.checkedOutBy,
@@ -596,13 +712,13 @@ export async function openLibraryTemplate(
 
   const sessionId = newCheckoutSessionId()
   try {
-    const locked = await checkoutRelayTemplate(id, sessionId)
+    const locked = await checkoutRelayTemplate(openId, sessionId)
     applyRemoteToLibrary(locked)
     return {
       ok: true,
       doc: structuredClone(locked.doc),
       source: {
-        templateId: id,
+        templateId: openId,
         controlled: true,
         mode: 'edit',
         checkoutSessionId: sessionId,
@@ -619,7 +735,7 @@ export async function openLibraryTemplate(
         checkedOutAt: err.checkedOutAt ?? undefined,
         doc: structuredClone(live.doc),
         source: {
-          templateId: id,
+          templateId: openId,
           controlled: true,
           mode: 'readonly',
           checkedOutBy: err.checkedOutBy || undefined,
@@ -673,14 +789,21 @@ export async function resolvePrintDocument(
 
 /**
  * Claim exclusive Firestore print lock for a library template.
- * One computer at a time — conflict leaves print disabled but keeps our
- * session id so this station can ask the holder for access.
+ * When PRINT_LOCK_ENABLED is false, always returns ok (FS01 + cloud serials).
  */
 export async function claimLibraryPrintLock(
   source: ActiveLibrarySource,
   holderName: string,
 ): Promise<ActiveLibrarySource> {
   const sessionId = source.printSessionId || newPrintSessionId()
+  if (!PRINT_LOCK_ENABLED) {
+    return {
+      ...source,
+      printSessionId: sessionId,
+      printLockOk: true,
+      printLockedBy: undefined,
+    }
+  }
   try {
     await claimTemplatePrintLock({
       templateId: source.templateId,
@@ -716,6 +839,7 @@ export async function claimLibraryPrintLock(
 export async function releaseLibraryPrintLock(
   source: ActiveLibrarySource | null | undefined,
 ): Promise<void> {
+  if (!PRINT_LOCK_ENABLED) return
   if (!source?.templateId || !source.printSessionId) return
   if (source.printLockOk) {
     await releaseTemplatePrintLock({
@@ -734,6 +858,7 @@ export async function releaseLibraryPrintLock(
 export async function heartbeatLibraryPrintLock(
   source: ActiveLibrarySource | null | undefined,
 ): Promise<void> {
+  if (!PRINT_LOCK_ENABLED) return
   if (!source?.printLockOk || !source.printSessionId) return
   await heartbeatTemplatePrintLock({
     templateId: source.templateId,
@@ -746,6 +871,7 @@ export async function requestLibraryPrintAccess(
   source: ActiveLibrarySource | null | undefined,
   requesterName: string,
 ): Promise<PrintAccessRequestResult> {
+  if (!PRINT_LOCK_ENABLED) return { status: 'free' }
   if (!source?.templateId || !source.printSessionId) {
     throw new Error('Open a library template first')
   }
@@ -763,6 +889,7 @@ export async function respondLibraryPrintRequest(
   approve: boolean,
   holderName: string,
 ): Promise<{ requesterLabel: string } | null> {
+  if (!PRINT_LOCK_ENABLED) return null
   if (!source?.templateId || !source.printSessionId || !source.printLockOk) {
     return null
   }
@@ -777,6 +904,7 @@ export async function respondLibraryPrintRequest(
 export async function cancelLibraryPrintRequest(
   source: ActiveLibrarySource | null | undefined,
 ): Promise<void> {
+  if (!PRINT_LOCK_ENABLED) return
   if (!source?.templateId || !source.printSessionId) return
   await cancelTemplatePrintRequest({
     templateId: source.templateId,

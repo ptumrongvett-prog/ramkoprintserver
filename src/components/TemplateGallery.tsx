@@ -10,7 +10,9 @@ import {
   type CustomSizePreset,
 } from '../lib/customSizePresets'
 import { formatSizeInches } from '../lib/import/btw'
-import { thumbDataUri } from '../lib/renderThumb'
+import { thumbDataUri, thumbDataUriAsync } from '../lib/renderThumb'
+import { CLOUD_SERIAL_PEEK_EVENT } from '../lib/cloudSerials'
+import { counterIdForDoc, peekCloudNext } from '../lib/serial'
 import { LABEL_TEMPLATES, buildBlankCustomSize, type LabelTemplate } from '../lib/templates'
 import { ContextMenu } from './ContextMenu'
 import {
@@ -20,25 +22,40 @@ import {
   isImportedLibraryEntry,
   loadLibrary,
   loadTemplateFolders,
+  preferLatestLibraryEntries,
+  pruneOlderDuplicateLibraryEntries,
   renameTemplateFolder,
   type LibraryEntry,
   type TemplateFolder,
 } from '../lib/templateLibrary'
 import { mmToInch } from '../lib/zebraStocks'
+import { onFs01Synced } from '../lib/fs01TemplateSync'
 
 type Props = {
   activeName?: string
+  /** Open library card — thumb uses the live canvas doc so (S) matches. */
+  activeTemplateId?: string | null
+  activeThumbDoc?: LabelDocument | null
   onPick: (tpl: LabelTemplate) => void
   onCreateCustom: (doc: LabelDocument) => void
   /** Open a saved library template (including imported BarTender packs). */
   onPickLibrary?: (doc: LabelDocument, entry: LibraryEntry) => void
+  /** Create a blank label inside a size folder (e.g. 2x1). */
+  onNewLabelInFolder?: (folder: TemplateFolder) => void
   /** One-click path: pick Bartender1.zip (or similar) → save as Ramko templates. */
   onImportBartenderZip?: (file: File, folder?: TemplateFolder) => void
   /** Force the bundled shop pack back in after templates/folders were deleted. */
   onReloadDefaultPack?: () => Promise<void> | void
+  /** Scan \\FS01\…\templates via the host bridge into this library. */
+  onSyncFs01?: () => Promise<void> | void
   importBusy?: boolean
   /** Bumped after background seed/import so the panel re-reads localStorage. */
   libraryEpoch?: number
+  /**
+   * `folders` (default for Build): size folders only — quiet left rail.
+   * `full`: stock templates + custom size builder (legacy dense layout).
+   */
+  variant?: 'folders' | 'full'
 }
 
 type Unit = 'in' | 'mm'
@@ -130,22 +147,86 @@ type SizeGroup = {
   entries: LibraryEntry[]
 }
 
-/** Thumbnails are deterministic per (entry, version), so cache the data URIs. */
+/** Async (bwip) thumbs win; sync stylized is only the first paint. */
 const thumbCache = new Map<string, string>()
 
-function thumbForEntry(entry: LibraryEntry): string | null {
-  const latest = entry.versions[0]
-  if (!latest?.doc) return null
-  const key = `${entry.id}:${latest.version}`
-  const cached = thumbCache.get(key)
-  if (cached) return cached
-  try {
-    const uri = thumbDataUri(latest.doc)
-    thumbCache.set(key, uri)
-    return uri
-  } catch {
-    return null
+/** Pull cloud “next” for every library template so thumbs in all size folders match canvas. */
+async function refreshLibrarySerialPeeks(entries: LibraryEntry[]) {
+  const { fetchCloudNext } = await import('../lib/cloudSerials')
+  const seen = new Set<string>()
+  const jobs: Promise<unknown>[] = []
+  for (const entry of entries) {
+    const d = entry.versions[0]?.doc
+    if (!d?.serial) continue
+    const id = counterIdForDoc(d)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    jobs.push(fetchCloudNext(id, d.serial.start).catch(() => null))
   }
+  if (jobs.length) await Promise.all(jobs)
+}
+
+function LibraryThumbImg({
+  entry,
+  sizeFallback,
+  peekEpoch = 0,
+  liveDoc = null,
+}: {
+  entry: LibraryEntry
+  sizeFallback: string
+  /** Bumped when any cloud serial peek changes — redraws every size folder. */
+  peekEpoch?: number
+  /** When this card is open on the canvas, paint from the live doc (not a stale v1). */
+  liveDoc?: LabelDocument | null
+}) {
+  const latest = entry.versions[0]
+  const doc = liveDoc ?? latest?.doc
+  const counterId = doc ? counterIdForDoc(doc) : null
+  const nextSerial =
+    (counterId ? peekCloudNext(counterId) : null) ?? doc?.serial?.start ?? ''
+  // Bust cache when cloud/next serial advances so (S) matches the open canvas.
+  const key = latest
+    ? `${entry.id}:${liveDoc ? 'live' : latest.version}:${nextSerial}:${peekEpoch}`
+    : ''
+  const [uri, setUri] = useState<string | null>(() =>
+    key ? (thumbCache.get(key) ?? null) : null,
+  )
+
+  useEffect(() => {
+    if (!doc || !key) {
+      setUri(null)
+      return
+    }
+    const cached = thumbCache.get(key)
+    if (cached) {
+      setUri(cached)
+      return
+    }
+    try {
+      setUri(thumbDataUri(doc))
+    } catch {
+      setUri(null)
+    }
+    let alive = true
+    void thumbDataUriAsync(doc)
+      .then((asyncUri) => {
+        thumbCache.set(key, asyncUri)
+        if (alive) setUri(asyncUri)
+      })
+      .catch(() => {
+        /* keep sync preview */
+      })
+    return () => {
+      alive = false
+    }
+    // `doc` is implied by `key` (id + version/live + next serial).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+
+  if (!uri) {
+    return <span className="imported-size-badge">{sizeFallback}</span>
+  }
+  return <img src={uri} alt="" loading="lazy" />
 }
 
 function entrySizeKey(entry: LibraryEntry): string {
@@ -158,6 +239,25 @@ function entrySizeLabel(entry: LibraryEntry): string {
   const doc = entry.versions[0]?.doc
   if (!doc) return 'Unknown size'
   return formatSizeInches(doc.size.w, doc.size.h)
+}
+
+/** Sort left-rail folders like the shop share: 1x0.5, 1x1, 2x1… then other names. */
+function compareFolderNames(a: string, b: string): number {
+  const parse = (name: string) => {
+    const m = name
+      .trim()
+      .match(/^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)$/i)
+    if (!m) return null
+    return { w: Number(m[1]), h: Number(m[2]), area: Number(m[1]) * Number(m[2]) }
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  if (pa && pb) {
+    return pa.area - pb.area || pa.w - pb.w || pa.h - pb.h || a.localeCompare(b)
+  }
+  if (pa && !pb) return -1
+  if (!pa && pb) return 1
+  return a.localeCompare(b, undefined, { sensitivity: 'base' })
 }
 
 function groupImportedBySize(entries: LibraryEntry[]): SizeGroup[] {
@@ -262,14 +362,20 @@ function stockCardsFromTemplates(): StockCard[] {
 
 export function TemplateGallery({
   activeName,
+  activeTemplateId = null,
+  activeThumbDoc = null,
   onPick,
   onCreateCustom,
   onPickLibrary,
+  onNewLabelInFolder,
   onImportBartenderZip,
   onReloadDefaultPack,
+  onSyncFs01,
   importBusy = false,
   libraryEpoch = 0,
+  variant = 'folders',
 }: Props) {
+  const foldersOnly = variant === 'folders'
   const [unit, setUnit] = useState<Unit>('in')
   const [w, setW] = useState(4)
   const [h, setH] = useState(2)
@@ -303,10 +409,15 @@ export function TemplateGallery({
   const [showBuiltInStock, setShowBuiltInStock] = useState(loadShowBuiltInStock)
   /** True while the bundled shop pack is being pulled back into the library. */
   const [reloadingPack, setReloadingPack] = useState(false)
+  const [syncingFs01, setSyncingFs01] = useState(false)
+  /** Forces every size-folder thumb to re-read cloud serial peeks. */
+  const [peekEpoch, setPeekEpoch] = useState(0)
   const zipInputRef = useRef<HTMLInputElement>(null)
 
   function refreshLibrary() {
-    setLibrary(loadLibrary())
+    pruneOlderDuplicateLibraryEntries()
+    thumbCache.clear()
+    setLibrary(preferLatestLibraryEntries(loadLibrary()))
     setFolders(loadTemplateFolders())
   }
 
@@ -317,9 +428,35 @@ export function TemplateGallery({
   }, [])
 
   useEffect(() => {
+    const onPeek = () => {
+      thumbCache.clear()
+      setPeekEpoch((n) => n + 1)
+    }
+    window.addEventListener(CLOUD_SERIAL_PEEK_EVENT, onPeek)
+    return () => window.removeEventListener(CLOUD_SERIAL_PEEK_EVENT, onPeek)
+  }, [])
+
+  useEffect(() => {
     refreshLibrary()
     // Keep loaded pack folders collapsed — user opens the ones they need.
+    const entries = preferLatestLibraryEntries(loadLibrary())
+    void refreshLibrarySerialPeeks(entries)
   }, [libraryEpoch])
+
+  // After FS01 sync, open size folders that have share templates (e.g. 2x1).
+  useEffect(() => {
+    return onFs01Synced((folderNames) => {
+      refreshLibrary()
+      const want = new Set(folderNames.map((n) => n.toLowerCase()))
+      setExpandedFolders((current) => {
+        const next = new Set(current)
+        for (const folder of loadTemplateFolders()) {
+          if (want.has(folder.name.toLowerCase())) next.add(folder.id)
+        }
+        return next
+      })
+    })
+  }, [])
 
   useEffect(() => {
     if (importBusy) return
@@ -388,6 +525,15 @@ export function TemplateGallery({
   }
 
   const preview = sizeMm()
+  const sortedFolders = useMemo(
+    () =>
+      [...folders].sort((a, b) => {
+        if (a.id === DEFAULT_IMPORTED_FOLDER_ID) return 1
+        if (b.id === DEFAULT_IMPORTED_FOLDER_ID) return -1
+        return compareFolderNames(a.name, b.name)
+      }),
+    [folders],
+  )
   const otherSaved = library.filter((e) => !e.folderId && !isImportedLibraryEntry(e))
   const designStockCards = useMemo(() => stockCardsFromTemplates(), [])
   const packBlankSizes = useMemo(() => packSizesFromLibrary(library), [library])
@@ -625,7 +771,7 @@ export function TemplateGallery({
   }
 
   return (
-    <section className="templates">
+    <section className={`templates${foldersOnly ? ' templates-folders' : ''}`}>
       {showLibrary && (
         <div className={`template-library card${dropTarget === 'library' ? ' is-drop-target' : ''}`}
           onDragEnter={(e) => armDropTarget(e, 'library')}
@@ -633,8 +779,8 @@ export function TemplateGallery({
           onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropTarget(null) }}
           onDrop={(e) => dropZip(e)}>
           <div className="template-library-head card-head">
-            <h2>Template library</h2>
-            {onReloadDefaultPack && (
+            <h2>{foldersOnly ? 'Label sizes' : 'Template library'}</h2>
+            {!foldersOnly && onReloadDefaultPack && (
               <button type="button" className="btn btn-subtle btn-sm" disabled={reloadingPack}
                 title="Re-import the bundled shop pack (Bartender1.zip) — brings back deleted size folders and templates"
                 onClick={async () => {
@@ -650,16 +796,43 @@ export function TemplateGallery({
                 {reloadingPack ? 'Reloading…' : 'Reload shop pack'}
               </button>
             )}
+            {onSyncFs01 && (
+              <button
+                type="button"
+                className="btn btn-subtle btn-sm"
+                disabled={syncingFs01}
+                title="Read \\FS01\production\RamkoPrintServer\templates — show every size folder and .ramko.json"
+                onClick={async () => {
+                  setSyncingFs01(true)
+                  try {
+                    await onSyncFs01()
+                    refreshLibrary()
+                  } finally {
+                    setSyncingFs01(false)
+                  }
+                }}
+              >
+                {syncingFs01 && <span className="spinner spinner-inline" aria-hidden />}
+                {syncingFs01 ? 'FS01…' : 'Sync FS01'}
+              </button>
+            )}
             <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={refreshLibrary}
               aria-label="Reload the library from this browser" title="Reload the library from this browser">
               {I.refresh}
             </button>
           </div>
           <div className="card-body">
+          {!foldersOnly && (
           <p className="hint library-lead">
             Imported label packs, saved in this browser. Drop a zip anywhere here to import it.
           </p>
-          {showImportCta && (
+          )}
+          {foldersOnly && (
+            <p className="hint library-lead library-lead-quiet">
+              From \\FS01\…\templates · Sync FS01 to refresh
+            </p>
+          )}
+          {showImportCta && !foldersOnly && (
             <label className={`btn btn-primary imported-zip-cta${importBusy ? ' is-disabled' : ''}`}
               title="Choose a label pack zip. Size folders inside the zip (1x0.5, 4x2…) become library folders.">
               {importBusy && <span className="spinner spinner-inline" aria-hidden />}
@@ -677,6 +850,21 @@ export function TemplateGallery({
             {query && <button type="button" className="btn btn-ghost btn-sm btn-icon library-search-clear"
               aria-label="Clear search" onClick={() => setQuery('')}>{I.close}</button>}
           </div>}
+          {foldersOnly && creatingFolder && (
+            <div className="folder-create-row">
+              <input className="input" value={folderName} placeholder="Folder name" autoFocus
+                onChange={(e) => setFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') addFolder()
+                  if (e.key === 'Escape') closeFolderCreate()
+                }} />
+              <div className="folder-create-actions">
+                <button type="button" className="btn btn-ghost btn-sm" onClick={closeFolderCreate}>Cancel</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={addFolder}>Create</button>
+              </div>
+            </div>
+          )}
+          {!foldersOnly && (
           <div className="library-toolbar">
             {creatingFolder ? (
               <div className="folder-create-row">
@@ -702,6 +890,7 @@ export function TemplateGallery({
                 onClick={() => changeView('grid')}>{I.grid}</button>
             </div>}
           </div>
+          )}
           {folderError && <p className="hint warn-hint">{folderError}</p>}
 
           {showLibraryEmpty ? <div className="empty library-empty">
@@ -716,8 +905,10 @@ export function TemplateGallery({
               <p className="library-empty-lead">No templates match</p>
               <p className="folder-empty-note">Try part of a label name, or clear the search.</p>
             </div>}
-            {folders.map((folder) => {
-              const all = library.filter((entry) => entry.folderId === folder.id)
+            {sortedFolders.map((folder) => {
+              const all = preferLatestLibraryEntries(
+                library.filter((entry) => entry.folderId === folder.id),
+              )
               // Hide the empty catch-all "Imported packs" shell — size folders carry the pack.
               if (
                 folder.id === DEFAULT_IMPORTED_FOLDER_ID &&
@@ -731,7 +922,18 @@ export function TemplateGallery({
                 ? all.filter((entry) => entry.name.toLowerCase().includes(needle))
                 : all
               if (searching && !entries.length) return null
-              const groups = groupImportedBySize(entries)
+              // Build rail: one flat list under the size folder (folder name is the size).
+              // Full gallery: sub-group when actual document sizes differ (e.g. 1.8×1 vs 2×1).
+              const groups = foldersOnly
+                ? [{
+                    key: 'all',
+                    label: folder.name,
+                    area: 0,
+                    entries: [...entries].sort((a, b) =>
+                      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+                    ),
+                  }]
+                : groupImportedBySize(entries)
               const filter = folderSizeFilters[folder.id] ?? 'all'
               const visible = filter === 'all' ? groups : groups.filter((group) => group.key === filter)
               const expanded = searching || expandedFolders.has(folder.id)
@@ -754,19 +956,33 @@ export function TemplateGallery({
                     }}>{I.kebab}</button>
                 </header>
                 {expanded && <div className="template-folder-body">
-                  {groups.length > 1 && <div className="imported-size-filters" role="toolbar" aria-label={`Filter ${folder.name} by label size`}>
+                  {!foldersOnly && groups.length > 1 && <div className="imported-size-filters" role="toolbar" aria-label={`Filter ${folder.name} by label size`}>
                     <button type="button" className={`imported-size-chip${filter === 'all' ? ' is-active' : ''}`} onClick={() => setFolderSizeFilters((state) => ({ ...state, [folder.id]: 'all' }))}>All</button>
                     {groups.map((group) => <button key={group.key} type="button" className={`imported-size-chip${filter === group.key ? ' is-active' : ''}`}
                       onClick={() => setFolderSizeFilters((state) => ({ ...state, [folder.id]: group.key }))}>{group.label}<span className="imported-size-chip-count">{group.entries.length}</span></button>)}
                   </div>}
                   {visible.map((group) => <section key={group.key} className="imported-size-section">
-                    <header className="imported-size-section-head"><h3 className="imported-size-section-title">{group.label}</h3><span className="imported-size-section-count">{group.entries.length} template{group.entries.length === 1 ? '' : 's'}</span></header>
-                    <div className={`imported-template-grid is-${view}`}>{group.entries.map((entry) => {
-                      const latest = entry.versions[0]; const doc = latest?.doc; const thumb = thumbForEntry(entry); const size = entrySizeLabel(entry)
+                    {!foldersOnly && groups.length > 1 && (
+                      <header className="imported-size-section-head"><h3 className="imported-size-section-title">{group.label}</h3><span className="imported-size-section-count">{group.entries.length} template{group.entries.length === 1 ? '' : 's'}</span></header>
+                    )}
+                    <div className={`imported-template-grid is-${foldersOnly ? 'list' : view}`}>{group.entries.map((entry) => {
+                      const latest = entry.versions[0]; const doc = latest?.doc; const size = entrySizeLabel(entry)
                       return <button key={entry.id} type="button" className={`imported-template-card${activeName === entry.name ? ' is-active' : ''}`} disabled={!doc || !onPickLibrary}
                         title={`${entry.name} · ${size}`}
                         onClick={() => { if (doc && onPickLibrary) onPickLibrary(structuredClone(doc), entry) }}>
-                        <span className="imported-template-thumb" aria-hidden>{thumb ? <img src={thumb} alt="" loading="lazy" /> : <span className="imported-size-badge">{size}</span>}</span>
+                        <span className="imported-template-thumb" aria-hidden>
+                          <LibraryThumbImg
+                            entry={entry}
+                            sizeFallback={size}
+                            peekEpoch={peekEpoch}
+                            liveDoc={
+                              activeTemplateId &&
+                              entry.id === activeTemplateId
+                                ? activeThumbDoc
+                                : null
+                            }
+                          />
+                        </span>
                         <span className="imported-template-meta"><span className="imported-template-name">{entry.name}</span><span className="imported-template-blurb">{size} · v{latest?.version ?? 1}</span></span>
                       </button>
                     })}</div>
@@ -797,6 +1013,31 @@ export function TemplateGallery({
                 ? `Added ${new Date(folderMenu.folder.createdAt).toLocaleDateString()}`
                 : 'Default folder'}
             </div>
+            {onNewLabelInFolder && (
+              <button
+                type="button"
+                className="cm-item cm-item-icon cm-item-strong"
+                onClick={() => {
+                  const f = folderMenu.folder
+                  setFolderMenu(null)
+                  onNewLabelInFolder(f)
+                }}
+              >
+                + New blank label…
+              </button>
+            )}
+            {foldersOnly && (
+              <button
+                type="button"
+                className="cm-item cm-item-icon"
+                onClick={() => {
+                  setFolderMenu(null)
+                  setCreatingFolder(true)
+                }}
+              >
+                + New folder…
+              </button>
+            )}
             {showImportCta && <label className={`cm-item cm-item-icon${importBusy ? ' is-disabled' : ''}`}>
               {I.upload} Import here
               <input type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden disabled={importBusy}
@@ -814,6 +1055,7 @@ export function TemplateGallery({
         </div>
       )}
 
+      {!foldersOnly && (<>
       <h2>{packDrivesStock ? 'Shop templates' : 'Stock templates'}</h2>
       <p className="hint">
         {packDrivesStock
@@ -892,7 +1134,6 @@ export function TemplateGallery({
                     <div className="imported-template-grid is-list">
                       {shown.map((entry) => {
                         const doc = entry.versions[0]?.doc
-                        const thumb = thumbForEntry(entry)
                         return (
                           <button
                             key={entry.id}
@@ -907,13 +1148,17 @@ export function TemplateGallery({
                             }}
                           >
                             <span className="imported-template-thumb" aria-hidden>
-                              {thumb ? (
-                                <img src={thumb} alt="" loading="lazy" />
-                              ) : (
-                                <span className="imported-size-badge">
-                                  {group.label}
-                                </span>
-                              )}
+                              <LibraryThumbImg
+                                entry={entry}
+                                sizeFallback={group.label}
+                                peekEpoch={peekEpoch}
+                                liveDoc={
+                                  activeTemplateId &&
+                                  entry.id === activeTemplateId
+                                    ? activeThumbDoc
+                                    : null
+                                }
+                              />
                             </span>
                             <span className="imported-template-meta">
                               <span className="imported-template-name">
@@ -1170,6 +1415,7 @@ export function TemplateGallery({
           </div>
         )}
       </div>
+      </>)}
     </section>
   )
 }

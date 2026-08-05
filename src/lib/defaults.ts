@@ -2,6 +2,7 @@ import type { LabelDocument, LabelElement } from '../types/label'
 import { layoutProductElements } from './labelLayout'
 import { fitDocumentLayout } from './reflowLabel'
 import { newId } from './id'
+import { DEFAULT_SERIAL_PAD, defaultSerialConfig } from './serial'
 
 export function createDefaultDocument(): LabelDocument {
   const size = { w: 101.6, h: 50.8 }
@@ -17,15 +18,9 @@ export function createDefaultDocument(): LabelDocument {
       sku: 'RW-A1-0042',
       lot: 'LOT-2026-07',
       gtin: '00012345678905',
-      serial: '000001',
+      serial: '0'.repeat(DEFAULT_SERIAL_PAD - 1) + '1',
     },
-    serial: {
-      field: 'serial',
-      kind: 'numeric',
-      start: 1,
-      step: 1,
-      pad: 6,
-    },
+    serial: defaultSerialConfig(),
     elements: layoutProductElements(size),
   })
 }
@@ -48,6 +43,7 @@ export function createElement(
         fontSize: 3.5,
         fontFamily: 'Inter, SF Pro Text, system-ui, sans-serif',
         color: '#0B1F1A',
+        wrap: true,
       }
     case 'rect':
       return {
@@ -77,12 +73,13 @@ export function createElement(
         id,
         type: 'barcode',
         x: 8,
-        y: size.h / 2 - 8,
-        w: 40,
-        h: 16,
+        y: Math.max(2, size.h / 2 - 11),
+        w: Math.min(48, Math.max(24, size.w - 8)),
+        h: Math.min(22, Math.max(14, size.h - 8)),
         value: '{{sku}}',
         symbology: 'code128',
         humanReadable: true,
+        fontFamily: 'Inter, SF Pro Text, system-ui, sans-serif',
       }
     case 'image':
       return {
@@ -140,10 +137,6 @@ export function createElement(
   }
 }
 
-function clamp(n: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, n))
-}
-
 /**
  * Cabinet-studio style create: spawn with defaults, then place at a point
  * (centered) or at ~42% / 42% of the label when `at` is omitted.
@@ -156,9 +149,41 @@ export function createElementAt(
   const el = createElement(type, labelSize)
   const cx = at?.x ?? labelSize.w * 0.42
   const cy = at?.y ?? labelSize.h * 0.42
-  const x = clamp(cx - el.w / 2, 0, Math.max(0, labelSize.w - el.w))
-  const y = clamp(cy - el.h / 2, 0, Math.max(0, labelSize.h - el.h))
-  return { ...el, x, y }
+  // Free placement — do not clamp onto the stock (designer may sit past edges).
+  return { ...el, x: cx - el.w / 2, y: cy - el.h / 2 }
+}
+
+/** Auto Julian date (YYDDD) — updates at print; day rolls at 06:00 local. */
+export function createJulianDateAt(
+  labelSize: { w: number; h: number },
+  at?: { x: number; y: number },
+): LabelElement {
+  const el = createElementAt('datetime', labelSize, at)
+  if (el.type !== 'datetime') return el
+  return {
+    ...el,
+    format: 'YYDDD',
+    w: Math.min(28, labelSize.w - 8),
+    h: Math.min(7, labelSize.h - 4),
+    fontSize: 3.2,
+    sourceField: undefined,
+  }
+}
+
+/** Text field bound to never-repeat 7-digit {{serial}} (0000001…). */
+export function createRunningSerialTextAt(
+  labelSize: { w: number; h: number },
+  at?: { x: number; y: number },
+): LabelElement {
+  const el = createElementAt('text', labelSize, at)
+  if (el.type !== 'text') return el
+  return {
+    ...el,
+    value: '{{serial}}',
+    w: Math.min(32, labelSize.w - 8),
+    h: Math.min(7, labelSize.h - 4),
+    fontSize: 3.2,
+  }
 }
 
 /** Duplicate an element with a small offset (cabinet paste/duplicate pattern). */
@@ -170,8 +195,8 @@ export function duplicateElement(
   const copy = {
     ...structuredClone(el),
     id: newId(el.type),
-    x: clamp(el.x + offsetMm, 0, Math.max(0, labelSize.w - el.w)),
-    y: clamp(el.y + offsetMm, 0, Math.max(0, labelSize.h - el.h)),
+    x: el.x + offsetMm,
+    y: el.y + offsetMm,
   } as LabelElement
   return copy
 }

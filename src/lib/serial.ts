@@ -1,10 +1,22 @@
 import type { DataRow, LabelDocument, SerialConfig } from '../types/label'
-import {
-  allocateSerials,
-  peekNextSerial,
-  serialCounterId,
-  setNextSerial,
-} from './serialCounters'
+import { currentJulianYyDdd } from './datetime'
+
+/** Never-repeat running number width — e.g. 1 → `0000001`. */
+export const DEFAULT_SERIAL_PAD = 7
+
+export function defaultSerialConfig(
+  partial?: Partial<SerialConfig>,
+): SerialConfig {
+  return {
+    field: 'serial',
+    kind: 'numeric',
+    start: 1,
+    step: 1,
+    pad: DEFAULT_SERIAL_PAD,
+    ...partial,
+  }
+}
+import { serialCounterId } from './serialCounters'
 import {
   allocateCloudSerials,
   fetchCloudNext,
@@ -20,9 +32,8 @@ import {
 
 export type SerialJobOptions = {
   /**
-   * True when the open label is a Controlled template.
-   * Controlled → cloud serial master (Firestore). Never Mac-dependent.
-   * Shared / open / local labels keep local counters.
+   * True when the open label is a Controlled template (print lock / twin pull).
+   * Serial numbers themselves always come from the cloud master.
    */
   controlled?: boolean
 }
@@ -39,6 +50,18 @@ export function formatSerialValue(
   }
   if (serial.prefix) value = `${serial.prefix}${value}`
   return value
+}
+
+/** Keep sampleData[serial.field] aligned with the next number (all size thumbs). */
+export function withSerialSampleData(doc: LabelDocument): LabelDocument {
+  if (!doc.serial) return doc
+  const start = peekCloudNext(counterIdForDoc(doc)!) ?? doc.serial.start
+  const formatted = formatSerialValue(doc.serial, start)
+  if (doc.sampleData?.[doc.serial.field] === formatted) return doc
+  return {
+    ...doc,
+    sampleData: { ...doc.sampleData, [doc.serial.field]: formatted },
+  }
 }
 
 export function applySerial(
@@ -68,53 +91,52 @@ export function counterIdForDoc(doc: LabelDocument): string | null {
   return serialCounterId(doc.name, doc.serial.field)
 }
 
-/** Peek durable next without advancing (for preview / UI). */
+/**
+ * Peek next for UI — cloud cache only (never localStorage).
+ * Falls back to doc.serial.start until a cloud peek lands.
+ */
 export function peekDocNextSerial(doc: LabelDocument): number | null {
   if (!doc.serial) return null
-  return peekNextSerial(counterIdForDoc(doc)!, doc.serial.start)
+  const id = counterIdForDoc(doc)!
+  return peekCloudNext(id) ?? doc.serial.start
 }
 
-/** Set durable next number (and mirror onto doc.serial.start). */
+/** Local set is forbidden — use setJobNextSerial (cloud). */
 export function setDocNextSerial(
-  doc: LabelDocument,
-  next: number,
-  opts: SerialJobOptions = {},
+  _doc: LabelDocument,
+  _next: number,
+  _opts: SerialJobOptions = {},
 ): SerialConfig | undefined {
-  if (!doc.serial) return undefined
-  if (usesControlledSerials(Boolean(opts.controlled))) {
-    throw new Error(
-      'Controlled template — set the next serial in the cloud master (use Set next), not a local browser counter',
-    )
-  }
-  const id = counterIdForDoc(doc)!
-  const n = Math.max(0, Math.floor(next))
-  setNextSerial(id, n)
-  return { ...doc.serial, start: n }
+  throw new Error(
+    'Local serial counters are disabled — set the next number in the cloud master',
+  )
 }
 
 /**
  * Merge sample defaults + CSV row + serial for label index.
- * Uses the durable counter as the sequence base so preview matches the next print.
- * For Controlled templates, prefers the last cloud peek (UI only).
+ * Preview uses the last cloud peek (or doc.serial.start until refreshed).
  */
 export function buildRowData(
   doc: LabelDocument,
   row: DataRow | undefined,
   index: number,
-  opts: SerialJobOptions = {},
+  _opts: SerialJobOptions = {},
 ): DataRow {
-  const base = { ...doc.sampleData, ...(row ?? {}) }
+  // Live Julian YYDDD (06:00 day rollover) — always fresh for preview/print.
+  const base: DataRow = {
+    ...doc.sampleData,
+    ...(row ?? {}),
+    julian: currentJulianYyDdd(),
+  }
   if (!doc.serial) return base
   const id = counterIdForDoc(doc)!
-  const start = usesControlledSerials(Boolean(opts.controlled))
-    ? (peekCloudNext(id) ?? doc.serial.start)
-    : peekNextSerial(id, doc.serial.start)
+  const start = peekCloudNext(id) ?? doc.serial.start
   return applySerial(base, { ...doc.serial, start }, index)
 }
 
 /**
  * Stamp absolute serial numbers onto rows (one value per row).
- * Used after allocateSerials for print jobs.
+ * Used after cloud allocate for print jobs.
  */
 export function stampSerialValues(
   rows: DataRow[],
@@ -132,7 +154,7 @@ export type SerialSource = 'cloud' | 'central' | 'local'
 
 export type AllocatePrintResult = {
   rows: DataRow[]
-  /** Raw integers allocated (before pad/prefix). */
+  /** Raw integers allocated (before pad/prefix formatting). */
   values: number[]
   /** Durable next after this allocation. */
   nextAfter: number
@@ -141,93 +163,57 @@ export type AllocatePrintResult = {
 }
 
 /**
- * Local-only allocate. Forbidden for Controlled templates (would risk
- * duplicate barcodes). Shared / open labels may allocate locally.
+ * @deprecated Local allocate removed — always throws.
  */
 export function allocatePrintSerials(
-  doc: LabelDocument,
-  rows: DataRow[],
-  cfg: RelayConfig = loadRelayConfig(),
-  opts: SerialJobOptions = {},
+  _doc: LabelDocument,
+  _rows: DataRow[],
+  _cfg: RelayConfig = loadRelayConfig(),
+  _opts: SerialJobOptions = {},
 ): AllocatePrintResult {
-  if (usesControlledSerials(Boolean(opts.controlled), cfg)) {
-    throw new Error(
-      'Controlled template — local serial allocation is forbidden. Numbers come from the cloud master only.',
-    )
-  }
-  if (!doc.serial || rows.length === 0) {
-    return {
-      rows: rows.map((r) => ({ ...r })),
-      values: [],
-      nextAfter: doc.serial?.start ?? 0,
-      source: 'local',
-    }
-  }
-  const id = counterIdForDoc(doc)!
-  const values = allocateSerials(
-    id,
-    rows.length,
-    doc.serial.step,
-    doc.serial.start,
+  throw new Error(
+    'Local serial counters are disabled — numbers come from the cloud master only',
   )
-  const nextAfter = peekNextSerial(id, doc.serial.start)
-  return {
-    rows: stampSerialValues(rows, doc.serial, values),
-    values,
-    nextAfter,
-    source: 'local',
-  }
 }
 
 /**
- * Allocate serials for a confirmed job.
- *
- * Controlled → Firestore cloud master (no Mac). Throws if cloud unreachable.
- * Shared / open → local durable counter (works offline).
- *
- * Never falls back from Controlled/cloud to localStorage: a blocked print is
- * recoverable; two stations printing the same barcode is not.
+ * Allocate serials for a confirmed job — cloud master only.
+ * Never uses browser localStorage. Throws if cloud unreachable.
  */
 export async function allocateJobSerials(
   doc: LabelDocument,
   rows: DataRow[],
-  opts: SerialJobOptions = {},
+  _opts: SerialJobOptions = {},
 ): Promise<AllocatePrintResult> {
-  const cfg = loadRelayConfig()
-  const controlled = Boolean(opts.controlled)
   if (!doc.serial || rows.length === 0) {
     return {
       rows: rows.map((r) => ({ ...r })),
       values: [],
       nextAfter: doc.serial?.start ?? 0,
-      source: usesControlledSerials(controlled, cfg) ? 'cloud' : 'local',
+      source: 'cloud',
     }
   }
 
-  if (usesControlledSerials(controlled, cfg)) {
-    const id = counterIdForDoc(doc)!
-    try {
-      const allocation = await allocateCloudSerials({
-        counterId: id,
-        count: rows.length,
-        step: doc.serial.step,
-        start: doc.serial.start,
-      })
-      return {
-        rows: stampSerialValues(rows, doc.serial, allocation.values),
-        values: allocation.values,
-        nextAfter: allocation.next,
-        source: 'cloud',
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      throw new Error(
-        `Controlled serials unavailable (cloud). Nothing printed — retry when online. ${msg}`,
-      )
+  const id = counterIdForDoc(doc)!
+  try {
+    const allocation = await allocateCloudSerials({
+      counterId: id,
+      count: rows.length,
+      step: doc.serial.step,
+      start: doc.serial.start,
+    })
+    return {
+      rows: stampSerialValues(rows, doc.serial, allocation.values),
+      values: allocation.values,
+      nextAfter: allocation.next,
+      source: 'cloud',
     }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    throw new Error(
+      `Cloud serials unavailable. Nothing printed — retry when online. ${msg}`,
+    )
   }
-
-  return allocatePrintSerials(doc, rows, cfg, opts)
 }
 
 /**
@@ -248,20 +234,17 @@ export async function refreshCloudPeek(
   return fetchCloudNext(id, doc.serial.start)
 }
 
-/** Seed the next number on whichever counter is currently authoritative. */
+/** Seed the next number on the cloud master. */
 export async function setJobNextSerial(
   doc: LabelDocument,
   next: number,
-  opts: SerialJobOptions = {},
+  _opts: SerialJobOptions = {},
 ): Promise<SerialConfig | undefined> {
   if (!doc.serial) return undefined
   const n = Math.max(0, Math.floor(next))
-  if (usesControlledSerials(Boolean(opts.controlled))) {
-    await setCloudSerial(counterIdForDoc(doc)!, n)
-    return { ...doc.serial, start: n }
-  }
-  return setDocNextSerial(doc, n, opts)
+  await setCloudSerial(counterIdForDoc(doc)!, n)
+  return { ...doc.serial, start: n }
 }
 
 // Re-export for call sites that still check master linkage (printer relay).
-export { isMasterBound }
+export { isMasterBound, usesControlledSerials }

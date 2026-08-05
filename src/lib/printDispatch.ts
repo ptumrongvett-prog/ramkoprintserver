@@ -1,11 +1,14 @@
 import type { DataRow, LabelDocument } from '../types/label'
 import { batchToTspl } from './tspl'
 import { batchToZpl } from './zpl'
-import { downloadText } from './exportLabel'
+import { saveText } from './exportLabel'
 import {
+  getColumnGapMm,
+  getLabelsAcross,
   getOsPrinterName,
   getPrinterConnection,
   getPrinterLanguage,
+  getPrintScalePct,
   getSerialBaud,
   type PrinterConnection,
   type PrinterLanguage,
@@ -49,6 +52,17 @@ export async function sendViaNetwork(
   const errors: string[] = []
   const relay = loadRelayConfig()
 
+  // Browser: try Vite print-bridge first (same origin). Relay often fails health
+  // checks under Chrome local-network rules even when `npm run relay` is up.
+  if (!isTauri()) {
+    try {
+      const detail = await sendRawViaBridge(host, port, payload)
+      return { method: 'bridge', detail }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : 'Print bridge failed')
+    }
+  }
+
   if (isRelayPrintEnabled(relay)) {
     try {
       const detail = await relayPrint({ payload, host, port }, relay)
@@ -65,18 +79,10 @@ export async function sendViaNetwork(
     } catch (e) {
       errors.push(e instanceof Error ? e.message : 'TCP failed')
     }
-  } else {
-    try {
-      const detail = await sendRawViaBridge(host, port, payload)
-      return { method: 'bridge', detail }
-    } catch (e) {
-      errors.push(e instanceof Error ? e.message : 'Print bridge failed')
-    }
-    if (!errors.length) {
-      errors.push(
-        'Network print needs the central server — run npm run relay and connect under Data & Print → Central server (or use the desktop app / print-bridge)',
-      )
-    }
+  } else if (!errors.length) {
+    errors.push(
+      'Network print needs the Vite print bridge (npm run dev) or central server (npm run relay)',
+    )
   }
 
   throw new Error(errors.join(' · '))
@@ -87,24 +93,33 @@ export async function buildPrintPayload(
   rows: DataRow[],
   lang: PrinterLanguage = getPrinterLanguage(),
 ): Promise<string> {
-  if (lang === 'tspl') return batchToTspl(doc, rows)
-  return batchToZpl(doc, rows)
+  const layout = {
+    labelsAcross: getLabelsAcross(),
+    columnGapMm: getColumnGapMm(),
+    fillAcross: true,
+    printScale: getPrintScalePct() / 100,
+  }
+  if (lang === 'tspl') return batchToTspl(doc, rows, layout)
+  return batchToZpl(doc, rows, layout)
 }
 
 function slug(name: string): string {
   return name.replace(/[^\w.-]+/g, '-').replace(/^-|-$/g, '') || 'label'
 }
 
-function downloadFallback(
+async function downloadFallback(
   payload: string,
   doc: LabelDocument,
   lang: PrinterLanguage,
-): PrintDispatchResult {
+): Promise<PrintDispatchResult> {
   const ext = lang === 'tspl' ? 'tspl' : 'zpl'
-  downloadText(payload, `${slug(doc.name)}.${ext}`)
+  const saved = await saveText(payload, `${slug(doc.name)}.${ext}`)
   return {
     method: 'download',
-    detail: `Saved .${ext} — send via printer utility or TCP`,
+    detail:
+      saved.via === 'share'
+        ? `Saved .${ext} → ${saved.path}`
+        : `Saved .${ext} — send via printer utility or TCP`,
     payload,
   }
 }
@@ -190,7 +205,7 @@ export async function dispatchPrint(
     throw new Error(errors.join(' · ') || 'No print path available')
   }
 
-  return downloadFallback(payload, opts.doc, lang)
+  return await downloadFallback(payload, opts.doc, lang)
 }
 
 export async function probePrintPaths(): Promise<string[]> {

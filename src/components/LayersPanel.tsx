@@ -10,23 +10,24 @@ type Props = {
 }
 
 function layerLabel(el: LabelElement): string {
+  const tag = el.refName ? `[${el.refName}] ` : ''
   switch (el.type) {
     case 'barcode':
-      return labelForSymbology(el.symbology)
+      return `${tag}${labelForSymbology(el.symbology)}`
     case 'text':
-      return el.value.slice(0, 28) || 'Text'
+      return `${tag}${el.value.slice(0, 28) || 'Text'}`
     case 'datetime':
-      return `Date · ${el.format}`
+      return `${tag}Date · ${el.format}`
     case 'image':
-      return el.name || 'Image'
+      return `${tag}${el.name || 'Image'}`
     case 'rect':
-      return 'Box'
+      return `${tag}Box`
     case 'line':
-      return 'Line'
+      return `${tag}Line`
     case 'table':
-      return `Table · ${el.columns.slice(0, 24)}`
+      return `${tag}Table · ${el.columns.slice(0, 24)}`
     case 'rfid':
-      return `RFID · ${el.value.slice(0, 20)}`
+      return `${tag}RFID · ${el.value.slice(0, 20)}`
   }
 }
 

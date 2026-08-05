@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Stage,
   Layer,
@@ -24,8 +31,9 @@ import {
   textGlyphBox,
   type TextLikeElement,
 } from '../lib/elementGeometry'
+import { clampElementToLabel } from '../lib/reflowLabel'
 import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
-import { resolveTemplate } from '../lib/resolve'
+import { resolveBarcodePayload, resolveTemplate } from '../lib/resolve'
 import { tokenColor } from '../lib/theme'
 import { isSquareBarcodeSymbology } from '../lib/barcode'
 import { MIN_CROP_MM } from '../lib/cropImage'
@@ -156,6 +164,7 @@ type ValueElement = Extract<LabelElement, { value: string }>
 function InlineEditor({
   element,
   previewData,
+  doc,
   z,
   stageW,
   stageH,
@@ -165,6 +174,7 @@ function InlineEditor({
 }: {
   element: ValueElement
   previewData: DataRow
+  doc: LabelDocument
   z: number
   stageW: number
   stageH: number
@@ -197,8 +207,16 @@ function InlineEditor({
   let left = elLeft
   if (left + width > stageW) left = Math.max(0, stageW - width)
 
-  const encoded = resolveTemplate(element.value, previewData)
-  const hasTokens = element.value.includes('{{')
+  const encoded = isBarcode
+    ? resolveBarcodePayload(
+        element.value,
+        previewData,
+        doc,
+        (element as { symbology: string }).symbology,
+      )
+    : resolveTemplate(element.value, previewData)
+  const hasTokens =
+    element.value.includes('{{') || element.value.includes('[')
 
   return (
     <div
@@ -303,13 +321,13 @@ type Props = {
   /** Status bar messages (marquee hint, etc.). */
   onStatus?: (msg: string) => void
   /**
-   * After Cut photo / Copy photo: drag a square on the target image to crop
-   * that region onto the clipboard immediately.
+   * Crop / Cut photo / Copy photo: drag a rectangle on the target image.
+   * `crop` replaces the photo in place; cut/copy put the region on the clipboard.
    */
-  photoCrop?: { mode: 'cut' | 'copy'; elementId: string } | null
+  photoCrop?: { mode: 'crop' | 'cut' | 'copy'; elementId: string } | null
   onPhotoCrop?: (info: {
     elementId: string
-    mode: 'cut' | 'copy'
+    mode: 'crop' | 'cut' | 'copy'
     /** Crop rectangle in label mm (clamped to the image). */
     rectMm: { x: number; y: number; w: number; h: number }
   }) => void
@@ -338,6 +356,129 @@ function textFontStyle(bold?: boolean, italic?: boolean): string {
   return 'normal'
 }
 
+/**
+ * Text/datetime — free drag without React yanking x/y back to a stale prop.
+ * Idle: props track the document. Dragging: props freeze on the live node.
+ */
+function DraggableTextNode({
+  el,
+  display,
+  selected,
+  opacity,
+  draggable,
+  selectionStrokeWidth,
+  labelWidthMm,
+  onMouseDown,
+  onTap,
+  onDblClick,
+  onContextMenu,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
+}: {
+  el: TextLikeElement
+  display: string
+  selected: boolean
+  opacity: number
+  draggable: boolean
+  selectionStrokeWidth: number
+  labelWidthMm: number
+  onMouseDown: (e: Konva.KonvaEventObject<MouseEvent | Event>) => void
+  onTap: () => void
+  onDblClick: () => void
+  onContextMenu: (e: Konva.KonvaEventObject<PointerEvent>) => void
+  onDragStart: (e: Konva.KonvaEventObject<DragEvent>) => void
+  onDragMove: (e: Konva.KonvaEventObject<DragEvent>) => void
+  onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void
+}) {
+  const groupRef = useRef<Konva.Group>(null)
+  const dragging = useRef(false)
+  const posRef = useRef({ x: mmToPx(el.x), y: mmToPx(el.y) })
+  if (!dragging.current) {
+    posRef.current = { x: mmToPx(el.x), y: mmToPx(el.y) }
+  }
+
+  useLayoutEffect(() => {
+    const node = groupRef.current
+    if (!node) return
+    const docX = mmToPx(el.x)
+    const docY = mmToPx(el.y)
+    if (dragging.current) {
+      // Hold free-drag until the document catches the drop position.
+      if (
+        Math.abs(node.x() - docX) < 0.5 &&
+        Math.abs(node.y() - docY) < 0.5
+      ) {
+        dragging.current = false
+        posRef.current = { x: docX, y: docY }
+      }
+      return
+    }
+    posRef.current = { x: docX, y: docY }
+    node.position({ x: docX, y: docY })
+  }, [el.x, el.y, el.rotation])
+
+  const box = textGlyphBox(el, display, { labelWidthMm })
+
+  return (
+    <Group
+      ref={groupRef}
+      id={el.id}
+      x={posRef.current.x}
+      y={posRef.current.y}
+      rotation={el.rotation || 0}
+      opacity={opacity}
+      draggable={draggable}
+      dragDistance={2}
+      onMouseDown={onMouseDown}
+      onTap={onTap}
+      onDragStart={(e) => {
+        e.cancelBubble = true
+        dragging.current = true
+        onDragStart(e)
+      }}
+      onDragMove={(e) => {
+        e.cancelBubble = true
+        posRef.current = { x: e.target.x(), y: e.target.y() }
+        onDragMove(e)
+      }}
+      onDblClick={onDblClick}
+      onContextMenu={onContextMenu}
+      onDragEnd={(e) => {
+        e.cancelBubble = true
+        posRef.current = { x: e.target.x(), y: e.target.y() }
+        // Keep dragging=true until useLayoutEffect sees matching el.x/el.y.
+        onDragEnd(e)
+      }}
+    >
+      <Rect
+        x={mmToPx(box.frameX)}
+        y={mmToPx(box.frameY)}
+        width={mmToPx(box.frameW)}
+        height={mmToPx(box.frameH)}
+        fill="rgba(0,0,0,0.001)"
+        stroke={selected ? SELECTION_STROKE : undefined}
+        strokeWidth={selected ? selectionStrokeWidth : 0}
+      />
+      <Text
+        x={mmToPx(box.glyphX)}
+        y={mmToPx(box.glyphY)}
+        width={box.textW === undefined ? undefined : mmToPx(box.textW)}
+        height={box.textH === undefined ? undefined : mmToPx(box.textH)}
+        wrap={box.tight ? 'none' : 'word'}
+        text={display}
+        fontSize={mmToPx(box.fontSize)}
+        fontFamily={el.fontFamily}
+        fontStyle={textFontStyle(el.bold, el.italic)}
+        textDecoration={el.underline ? 'underline' : ''}
+        fill={el.color || '#0B1F1A'}
+        align={box.tight ? 'left' : el.align || 'left'}
+        listening={false}
+      />
+    </Group>
+  )
+}
+
 function ImageNode({
   element,
   selected,
@@ -346,6 +487,8 @@ function ImageNode({
   selectionStrokeWidth = 1.5,
   draggable = true,
   cropActive = false,
+  x,
+  y,
   onSelect,
   onChange,
   onContextMenu,
@@ -361,6 +504,9 @@ function ImageNode({
   draggable?: boolean
   /** When true, drag draws a crop square instead of moving the image. */
   cropActive?: boolean
+  /** Screen px — may be live drag coords from the parent. */
+  x: number
+  y: number
   onSelect: (additive?: boolean) => void
   onChange: (patch: Partial<ImageElement>) => void
   onContextMenu?: (e: Konva.KonvaEventObject<PointerEvent>) => void
@@ -373,8 +519,8 @@ function ImageNode({
     <KonvaImage
       id={element.id}
       image={image ?? undefined}
-      x={mmToPx(element.x)}
-      y={mmToPx(element.y)}
+      x={x}
+      y={y}
       width={mmToPx(element.w)}
       height={mmToPx(element.h)}
       rotation={element.rotation || 0}
@@ -414,16 +560,21 @@ function ImageNode({
         if (cropActive) return
         onSelect(false)
       }}
-      onDragStart={() => {
+      onDragStart={(e) => {
+        e.cancelBubble = true
         onDragStartExtra?.()
       }}
-      onDragMove={onDragMoveExtra}
+      onDragMove={(e) => {
+        e.cancelBubble = true
+        onDragMoveExtra?.(e)
+      }}
       onContextMenu={(e) => {
         e.evt.preventDefault()
         e.cancelBubble = true
         onContextMenu?.(e)
       }}
       onDragEnd={(e) => {
+        e.cancelBubble = true
         if (onDragEndPos) {
           onDragEndPos(e)
           return
@@ -572,7 +723,16 @@ export function LabelCanvas({
   const multiDragStart = useRef<Map<string, { x: number; y: number }> | null>(
     null,
   )
-  const [dragging, setDragging] = useState(false)
+  /**
+   * True while an object is being dragged. Must be a ref — setState on
+   * dragStart re-renders controlled Konva x/y and snaps the node back.
+   */
+  const draggingRef = useRef(false)
+  /**
+   * Live mm positions while dragging. Any React re-render mid-drag must read
+   * these instead of stale element.x/y — otherwise Text/barcode jump back.
+   */
+  const liveDragPos = useRef<Map<string, { x: number; y: number }>>(new Map())
   /** Inline value editor only after double-click — single click stays free for drag. */
   const [valueEditId, setValueEditId] = useState<string | null>(null)
   const [fitZoom, setFitZoom] = useState(1)
@@ -602,7 +762,7 @@ export function LabelCanvas({
   } | null>(null)
   const photoCropDrag = useRef<{
     elementId: string
-    mode: 'cut' | 'copy'
+    mode: 'crop' | 'cut' | 'copy'
     bounds: { x: number; y: number; w: number; h: number }
     startClient: { x: number; y: number }
     start: { xMm: number; yMm: number }
@@ -717,7 +877,7 @@ export function LabelCanvas({
   function beginPhotoCrop(
     e: MouseEvent,
     el: ImageElement,
-    mode: 'cut' | 'copy',
+    mode: 'crop' | 'cut' | 'copy',
   ) {
     if (!editable || e.button !== 0 || photoCropDrag.current) return
     e.preventDefault()
@@ -884,19 +1044,17 @@ export function LabelCanvas({
     return isSquareBarcodeSymbology(selectedEl.symbology)
   }, [selectedEl, selectedIds.length])
 
-  // Konva only applies keepRatio to corner anchors, so text still gets free
-  // edge handles for reflow while corners scale the font proportionally.
-  const keepTransformRatio =
-    squareBarcodeLock ||
-    (selectedIds.length === 1 &&
-      (selectedEl?.type === 'text' || selectedEl?.type === 'datetime'))
+  // Only square barcodes lock aspect. Text must resize freely — keepRatio on
+  // text made the wrap box huge and then clamp refused to move it downward
+  // until the user shrunk the box first.
+  const keepTransformRatio = squareBarcodeLock
 
   /** ~2 CSS px outline so selection stays crisp at any zoom. */
   const selectionStrokeWidth = 2 / z
 
   const inlineTarget =
     editable &&
-    !dragging &&
+    !draggingRef.current &&
     valueEditId &&
     selectedIds.length === 1 &&
     selectedEl &&
@@ -904,6 +1062,22 @@ export function LabelCanvas({
     (selectedEl.type === 'text' || selectedEl.type === 'barcode')
       ? (selectedEl as ValueElement)
       : null
+
+  // Drop live drag coords once the document has the same x/y.
+  useEffect(() => {
+    if (liveDragPos.current.size === 0) return
+    if (draggingRef.current) return
+    for (const [id, pos] of [...liveDragPos.current.entries()]) {
+      const el = doc.elements.find((item) => item.id === id)
+      if (
+        el &&
+        Math.abs(el.x - pos.x) < 0.05 &&
+        Math.abs(el.y - pos.y) < 0.05
+      ) {
+        liveDragPos.current.delete(id)
+      }
+    }
+  }, [doc.elements])
 
   useEffect(() => {
     const stage = stageRef.current
@@ -1085,6 +1259,7 @@ export function LabelCanvas({
   }
 
   function beginMultiDrag(id: string) {
+    draggingRef.current = true
     if (!selectedSet.has(id) || selectedIds.length < 2) {
       multiDragStart.current = null
       return
@@ -1097,11 +1272,76 @@ export function LabelCanvas({
     multiDragStart.current = map
   }
 
+  /** Always pass explicit x/y — prefer live drag coords over stale doc props. */
+  function xyProps(id: string, xMm: number, yMm: number) {
+    const live = liveDragPos.current.get(id)
+    return {
+      x: mmToPx(live?.x ?? xMm),
+      y: mmToPx(live?.y ?? yMm),
+    }
+  }
+
+  function trackDragPos(
+    id: string,
+    e: Konva.KonvaEventObject<DragEvent>,
+  ) {
+    liveDragPos.current.set(id, {
+      x: e.target.x() / SCREEN_PX_PER_MM,
+      y: e.target.y() / SCREEN_PX_PER_MM,
+    })
+  }
+
+  function startElementDrag(
+    id: string,
+    e?: Konva.KonvaEventObject<DragEvent>,
+  ) {
+    if (e) {
+      e.cancelBubble = true
+      trackDragPos(id, e)
+    } else {
+      const el = doc.elements.find((item) => item.id === id)
+      if (el) liveDragPos.current.set(id, { x: el.x, y: el.y })
+    }
+    // Detach transformer while dragging — it was resetting text to the
+    // pre-drag box as soon as the pointer moved.
+    trRef.current?.nodes([])
+    trRef.current?.getLayer()?.batchDraw()
+    beginMultiDrag(id)
+    if (multiDragStart.current) {
+      for (const [sid, pos] of multiDragStart.current) {
+        if (!liveDragPos.current.has(sid)) {
+          liveDragPos.current.set(sid, { x: pos.x, y: pos.y })
+        }
+      }
+    }
+  }
+
+  function endElementDrag(
+    id: string,
+    e: Konva.KonvaEventObject<DragEvent>,
+  ) {
+    e.cancelBubble = true
+    trackDragPos(id, e)
+    applyPos(id, e)
+    // Re-attach selection handles after we cleared them on drag start.
+    requestAnimationFrame(() => {
+      const tr = trRef.current
+      const stage = stageRef.current
+      if (!tr || !stage || !selectedIds.length) return
+      const nodes = selectedIds
+        .map((sid) => stage.findOne(`#${CSS.escape(sid)}`))
+        .filter((n): n is Konva.Node => Boolean(n))
+      tr.nodes(nodes)
+      tr.getLayer()?.batchDraw()
+    })
+  }
+
   /** Keep sibling selection nodes moving with the dragged one (live). */
   function syncMultiDragMove(
     id: string,
     e: Konva.KonvaEventObject<DragEvent>,
   ) {
+    trackDragPos(id, e)
     const start = multiDragStart.current
     const stage = stageRef.current
     if (!start || !start.has(id) || !stage) return
@@ -1110,36 +1350,98 @@ export function LabelCanvas({
     const dy = e.target.y() / SCREEN_PX_PER_MM - origin.y
     for (const [sid, pos] of start) {
       if (sid === id) continue
+      const next = { x: pos.x + dx, y: pos.y + dy }
+      liveDragPos.current.set(sid, next)
       const node = stage.findOne(`#${CSS.escape(sid)}`)
       if (!node) continue
-      node.x(mmToPx(pos.x + dx))
-      node.y(mmToPx(pos.y + dy))
+      node.x(mmToPx(next.x))
+      node.y(mmToPx(next.y))
     }
-    trRef.current?.forceUpdate()
-    trRef.current?.getLayer()?.batchDraw()
+  }
+
+  /**
+   * Visual footprint for clamp. Text wrap boxes are often wider than the
+   * glyphs — clamp by what you see so a tall label can still move freely.
+   */
+  function positionFootprint(el: LabelElement): { w: number; h: number } {
+    if (el.type === 'text' || el.type === 'datetime') {
+      const box = textGlyphBox(el, displayText(el))
+      return {
+        w: Math.max(2, box.frameW),
+        h: Math.max(2, box.frameH),
+      }
+    }
+    return { w: el.w, h: el.h }
+  }
+
+  /** Snap x/y/w/h so nothing ends past the white label stock. */
+  function containedPatch(
+    id: string,
+    patch: Partial<LabelElement>,
+  ): Partial<LabelElement> {
+    const el = doc.elements.find((e) => e.id === id)
+    if (!el) return patch
+    const merged = { ...el, ...patch } as LabelElement
+    const clamped = clampElementToLabel(merged, doc.size, 0, {
+      positionFootprint: positionFootprint(merged),
+    })
+    const next: Partial<LabelElement> = { ...patch }
+    if (typeof patch.x === 'number' || typeof patch.y === 'number') {
+      next.x = clamped.x
+      next.y = clamped.y
+    }
+    if (typeof patch.w === 'number' || typeof patch.h === 'number') {
+      next.w = clamped.w
+      next.h = clamped.h
+      if (typeof patch.x !== 'number') next.x = clamped.x
+      if (typeof patch.y !== 'number') next.y = clamped.y
+    }
+    return next
   }
 
   function applyPos(id: string, e: Konva.KonvaEventObject<DragEvent>) {
     const start = multiDragStart.current
     const newX = e.target.x() / SCREEN_PX_PER_MM
     const newY = e.target.y() / SCREEN_PX_PER_MM
+    draggingRef.current = false
+    const stage = e.target.getStage()
     if (start && start.has(id) && onUpdateElements) {
       const origin = start.get(id)!
       const dx = newX - origin.x
       const dy = newY - origin.y
       const patches = [...start.entries()].map(([sid, pos]) => ({
         id: sid,
-        patch: snapPatch({ x: pos.x + dx, y: pos.y + dy }, snapMm),
+        patch: containedPatch(
+          sid,
+          snapPatch({ x: pos.x + dx, y: pos.y + dy }, snapMm),
+        ),
       }))
       multiDragStart.current = null
+      for (const p of patches) {
+        if (typeof p.patch.x === 'number' && typeof p.patch.y === 'number') {
+          liveDragPos.current.set(p.id, { x: p.patch.x, y: p.patch.y })
+          const node = stage?.findOne(`#${CSS.escape(p.id)}`)
+          if (node) {
+            node.position({
+              x: mmToPx(p.patch.x),
+              y: mmToPx(p.patch.y),
+            })
+          }
+        }
+      }
       onUpdateElements(patches)
       return
     }
     multiDragStart.current = null
-    onUpdateElement(
+    const patch = containedPatch(
       id,
       snapPatch({ x: newX, y: newY }, snapMm),
     )
+    if (typeof patch.x === 'number' && typeof patch.y === 'number') {
+      liveDragPos.current.set(id, { x: patch.x, y: patch.y })
+      e.target.position({ x: mmToPx(patch.x), y: mmToPx(patch.y) })
+    }
+    onUpdateElement(id, patch)
   }
 
   /**
@@ -1177,7 +1479,9 @@ export function LabelCanvas({
   /** Marquee catches what the user can see, not a text box full of dead width. */
   function visualAabb(el: LabelElement) {
     if (el.type !== 'text' && el.type !== 'datetime') return elementAabb(el)
-    const box = textGlyphBox(el, displayText(el))
+    const box = textGlyphBox(el, displayText(el), {
+      labelWidthMm: doc.size.w,
+    })
     return {
       x0: el.x + box.glyphX,
       y0: el.y + box.glyphY,
@@ -1208,25 +1512,27 @@ export function LabelCanvas({
       const rotation = node.rotation()
       node.scaleX(1)
       node.scaleY(1)
-      patches.push({
-        id: el.id,
-        patch: snapPatch(
-          geometryAfterScale(
-            el,
-            el.type === 'text' || el.type === 'datetime'
-              ? displayText(el)
-              : '',
-            {
-              x: node.x() / SCREEN_PX_PER_MM,
-              y: node.y() / SCREEN_PX_PER_MM,
-              scaleX,
-              scaleY,
-              rotation,
-            },
-          ),
-          snapMm,
+      const raw = snapPatch(
+        geometryAfterScale(
+          el,
+          el.type === 'text' || el.type === 'datetime'
+            ? displayText(el)
+            : '',
+          {
+            x: node.x() / SCREEN_PX_PER_MM,
+            y: node.y() / SCREEN_PX_PER_MM,
+            scaleX,
+            scaleY,
+            rotation,
+          },
         ),
-      })
+        snapMm,
+      )
+      const patch = containedPatch(el.id, raw)
+      if (typeof patch.x === 'number' && typeof patch.y === 'number') {
+        node.position({ x: mmToPx(patch.x), y: mmToPx(patch.y) })
+      }
+      patches.push({ id: el.id, patch })
     }
 
     if (!patches.length) return
@@ -1261,8 +1567,6 @@ export function LabelCanvas({
                 setValueEditId(null)
               }
             }}
-            onDragStart={() => setDragging(true)}
-            onDragEnd={() => setDragging(false)}
             onContextMenu={(e) => {
               // Blank area bubbles here (stage itself, or the marquee hit-rect).
               // Element handlers cancelBubble after opening Object/Photo menu.
@@ -1283,6 +1587,13 @@ export function LabelCanvas({
                 listening={false}
               />
 
+              {/* Clip ink to the label stock — drag may preview outside, drop snaps in. */}
+              <Group
+                clipX={0}
+                clipY={0}
+                clipWidth={width}
+                clipHeight={height}
+              >
               {showGrid && (
                 <GridLines widthMm={doc.size.w} heightMm={doc.size.h} stepMm={1} />
               )}
@@ -1314,25 +1625,20 @@ export function LabelCanvas({
                 const opacity = isElementVisible(el, previewData) ? 1 : 0.35
                 if (el.type === 'text' || el.type === 'datetime') {
                   const display = displayText(el)
-                  const box = textGlyphBox(el, display)
                   const isSel = selectedSet.has(el.id)
-                  // Group + invisible hit box: Konva Text only hits painted
-                  // glyphs, so sparse / small imported text was nearly undraggable.
                   return (
-                    <Group
+                    <DraggableTextNode
                       key={el.id}
-                      id={el.id}
-                      x={mmToPx(el.x)}
-                      y={mmToPx(el.y)}
-                      rotation={el.rotation || 0}
+                      el={el}
+                      display={display}
+                      selected={isSel}
                       opacity={opacity}
                       draggable={drag}
+                      selectionStrokeWidth={selectionStrokeWidth}
+                      labelWidthMm={doc.size.w}
                       onMouseDown={(e) => selectShape(el.id, e)}
                       onTap={() => selectShape(el.id)}
-                      onDragStart={() => {
-                        if (!selectedSet.has(el.id)) onSelect(el.id)
-                        beginMultiDrag(el.id)
-                      }}
+                      onDragStart={(e) => startElementDrag(el.id, e)}
                       onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onDblClick={() => {
                         if (el.type === 'text') {
@@ -1343,45 +1649,8 @@ export function LabelCanvas({
                         }
                       }}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
-                      onDragEnd={(e) => applyPos(el.id, e)}
-                    >
-                      <Rect
-                        x={mmToPx(box.frameX)}
-                        y={mmToPx(box.frameY)}
-                        width={mmToPx(box.frameW)}
-                        height={mmToPx(box.frameH)}
-                        fill="rgba(0,0,0,0.001)"
-                        stroke={isSel ? SELECTION_STROKE : undefined}
-                        strokeWidth={isSel ? selectionStrokeWidth : 0}
-                      />
-                      <Text
-                        x={mmToPx(box.glyphX)}
-                        y={mmToPx(box.glyphY)}
-                        width={
-                          box.textW === undefined
-                            ? undefined
-                            : mmToPx(box.textW)
-                        }
-                        height={
-                          box.textH === undefined
-                            ? undefined
-                            : mmToPx(box.textH)
-                        }
-                        // A fixed width is a guillotine in Konva: anything
-                        // past it is cut and thrown away. A single-line run
-                        // gets none, so no rounding disagreement against
-                        // Konva's own metrics can eat the last character.
-                        wrap={box.tight ? 'none' : 'word'}
-                        text={display}
-                        fontSize={mmToPx(box.fontSize)}
-                        fontFamily={el.fontFamily}
-                        fontStyle={textFontStyle(el.bold, el.italic)}
-                        textDecoration={el.underline ? 'underline' : ''}
-                        fill={el.color || '#0B1F1A'}
-                        align={box.tight ? 'left' : el.align || 'left'}
-                        listening={false}
-                      />
-                    </Group>
+                      onDragEnd={(e) => endElementDrag(el.id, e)}
+                    />
                   )
                 }
 
@@ -1393,8 +1662,7 @@ export function LabelCanvas({
                     <Rect
                       key={el.id}
                       id={el.id}
-                      x={mmToPx(el.x)}
-                      y={mmToPx(el.y)}
+                      {...xyProps(el.id, el.x, el.y)}
                       width={mmToPx(el.w)}
                       height={mmToPx(el.h)}
                       fill={
@@ -1424,14 +1692,11 @@ export function LabelCanvas({
                       onTap={() => {
                         if (canHit) selectShape(el.id)
                       }}
-                      onDragStart={() => {
-                        if (!selectedSet.has(el.id)) onSelect(el.id)
-                        beginMultiDrag(el.id)
-                      }}
+                      onDragStart={(e) => startElementDrag(el.id, e)}
                       onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onDblClick={() => onActivate?.(el.id)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
-                      onDragEnd={(e) => applyPos(el.id, e)}
+                      onDragEnd={(e) => endElementDrag(el.id, e)}
                     />
                   )
                 }
@@ -1443,8 +1708,7 @@ export function LabelCanvas({
                       key={el.id}
                       id={el.id}
                       points={[0, 0, mmToPx(el.w), 0]}
-                      x={mmToPx(el.x)}
-                      y={mmToPx(el.y)}
+                      {...xyProps(el.id, el.x, el.y)}
                       stroke={
                         isSel ? SELECTION_STROKE : el.stroke || '#0B1F1A'
                       }
@@ -1460,28 +1724,29 @@ export function LabelCanvas({
                       draggable={drag}
                       onMouseDown={(e) => selectShape(el.id, e)}
                       onTap={() => selectShape(el.id)}
-                      onDragStart={() => {
-                        if (!selectedSet.has(el.id)) onSelect(el.id)
-                        beginMultiDrag(el.id)
-                      }}
+                      onDragStart={(e) => startElementDrag(el.id, e)}
                       onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onDblClick={() => onActivate?.(el.id)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
-                      onDragEnd={(e) => applyPos(el.id, e)}
+                      onDragEnd={(e) => endElementDrag(el.id, e)}
                     />
                   )
                 }
 
                 if (el.type === 'barcode') {
+                  const pos = xyProps(el.id, el.x, el.y)
                   return (
                     <BarcodeImage
                       key={el.id}
                       element={el}
                       data={previewData}
+                      doc={doc}
                       selected={selectedSet.has(el.id)}
                       opacity={opacity}
                       draggable={drag}
                       selectionStrokeWidth={selectionStrokeWidth}
+                      x={pos.x}
+                      y={pos.y}
                       onSelect={(additive) =>
                         selectOnPointer(el.id, additive)
                       }
@@ -1497,14 +1762,14 @@ export function LabelCanvas({
                         )
                       }
                       onChange={(patch) =>
-                        onUpdateElement(el.id, snapPatch(patch, snapMm))
+                        onUpdateElement(
+                          el.id,
+                          containedPatch(el.id, snapPatch(patch, snapMm)),
+                        )
                       }
-                      onDragStartExtra={() => {
-                        if (!selectedSet.has(el.id)) onSelect(el.id)
-                        beginMultiDrag(el.id)
-                      }}
+                      onDragStartExtra={() => startElementDrag(el.id)}
                       onDragMoveExtra={(e) => syncMultiDragMove(el.id, e)}
-                      onDragEndPos={(e) => applyPos(el.id, e)}
+                      onDragEndPos={(e) => endElementDrag(el.id, e)}
                     />
                   )
                 }
@@ -1512,6 +1777,7 @@ export function LabelCanvas({
                 if (el.type === 'image') {
                   const cropping =
                     Boolean(photoCrop) && photoCrop!.elementId === el.id
+                  const pos = xyProps(el.id, el.x, el.y)
                   return (
                     <ImageNode
                       key={el.id}
@@ -1522,17 +1788,18 @@ export function LabelCanvas({
                       selectionStrokeWidth={selectionStrokeWidth}
                       draggable={drag && !photoCrop}
                       cropActive={cropping}
+                      x={pos.x}
+                      y={pos.y}
                       onSelect={(additive) =>
                         selectOnPointer(el.id, additive)
                       }
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
-                      onChange={(patch) => onUpdateElement(el.id, patch)}
-                      onDragStartExtra={() => {
-                        if (!selectedSet.has(el.id)) onSelect(el.id)
-                        beginMultiDrag(el.id)
-                      }}
+                      onChange={(patch) =>
+                        onUpdateElement(el.id, containedPatch(el.id, patch))
+                      }
+                      onDragStartExtra={() => startElementDrag(el.id)}
                       onDragMoveExtra={(e) => syncMultiDragMove(el.id, e)}
-                      onDragEndPos={(e) => applyPos(el.id, e)}
+                      onDragEndPos={(e) => endElementDrag(el.id, e)}
                     />
                   )
                 }
@@ -1617,19 +1884,15 @@ export function LabelCanvas({
                     <Group
                       key={el.id}
                       id={el.id}
-                      x={mmToPx(el.x)}
-                      y={mmToPx(el.y)}
+                      {...xyProps(el.id, el.x, el.y)}
                       opacity={opacity}
                       draggable={drag}
                       onMouseDown={(e) => selectShape(el.id, e)}
                       onTap={() => selectShape(el.id)}
-                      onDragStart={() => {
-                        if (!selectedSet.has(el.id)) onSelect(el.id)
-                        beginMultiDrag(el.id)
-                      }}
+                      onDragStart={(e) => startElementDrag(el.id, e)}
                       onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
-                      onDragEnd={(e) => applyPos(el.id, e)}
+                      onDragEnd={(e) => endElementDrag(el.id, e)}
                     >
                       <Rect
                         width={mmToPx(el.w)}
@@ -1658,19 +1921,15 @@ export function LabelCanvas({
                     <Group
                       key={el.id}
                       id={el.id}
-                      x={mmToPx(el.x)}
-                      y={mmToPx(el.y)}
+                      {...xyProps(el.id, el.x, el.y)}
                       opacity={opacity}
                       draggable={drag}
                       onMouseDown={(e) => selectShape(el.id, e)}
                       onTap={() => selectShape(el.id)}
-                      onDragStart={() => {
-                        if (!selectedSet.has(el.id)) onSelect(el.id)
-                        beginMultiDrag(el.id)
-                      }}
+                      onDragStart={(e) => startElementDrag(el.id, e)}
                       onDragMove={(e) => syncMultiDragMove(el.id, e)}
                       onContextMenu={(e) => handleContextMenu(e, el.id)}
-                      onDragEnd={(e) => applyPos(el.id, e)}
+                      onDragEnd={(e) => endElementDrag(el.id, e)}
                     >
                       <Rect
                         width={mmToPx(el.w)}
@@ -1700,6 +1959,7 @@ export function LabelCanvas({
 
                 return null
               })}
+              </Group>
 
               {marqueeMm && (
                 <Rect
@@ -1778,6 +2038,7 @@ export function LabelCanvas({
               key={inlineTarget.id}
               element={inlineTarget}
               previewData={previewData}
+              doc={doc}
               z={z}
               stageW={stageW}
               stageH={stageH}

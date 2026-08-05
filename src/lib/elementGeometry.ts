@@ -7,6 +7,7 @@
 import { isSquareBarcodeSymbology } from './barcode'
 import { autoFitFontSize } from './textAutoFit'
 import { measureTextBox } from './textMetrics'
+import { wrapCanvasText } from './wrapText'
 import type {
   DateTimeElement,
   LabelElement,
@@ -14,6 +15,11 @@ import type {
 } from '../types/label'
 
 export type TextLikeElement = TextElement | DateTimeElement
+
+/** Text always wraps inside its box width (overflow prevention). */
+export function textWrapEnabled(_el: TextLikeElement): boolean {
+  return true
+}
 
 /** Breathing room (mm) between the glyphs and the selection frame. */
 export const TEXT_BOX_PAD_MM = 0.5
@@ -73,6 +79,11 @@ export type TextGlyphBox = {
   tight: boolean
 }
 
+export type TextGlyphBoxOpts = {
+  /** @deprecated Unused — wrap uses the element box width, not the label edge. */
+  labelWidthMm?: number
+}
+
 /**
  * Stored text boxes are routinely far wider than the words in them (imported
  * titles land at full label width), which made the selection frame and the
@@ -80,20 +91,27 @@ export type TextGlyphBox = {
  *
  * Auto-fit text keeps its stored box: there the box is the layout contract
  * that decides the font size, so shrinking it would fight the fitter.
+ *
+ * With wrap on (default), long text breaks inside the element’s box width.
  */
 export function textGlyphBox(
   el: TextLikeElement,
   display: string,
+  _opts?: TextGlyphBoxOpts,
 ): TextGlyphBox {
   const style = {
     fontFamily: el.fontFamily,
     bold: el.bold,
     italic: el.italic,
   }
+  // Wrap against the element's own box width (not the label edge).
+  // Objects may sit past the stock; text still wraps inside its frame.
+  const boxW = Math.max(MIN_TEXT_MM, el.w)
+
   const fontSize = el.autoFit
     ? autoFitFontSize({
         text: display,
-        maxW: el.w,
+        maxW: boxW,
         maxH: el.h,
         preferred: el.fontSize,
         minSize: el.minFontSize ?? 1.2,
@@ -105,29 +123,35 @@ export function textGlyphBox(
       })
     : el.fontSize
   const natural = measureTextBox(display, fontSize, style)
-  // Text that wraps already fills the stored width. Only hug when it fits on
-  // one run, where dropping the spare width provably cannot reflow anything.
+  // Hug glyphs when the run fits the box; longer text auto-wraps.
   const tight =
-    !el.autoFit && natural.w > 0 && natural.w <= el.w + TIGHT_SLOP_MM
+    !el.autoFit &&
+    natural.w > 0 &&
+    natural.w <= boxW + TIGHT_SLOP_MM
 
   if (!tight) {
-    const w = Math.max(MIN_TEXT_MM, el.w)
-    // Thin rows stay grabbable — the old hit box did the same.
-    const h = Math.max(MIN_TEXT_MM, el.h, fontSize * 1.2)
+    const lines = wrapCanvasText(
+      (s) => measureTextBox(s, fontSize, style).w,
+      display,
+      boxW,
+    )
+    const lineCount = Math.max(1, lines.length)
+    const wrappedH = lineCount * fontSize
+    const w = Math.max(MIN_TEXT_MM, boxW)
+    const h = Math.max(MIN_TEXT_MM, el.h, wrappedH, fontSize * 1.2)
     return {
       fontSize,
       glyphX: 0,
       glyphY: 0,
-      glyphW: el.w,
-      glyphH: el.h,
+      glyphW: w,
+      glyphH: h,
       frameX: 0,
       frameY: 0,
       frameW: w,
       frameH: h,
-      // Wrapping inside the stored width is the layout contract here, so the
-      // width stands — but the height must not, or Konva throws away every
-      // line past the last one that fits.
-      textW: el.w,
+      // Wrapping inside the box — height must stay unset on the Konva node
+      // or overflowing lines are deleted.
+      textW: w,
       textH: undefined,
       tight: false,
     }
@@ -183,28 +207,27 @@ export function geometryAfterScale(
   }
 
   if (el.type === 'text' || el.type === 'datetime') {
-    const box = textGlyphBox(el, display)
+    // Keep the designed box. Collapsing onto glyphs used to rewrite x/w on
+    // every transform and then FS01 sync “fit” shifted neighbors permanently.
+    const sx = Math.abs(t.scaleX - 1) < 0.02 ? 1 : t.scaleX
+    const sy = Math.abs(t.scaleY - 1) < 0.05 ? 1 : t.scaleY
+    const horizontalOnly = sx !== 1 && Math.abs(sy - 1) < 0.05
     const patch: Partial<TextElement> = {
       ...base,
-      // The handles framed the glyphs, so the stored box collapses onto them
-      // and the dead width that made the frame look wrong disappears for good.
-      x: t.x + box.glyphX * t.scaleX,
-      y: t.y + box.glyphY * t.scaleY,
-      w: Math.max(MIN_TEXT_MM, box.glyphW * t.scaleX),
-      h: Math.max(MIN_TEXT_MM, box.glyphH * t.scaleY),
+      x: t.x,
+      y: t.y,
+      w: Math.max(MIN_TEXT_MM, el.w * sx),
+      h: Math.max(MIN_TEXT_MM, el.h * sy),
     }
-    // Auto-fit derives the font from the box, so resizing the box is enough.
-    // Everything else needs the font scaled too or the glyphs snap straight
-    // back to their old size the moment the live scale is reset.
-    //
-    // Corner drags keep ratio (scaleX ≈ scaleY) so scaleY is the font factor.
-    // Side-edge drags are free: horizontal widen leaves scaleY ≈ 1 (font
-    // unchanged, box reflows); vertical edge changes scaleY (and the font).
-    if (!el.autoFit) {
+    if (!el.autoFit && !horizontalOnly && sy !== 1) {
       patch.fontSize = Math.max(
         MIN_FONT_MM,
-        roundFontMm(el.fontSize * t.scaleY),
+        roundFontMm(el.fontSize * sy),
       )
+    }
+    const nextFont = Number(patch.fontSize ?? el.fontSize)
+    if (typeof patch.h === 'number' && patch.h < nextFont * 1.15) {
+      patch.h = roundFontMm(nextFont * 1.2)
     }
     return patch as Partial<LabelElement>
   }

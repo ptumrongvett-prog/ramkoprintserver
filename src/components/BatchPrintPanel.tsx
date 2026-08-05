@@ -5,18 +5,22 @@ import { parseSpreadsheet } from '../lib/excel'
 import {
   allocateJobSerials,
   buildRowData,
+  DEFAULT_SERIAL_PAD,
+  defaultSerialConfig,
   formatSerialValue,
   peekDocCentralNext,
   peekDocNextSerial,
-  setDocNextSerial,
   setJobNextSerial,
 } from '../lib/serial'
+import { currentJulianYyDdd } from '../lib/datetime'
+import { MAX_PRINT_COPIES, parsePrintCopies } from '../lib/printQty'
 import { batchToZpl } from '../lib/zpl'
 import { batchToTspl } from '../lib/tspl'
 import {
-  downloadBlob,
-  downloadText,
+  saveBlob,
+  saveText,
   exportBatchPdf,
+  renderPrintPreviewCanvas,
 } from '../lib/exportLabel'
 import {
   isTauri,
@@ -37,25 +41,33 @@ import {
   listRelayPrinters,
   loadRelayConfig,
   LOCAL_RELAY_URL,
+  localRelayUrl,
   masterProbeCandidates,
   masterStatusLabel,
+  normalizeRelayPrinterDpi,
   saveRelayConfig,
   stationName,
-  usesControlledSerials,
   type RelayConfig,
   type RelayPrinter,
 } from '../lib/relay'
 import { can, effectiveSession } from '../lib/accessControl'
+import { verifyPrintCode, type VerifiedOperator } from '../lib/operators'
 import {
+  getColumnGapMm,
+  getLabelsAcross,
   getOsPrinterName,
   getPrinterConnection,
   getPrinterLanguage,
+  getPrintScalePct,
   getSerialBaud,
   LANGUAGE_HINTS,
   resolvePrinterConnection,
+  setColumnGapMm,
+  setLabelsAcross,
   setOsPrinterName,
   setPrinterConnection,
   setPrinterLanguage,
+  setPrintScalePct,
   setSerialBaud,
   type PrinterConnection,
   type PrinterLanguage,
@@ -104,7 +116,9 @@ import {
   recordPrintEvent,
   setTemplatePrintLockStatus,
   PrintLockConflictError,
+  PRINT_LOCK_ENABLED,
 } from '../lib/printLock'
+import { fetchShareLabelDocument } from '../lib/fs01TemplateSync'
 import {
   initialFormValues,
   loadPrintForm,
@@ -113,6 +127,12 @@ import {
   validateFormValues,
   type PrintFormField,
 } from '../lib/printForms'
+import { PartPickerPanel } from './PartPickerPanel'
+import {
+  partToSampleFields,
+  type MasterPart,
+  type PartApplyColumn,
+} from '../lib/partsMaster'
 
 type Props = {
   doc: LabelDocument
@@ -138,6 +158,8 @@ type Props = {
   onDocChange: (patch: Partial<LabelDocument>) => void
   onInsertField: (field: string) => void
   onApplyBarcodeValue: (value: string) => void
+  /** Part picker → chosen columns onto the canvas (App). */
+  onPickPart?: (part: MasterPart, columns: PartApplyColumn[]) => void
   /** Rows pushed from ERP connector (Govern tab). */
   externalRows?: DataRow[] | null
   /** Who/what/when for Govern audit trail (+ research meta on the master) */
@@ -146,6 +168,14 @@ type Props = {
     detail: string,
     meta?: AuditMeta,
   ) => void
+  /**
+   * After a successful real print (network / driver / browser / PDF batch).
+   * Receives the label with serial.start = last printed + step.
+   */
+  onAfterSuccessfulPrint?: (
+    printedDoc: LabelDocument,
+    info: { lastPrinted?: number; nextSerial?: number },
+  ) => void | Promise<void>
 }
 
 export function BatchPrintPanel({
@@ -165,8 +195,10 @@ export function BatchPrintPanel({
   onDocChange,
   onInsertField,
   onApplyBarcodeValue,
+  onPickPart,
   externalRows = null,
   onAudit,
+  onAfterSuccessfulPrint,
 }: Props) {
   const [headers, setHeaders] = useState<string[]>([])
   const [csvRows, setCsvRows] = useState<DataRow[]>([])
@@ -180,6 +212,17 @@ export function BatchPrintPanel({
   const [printerLang, setPrinterLangState] = useState<PrinterLanguage>(() =>
     getPrinterLanguage(),
   )
+  const [labelsAcross, setLabelsAcrossState] = useState(() => getLabelsAcross())
+  const [columnGapMm, setColumnGapMmState] = useState(() => getColumnGapMm())
+  const [printScalePct, setPrintScalePctState] = useState(() =>
+    getPrintScalePct(),
+  )
+  const [printPreview, setPrintPreview] = useState<{
+    url: string
+    widthMm: number
+    heightMm: number
+  } | null>(null)
+  const [previewBusy, setPreviewBusy] = useState(false)
   const [printerConn, setPrinterConnState] = useState<PrinterConnection>(() =>
     resolvePrinterConnection(),
   )
@@ -228,12 +271,161 @@ export function BatchPrintPanel({
     detail: string
   }>({ kind: 'idle', detail: 'Not configured — this browser works on its own' })
   const [relayPrinters, setRelayPrinters] = useState<RelayPrinter[]>([])
+  /** True when operator chose “Other — type IP…” instead of a shared printer. */
+  const [forceCustomNetwork, setForceCustomNetwork] = useState(false)
   const [centralNext, setCentralNext] = useState<number | null>(null)
   /** Draft for "currently at" so multi-digit typing isn't clobbered. */
   const [currentlyAtDraft, setCurrentlyAtDraft] = useState<string | null>(null)
   const [confirmCentralReset, setConfirmCentralReset] = useState(false)
+  /** Active print-code modal — resolve/reject when the operator confirms or cancels. */
+  const [codeGate, setCodeGate] = useState<{
+    code: string
+    error: string | null
+    busy: boolean
+  } | null>(null)
+  const codeGateWaiter = useRef<{
+    resolve: (op: VerifiedOperator) => void
+    reject: (err: Error) => void
+  } | null>(null)
+  const printOperatorRef = useRef<VerifiedOperator | null>(null)
+  /** Label state after the latest allocate (serial advanced) — used for auto-save. */
+  const jobDocRef = useRef<LabelDocument>(doc)
+  const jobSerialRef = useRef<{ lastPrinted?: number; nextSerial?: number }>({})
   const opQty = operatorFields.qty ?? '1'
   const selectedPrinter = findPrinter(printerId)
+
+  /**
+   * Require a verified print operator before every real print job (no cache —
+   * shop wants a code entered each time). Blocks when the master relay is
+   * unreachable (accountability needs the central DB).
+   */
+  function requirePrintOperator(): Promise<VerifiedOperator> {
+    if (codeGateWaiter.current) {
+      return Promise.reject(new Error('Print code prompt already open'))
+    }
+    printOperatorRef.current = null
+    return new Promise<VerifiedOperator>((resolve, reject) => {
+      codeGateWaiter.current = { resolve, reject }
+      setCodeGate({ code: '', error: null, busy: false })
+    })
+  }
+
+  function cancelCodeGate() {
+    const waiter = codeGateWaiter.current
+    codeGateWaiter.current = null
+    setCodeGate(null)
+    waiter?.reject(new Error('Print cancelled — no print code'))
+  }
+
+  async function submitCodeGate() {
+    if (!codeGate || codeGate.busy) return
+    const code = codeGate.code.trim()
+    if (!code) {
+      setCodeGate((g) => (g ? { ...g, error: 'Enter your print code' } : g))
+      return
+    }
+    setCodeGate((g) => (g ? { ...g, busy: true, error: null } : g))
+    try {
+      const cfg = loadRelayConfig()
+      const op = await verifyPrintCode(code, cfg)
+      printOperatorRef.current = op
+      const waiter = codeGateWaiter.current
+      codeGateWaiter.current = null
+      setCodeGate(null)
+      waiter?.resolve(op)
+    } catch (err) {
+      setCodeGate((g) =>
+        g
+          ? {
+              ...g,
+              busy: false,
+              error: err instanceof Error ? err.message : 'Verify failed',
+            }
+          : g,
+      )
+    }
+  }
+
+  /** Multi-across stock: pack N label cells into each printer frame. */
+  function acrossLayout() {
+    return {
+      labelsAcross,
+      columnGapMm,
+      fillAcross: true as const,
+      printScale: printScalePct / 100,
+    }
+  }
+
+  /**
+   * ZPL ^PW/^FO are in dots. Dots must match the printhead DPI or the label
+   * shrinks to the top-left (203-dot math on a 300 DPI head ≈ ⅔ size).
+   */
+  function resolvePrinterDpi(): 203 | 300 | 600 | null {
+    const picked =
+      relayPrinters.find((p) => p.id === relayCfg.printerId) ||
+      relayPrinters.find(
+        (p) =>
+          p.host.trim() === host.trim() && Number(p.port) === Number(port),
+      )
+    return normalizeRelayPrinterDpi(picked?.dpi)
+  }
+
+  function withPrinterDpi(d: LabelDocument): LabelDocument {
+    const dpi = resolvePrinterDpi()
+    if (!dpi || d.dpi === dpi) return d
+    return { ...d, dpi }
+  }
+
+  /** Document used for the in-flight print job (DPI already matched to printer). */
+  function jobDoc(): LabelDocument {
+    return withPrinterDpi(jobDocRef.current ?? doc)
+  }
+
+  function closePrintPreview() {
+    setPrintPreview((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url)
+      return null
+    })
+  }
+
+  async function openPrintPreview() {
+    try {
+      setPreviewBusy(true)
+      const formErr = validateFormValues(formFields, operatorFields)
+      if (formErr) {
+        onStatus(formErr)
+        return
+      }
+      const rows = previewPrintRows()
+      const frameRows = rows.slice(0, Math.max(1, labelsAcross))
+      const previewDoc = withPrinterDpi(doc)
+      const canvas = await renderPrintPreviewCanvas(previewDoc, frameRows, {
+        labelsAcross,
+        columnGapMm,
+        printScale: printScalePct / 100,
+        dpi: previewDoc.dpi,
+      })
+      const url = await new Promise<string>((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (!blob) reject(new Error('Preview failed'))
+          else resolve(URL.createObjectURL(blob))
+        }, 'image/png')
+      })
+      const widthMm =
+        labelsAcross * doc.size.w + Math.max(0, labelsAcross - 1) * columnGapMm
+      setPrintPreview((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url)
+        return { url, widthMm, heightMm: doc.size.h }
+      })
+      onStatus(
+        `Print preview · ${labelsAcross} col · ${printScalePct}% · ${doc.dpi} DPI`,
+      )
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Print preview failed')
+    } finally {
+      setPreviewBusy(false)
+    }
+  }
 
   /** Apply catalog language / DPI / port (and persist selection). */
   function applyCatalogPrinter(
@@ -312,6 +504,18 @@ export function BatchPrintPanel({
     return next
   }
 
+  /** Link this browser to the local `npm run relay` process. */
+  async function connectLocalRelay(announce = true) {
+    const next = updateRelay({
+      url: localRelayUrl(),
+      printViaRelay: true,
+      // Keep Print IP fields — do not force a seed relay printer id.
+      printerId: '',
+    })
+    await testRelay(next, announce)
+    return next
+  }
+
   /** Ping the relay and refresh what it can offer this station. */
   async function testRelay(cfg: RelayConfig = relayCfg, announce = true) {
     if (!cfg.url) return
@@ -327,23 +531,30 @@ export function BatchPrintPanel({
       setRelayPrinters(printers)
 
       // Soft auto-select: prefer a ZT510 (or default) relay printer when unset.
+      // Skip host/printer adoption when the operator already typed a printer IP.
       const preferred = preferRelayPrinter(printers)
       let nextCfg = cfg
-      if (preferred && !cfg.printerId.trim()) {
+      const userHost = host.trim()
+      if (preferred && !cfg.printerId.trim() && !userHost) {
         nextCfg = updateRelay({ printerId: preferred.id })
       }
       const active =
-        printers.find((p) => p.id === nextCfg.printerId) ?? preferred
+        printers.find((p) => p.id === nextCfg.printerId) ??
+        (userHost ? undefined : preferred)
       if (active) {
-        detectFromName(active.name, { soft: true, announce: false })
-        // Adopt host/port from the named relay printer when still on defaults.
-        if (!host.trim() || host.trim() === '10.6.0.22' || host.trim() === '192.168.1.50') {
-          setHost(active.host)
+        // Soft adopt on connect — host/port/DPI from the shared printer list.
+        if (!userHost || relayCfg.printerId === active.id) {
+          applySharedPrinter(active, { announce: false })
+        } else {
+          setForceCustomNetwork(false)
+          detectFromName(active.name, { soft: true, announce: false })
+          if (active.port && (!port || port === 9100)) setPort(active.port)
+          const dpi = normalizeRelayPrinterDpi(active.dpi)
+          if (dpi) onDocChange({ dpi })
         }
-        if (active.port) setPort(active.port)
       }
 
-      if (usesControlledSerials(controlled, nextCfg) && doc.serial) {
+      if (doc.serial) {
         const { refreshCloudPeek } = await import('../lib/serial')
         await refreshCloudPeek(doc).catch(() => null)
         setCentralNext(peekDocCentralNext(doc))
@@ -360,6 +571,7 @@ export function BatchPrintPanel({
   }
 
   function printLockBlocked(): string | null {
+    if (!PRINT_LOCK_ENABLED) return null
     if (!sourceTemplateId) return null
     if (printLockOk && printSessionId) return null
     return (
@@ -378,6 +590,7 @@ export function BatchPrintPanel({
   }
 
   async function beginExclusivePrint() {
+    if (!PRINT_LOCK_ENABLED) return
     assertPrintAllowed()
     if (!sourceTemplateId || !printSessionId) return
     try {
@@ -397,6 +610,7 @@ export function BatchPrintPanel({
   }
 
   async function endExclusivePrint() {
+    if (!PRINT_LOCK_ENABLED) return
     if (!sourceTemplateId || !printSessionId || !printLockOk) return
     try {
       await setTemplatePrintLockStatus({
@@ -409,6 +623,21 @@ export function BatchPrintPanel({
     }
   }
 
+  /**
+   * Every print starts from the latest FS01 .ramko.json (auto-saved after print).
+   * Returns a print-only snapshot — do not push layout onto the open canvas
+   * (that was snapping elements after Print and felt like the label “moved”).
+   */
+  async function refreshPrintDocFromShare(
+    base: LabelDocument,
+  ): Promise<LabelDocument> {
+    const fromShare = await fetchShareLabelDocument(base)
+    if (!fromShare) return withPrinterDpi(base)
+    const { stripAutoFit } = await import('../lib/textAutoFit')
+    // Printer DPI wins over whatever was saved in the .ramko.json.
+    return withPrinterDpi(stripAutoFit(fromShare))
+  }
+
   function printReadiness(): { ok: boolean; detail: string } {
     const lockBlock = printLockBlocked()
     if (lockBlock) {
@@ -417,12 +646,11 @@ export function BatchPrintPanel({
         detail: `Blocked — template in use by ${lockBlock}. Only one computer at a time.`,
       }
     }
-    // Controlled serials live in the cloud (Firestore) — Mac relay optional.
-    if (doc.serial && usesControlledSerials(controlled, relayCfg)) {
+    // Serials live in the cloud (Firestore) — never browser localStorage.
+    if (doc.serial) {
       return {
         ok: true,
-        detail:
-          'Ready — Controlled serials from cloud master (never repeat, no Mac)',
+        detail: 'Ready — serials from cloud master (never repeat, never local)',
       }
     }
     if (easyMode === 'pdf') {
@@ -472,27 +700,33 @@ export function BatchPrintPanel({
         detail: `Ready → ${resolved}`,
       }
     }
-    // network — browser needs the relay; desktop can open :9100 itself
-    const viaRelay = isRelayPrintEnabled(relayCfg)
-    if (!isTauri() && !viaRelay) {
-      const tip = relayCfg.url
-        ? 'Turn on “Print through the relay” under Central server below'
-        : `Start central server (npm run relay) — it auto-connects at ${LOCAL_RELAY_URL}, or paste the URL under Central server below`
-      return { ok: false, detail: tip }
-    }
-    if (!isTauri() && viaRelay && relayState.kind === 'down') {
-      return {
-        ok: false,
-        detail: `Central server unreachable at ${relayCfg.url} — run npm run relay`,
-      }
-    }
+    // network — desktop opens :9100; browser uses Vite print-bridge and/or relay
     if (!host.trim() && !relayCfg.printerId) {
       return { ok: false, detail: 'Enter printer IP address' }
     }
+    const viaRelay = isRelayPrintEnabled(relayCfg)
     const target = relayCfg.printerId || `${host.trim()}:${port}`
+    if (isTauri()) {
+      return {
+        ok: true,
+        detail: `Ready → ${target} (${printerLang.toUpperCase()})`,
+      }
+    }
+    if (viaRelay && relayState.kind === 'ok') {
+      return {
+        ok: true,
+        detail: `Ready → ${target} (${printerLang.toUpperCase()}) via central server`,
+      }
+    }
+    // Dev server already mounts /__ramko/print — do not block when relay health fails
+    // (Chrome local-network permissions often break cross-port :17777 checks).
     return {
       ok: true,
-      detail: `Ready → ${target} (${printerLang.toUpperCase()})${viaRelay ? ' via central server' : ''}`,
+      detail: `Ready → ${target} (${printerLang.toUpperCase()}) via print bridge${
+        viaRelay && relayState.kind === 'down'
+          ? ` · central server down at ${relayCfg.url}`
+          : ''
+      }`,
     }
   }
 
@@ -505,6 +739,12 @@ export function BatchPrintPanel({
     const ready = printReadiness()
     if (!ready.ok) {
       onStatus(ready.detail)
+      return
+    }
+    try {
+      await requirePrintOperator()
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Print cancelled')
       return
     }
     if (easyMode === 'pdf') {
@@ -527,11 +767,22 @@ export function BatchPrintPanel({
     localStorage.setItem('ramko-watch-keep', keepInPlace ? '1' : '0')
   }, [keepInPlace])
 
+  // Migrate saved "localhost" → 127.0.0.1 (IPv6 localhost often cannot reach the relay).
+  useEffect(() => {
+    if (!/\/\/localhost\b/i.test(relayCfg.url)) return
+    const next = updateRelay({ url: relayCfg.url })
+    if (next.url && next.url !== relayCfg.url) void testRelay(next, false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [relayCfg.url])
+
   // On mount: use a saved URL, or auto-detect localhost then VITE_MASTER_URL.
+  // Keep probing every few seconds until a relay answers (covers "start relay after page load").
   useEffect(() => {
     let cancelled = false
     async function bootRelay() {
-      let cfg = loadRelayConfig()
+      // Re-normalize + persist (e.g. localhost → 127.0.0.1 for IPv4-only relay).
+      let cfg = saveRelayConfig(loadRelayConfig())
+      setRelayCfg(cfg)
       if (!cfg.url) {
         const probes = masterProbeCandidates()
         setRelayState({
@@ -560,6 +811,18 @@ export function BatchPrintPanel({
       await testRelay(cfg, false)
     }
     void bootRelay()
+
+    const retry = window.setInterval(() => {
+      const cfg = loadRelayConfig()
+      if (cfg.url || cancelled) return
+      void detectLocalRelay(cfg).then((found) => {
+        if (cancelled || !found) return
+        setRelayCfg(found)
+        onStatus(`Master linked at ${found.url}`)
+        void testRelay(found, false)
+      })
+    }, 2000)
+
     // Desktop: list OS printers and soft-select ZT510 when present.
     if (isTauri()) void refreshOsPrinters()
     // Already-saved OS queue (or default host label) — match catalog once.
@@ -567,15 +830,23 @@ export function BatchPrintPanel({
     if (savedOs) detectFromName(savedOs, { soft: true, announce: false })
     return () => {
       cancelled = true
+      window.clearInterval(retry)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Controlled counter previews are informational only. Refresh while open;
+  // Cloud counter previews are informational only. Refresh while serial is on;
   // never allocate from this cached value.
   useEffect(() => {
-    if (!relayCfg.url || !doc.serial || !controlled) return
-    const refresh = () => void testRelay(relayCfg, false)
+    if (!doc.serial) return
+    const refresh = () => {
+      void (async () => {
+        const { refreshCloudPeek } = await import('../lib/serial')
+        const n = await refreshCloudPeek(doc).catch(() => null)
+        if (n != null) setCentralNext(n)
+      })()
+    }
+    refresh()
     const timer = window.setInterval(refresh, 25_000)
     const onVisible = () => {
       if (document.visibilityState === 'visible') refresh()
@@ -587,9 +858,8 @@ export function BatchPrintPanel({
       window.removeEventListener('focus', onVisible)
       document.removeEventListener('visibilitychange', onVisible)
     }
-    // testRelay is intentionally stable for this component lifecycle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [relayCfg.url, doc.serial?.field, controlled])
+  }, [doc.serial?.field, doc.name])
 
   const mergedRows = useMemo(() => {
     const base =
@@ -606,6 +876,7 @@ export function BatchPrintPanel({
     Object.keys(operatorFields).forEach((k) => set.add(k))
     if (doc.serial) set.add(doc.serial.field || 'serial')
     set.add('serial')
+    set.add('julian')
     set.add('lot')
     set.add('qty')
     return [...set].sort((a, b) => a.localeCompare(b))
@@ -657,23 +928,31 @@ export function BatchPrintPanel({
           if (!rows.length) throw new Error('Watch CSV empty')
           setHeaders(h)
           setCsvRows(rows)
+          const printDoc = await refreshPrintDocFromShare(doc)
           const base = rows.map((row) =>
-            applyOperator({ ...doc.sampleData, ...row }, operatorFields),
+            applyOperator({ ...printDoc.sampleData, ...row }, operatorFields),
           )
           let jobs = expandByQty(base, opQty)
-          if (doc.serial) {
-            const allocated = await allocateJobSerials(doc, jobs, { controlled })
+          if (printDoc.serial) {
+            const allocated = await allocateJobSerials(printDoc, jobs, {
+              controlled: true,
+            })
+            if (allocated.source !== 'cloud' && allocated.source !== 'central') {
+              throw new Error(
+                'Watch print blocked — expected cloud serials, got a local number',
+              )
+            }
             jobs = allocated.rows
             onDocChange({
-              serial: { ...doc.serial, start: allocated.nextAfter },
+              serial: { ...printDoc.serial, start: allocated.nextAfter },
             })
           }
-          const zpl = await batchToZpl(doc, jobs)
+          const zpl = await batchToZpl(printDoc, jobs, acrossLayout())
           await sendRawTcp(host, port, zpl)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
           setLog(
             appendPrintLog({
-              labelName: doc.name,
+              labelName: printDoc.name,
               method: 'watch',
               copies: jobs.length,
               host,
@@ -691,18 +970,26 @@ export function BatchPrintPanel({
             | { rows: DataRow[] }
           const rows = Array.isArray(parsed) ? parsed : parsed.rows
           if (!rows?.length) throw new Error('Watch JSON has no rows')
+          const printDoc = await refreshPrintDocFromShare(doc)
           const base = rows.map((row) =>
-            applyOperator({ ...doc.sampleData, ...row }, operatorFields),
+            applyOperator({ ...printDoc.sampleData, ...row }, operatorFields),
           )
           let jobs = expandByQty(base, opQty)
-          if (doc.serial) {
-            const allocated = await allocateJobSerials(doc, jobs, { controlled })
+          if (printDoc.serial) {
+            const allocated = await allocateJobSerials(printDoc, jobs, {
+              controlled: true,
+            })
+            if (allocated.source !== 'cloud' && allocated.source !== 'central') {
+              throw new Error(
+                'Watch print blocked — expected cloud serials, got a local number',
+              )
+            }
             jobs = allocated.rows
             onDocChange({
-              serial: { ...doc.serial, start: allocated.nextAfter },
+              serial: { ...printDoc.serial, start: allocated.nextAfter },
             })
           }
-          const zpl = await batchToZpl(doc, jobs)
+          const zpl = await batchToZpl(printDoc, jobs, acrossLayout())
           await sendRawTcp(host, port, zpl)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
           setLog(
@@ -896,6 +1183,8 @@ export function BatchPrintPanel({
     note?: string,
     success = true,
   ) {
+    const operatorName =
+      printOperatorRef.current?.name || effectiveSession().name
     setLog(
       appendPrintLog({
         labelName: doc.name,
@@ -911,7 +1200,7 @@ export function BatchPrintPanel({
     const target = `${host}:${port}`
     onAudit?.(
       'print',
-      `${success ? '' : 'FAILED · '}${doc.name} · ${method} · ${copies} label(s) · ${target}${note ? ` · ${note}` : ''}${rowMeta.rowsSummary ? ` · ${rowMeta.rowsSummary}` : ''}`,
+      `${success ? '' : 'FAILED · '}${doc.name} · ${method} · ${copies} label(s) · ${target}${note ? ` · ${note}` : ''}${rowMeta.rowsSummary ? ` · ${rowMeta.rowsSummary}` : ''} · ${operatorName}`,
       {
         labelName: doc.name,
         method,
@@ -920,6 +1209,7 @@ export function BatchPrintPanel({
         port,
         printer: target,
         success,
+        operator: operatorName,
         ...rowMeta,
       },
     )
@@ -944,7 +1234,7 @@ export function BatchPrintPanel({
         templateId: sourceTemplateId,
         templateName: doc.name,
         station: relayCfg.station || stationName(),
-        user: effectiveSession().name,
+        user: operatorName,
         copies,
         method,
         success,
@@ -952,6 +1242,21 @@ export function BatchPrintPanel({
         note,
       }).catch(() => {
         /* shared ledger best-effort */
+      })
+    }
+    // Auto-save after real print jobs (not ZPL/TSPL downloads or failed jobs).
+    if (
+      success &&
+      onAfterSuccessfulPrint &&
+      (method === 'tcp' ||
+        method === 'browser-print' ||
+        method === 'pdf-batch' ||
+        method === 'watch')
+    ) {
+      void Promise.resolve(
+        onAfterSuccessfulPrint(jobDocRef.current, { ...jobSerialRef.current }),
+      ).catch(() => {
+        /* App reports status */
       })
     }
   }
@@ -981,28 +1286,25 @@ export function BatchPrintPanel({
   }
 
   /**
-   * Build job rows and permanently allocate serials (persist immediately).
-   * Gaps are OK on failed sends; numbers are never reused.
-   * Controlled templates: always re-fetch the live server doc first.
+   * Build job rows and permanently allocate serials from the cloud master.
+   * Layout always refreshes from FS01 first (every successful print auto-saves).
    */
   async function preparePrintJob(): Promise<DataRow[]> {
     await beginExclusivePrint()
-    let printDoc = doc
-    if (controlled && sourceTemplateId && isMasterBound(relayCfg)) {
+    // Shop source of truth for layout: the share file written after each print.
+    let printDoc = await refreshPrintDocFromShare(doc)
+
+    // Optional Controlled twin when FS01 file is missing (first print / new label).
+    // Print-only — keep the open editor layout untouched.
+    if (
+      printDoc === doc &&
+      controlled &&
+      sourceTemplateId &&
+      isMasterBound(relayCfg)
+    ) {
       try {
         const live = await fetchRelayTemplate(sourceTemplateId, relayCfg)
         printDoc = live.doc
-        // Keep the open canvas aligned with what we are about to print.
-        onDocChange({
-          name: printDoc.name,
-          elements: printDoc.elements,
-          size: printDoc.size,
-          sampleData: printDoc.sampleData,
-          serial: printDoc.serial,
-          dpi: printDoc.dpi,
-          unit: printDoc.unit,
-          stockId: printDoc.stockId,
-        })
       } catch (err) {
         const why = err instanceof Error ? err.message : 'Master unreachable'
         throw new Error(
@@ -1011,6 +1313,8 @@ export function BatchPrintPanel({
       }
     }
 
+    printDoc = withPrinterDpi(printDoc)
+
     const base =
       csvRows.length === 0
         ? [applyOperator({ ...printDoc.sampleData }, operatorFields)]
@@ -1018,32 +1322,42 @@ export function BatchPrintPanel({
             applyOperator({ ...printDoc.sampleData, ...row }, operatorFields),
           )
     const expanded = expandByQty(base, opQty)
-    if (!printDoc.serial) return expanded
+    if (!printDoc.serial) {
+      jobDocRef.current = printDoc
+      jobSerialRef.current = {}
+      return expanded
+    }
+
     try {
-      const { rows, nextAfter, source } = await allocateJobSerials(
+      const { rows, nextAfter, source, values } = await allocateJobSerials(
         printDoc,
         expanded,
-        { controlled },
+        { controlled: true },
       )
+      if (source !== 'cloud' && source !== 'central') {
+        throw new Error(
+          'Nothing printed — expected cloud serials, got a local number',
+        )
+      }
+      const nextSerial = { ...printDoc.serial, start: nextAfter }
+      jobDocRef.current = { ...printDoc, serial: nextSerial }
+      const lastPrinted =
+        values.length > 0 ? values[values.length - 1]! : undefined
+      jobSerialRef.current = { lastPrinted, nextSerial: nextAfter }
+      onDocChange({ serial: nextSerial })
       if (source === 'cloud' || source === 'central') {
         setCentralNext(nextAfter)
-        // Refresh preview cache after allocation; never influences next allocate.
         const { refreshCloudPeek } = await import('../lib/serial')
         await refreshCloudPeek(printDoc).catch(() => null)
         setCentralNext(peekDocCentralNext(printDoc) ?? nextAfter)
-      } else {
-        onDocChange({ serial: { ...printDoc.serial, start: nextAfter } })
       }
       return rows
     } catch (err) {
-      // Controlled refuses to guess locally — see lib/serial.ts.
-      const why = err instanceof Error ? err.message : 'Cloud serial master unreachable'
-      if (usesControlledSerials(controlled, relayCfg)) {
-        throw new Error(
-          `Nothing printed — Controlled serial numbers unavailable. ${why}`,
-        )
-      }
-      throw err
+      const why =
+        err instanceof Error ? err.message : 'Cloud serial master unreachable'
+      throw new Error(
+        `Nothing printed — cloud serial numbers unavailable. ${why}`,
+      )
     }
   }
 
@@ -1057,10 +1371,19 @@ export function BatchPrintPanel({
       setBusy(true)
       const rows = await preparePrintJob()
       onStatus(`Exporting ${rows.length} PDF labels…`)
-      const blob = await exportBatchPdf(doc, rows)
-      downloadBlob(blob, `${slug(doc.name)}-batch.pdf`)
-      logJob('pdf-batch', await batchToZpl(doc, rows), rows.length, rows)
-      onStatus(`PDF batch: ${rows.length} labels`)
+      const blob = await exportBatchPdf(jobDoc(), rows)
+      const saved = await saveBlob(blob, `${slug(doc.name)}-batch.pdf`)
+      logJob(
+        'pdf-batch',
+        await batchToZpl(jobDoc(), rows, acrossLayout()),
+        rows.length,
+        rows,
+      )
+      onStatus(
+        saved.via === 'share'
+          ? `PDF batch (${rows.length}) → ${saved.path}`
+          : `PDF batch downloaded (${rows.length} labels)`,
+      )
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'Batch PDF failed')
     } finally {
@@ -1072,10 +1395,14 @@ export function BatchPrintPanel({
     try {
       setBusy(true)
       const rows = await preparePrintJob()
-      const zpl = await batchToZpl(doc, rows)
-      downloadText(zpl, `${slug(doc.name)}.zpl`)
+      const zpl = await batchToZpl(jobDoc(), rows, acrossLayout())
+      const saved = await saveText(zpl, `${slug(doc.name)}.zpl`)
       logJob('zpl-download', zpl, rows.length, rows)
-      onStatus(`ZPL downloaded (${rows.length} labels)`)
+      onStatus(
+        saved.via === 'share'
+          ? `ZPL (${rows.length}) → ${saved.path}`
+          : `ZPL downloaded (${rows.length} labels)`,
+      )
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'ZPL export failed')
     } finally {
@@ -1087,10 +1414,14 @@ export function BatchPrintPanel({
     try {
       setBusy(true)
       const rows = await preparePrintJob()
-      const tspl = batchToTspl(doc, rows)
-      downloadText(tspl, `${slug(doc.name)}.tspl`)
+      const tspl = batchToTspl(jobDoc(), rows, acrossLayout())
+      const saved = await saveText(tspl, `${slug(doc.name)}.tspl`)
       logJob('zpl-download', tspl, rows.length, rows, 'TSPL')
-      onStatus(`TSPL downloaded (${rows.length} labels) — Godex/TSC`)
+      onStatus(
+        saved.via === 'share'
+          ? `TSPL (${rows.length}) → ${saved.path}`
+          : `TSPL downloaded (${rows.length} labels) — Godex/TSC`,
+      )
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'TSPL export failed')
     } finally {
@@ -1105,8 +1436,8 @@ export function BatchPrintPanel({
       const lang = printerLang
       const payload =
         lang === 'tspl'
-          ? await batchToTspl(doc, rows)
-          : await batchToZpl(doc, rows)
+          ? batchToTspl(jobDoc(), rows, acrossLayout())
+          : await batchToZpl(jobDoc(), rows, acrossLayout())
       const sent = await sendViaNetwork(host.trim(), port, payload)
       logJob(
         'tcp',
@@ -1133,8 +1464,8 @@ export function BatchPrintPanel({
       const lang = printerLang
       const payload =
         lang === 'tspl'
-          ? await batchToTspl(doc, rows)
-          : await batchToZpl(doc, rows)
+          ? batchToTspl(jobDoc(), rows, acrossLayout())
+          : await batchToZpl(jobDoc(), rows, acrossLayout())
       const detail = await printRawViaSerial(payload, serialBaud)
       logJob('tcp', payload, rows.length, rows, detail)
       onStatus(`Sent ${rows.length} label(s) — ${detail}`)
@@ -1169,8 +1500,8 @@ export function BatchPrintPanel({
       const rows = await preparePrintJob()
       const payload =
         printerLang === 'tspl'
-          ? await batchToTspl(doc, rows)
-          : await batchToZpl(doc, rows)
+          ? batchToTspl(jobDoc(), rows, acrossLayout())
+          : await batchToZpl(jobDoc(), rows, acrossLayout())
       await sendRawNamedPrinter(target, payload)
       logJob('tcp', payload, rows.length, rows, `os-driver:${target}`)
       onStatus(`Sent ${rows.length} label(s) via OS driver → ${target}`)
@@ -1187,7 +1518,7 @@ export function BatchPrintPanel({
       setBusy(true)
       const rows = await preparePrintJob()
       const result = await dispatchPrint({
-        doc,
+        doc: jobDoc(),
         rows,
         host: host.trim(),
         port,
@@ -1218,7 +1549,7 @@ export function BatchPrintPanel({
       setBusy(true)
       if (!isTauri()) {
         const rows = previewPrintRows()
-        const zpl = await batchToZpl(doc, rows)
+        const zpl = await batchToZpl(withPrinterDpi(doc), rows, acrossLayout())
         await validateZplCmd(zpl)
         onStatus(
           `ZPL structure OK (^XA/^XZ, ${rows.length} label(s)). Run tauri:dev to TCP prove.`,
@@ -1245,7 +1576,7 @@ export function BatchPrintPanel({
     try {
       setBusy(true)
       const rows = await preparePrintJob()
-      const zpl = await batchToZpl(doc, rows)
+      const zpl = await batchToZpl(jobDoc(), rows, acrossLayout())
       const name = await sendZplBrowserPrint(zpl)
       logJob('browser-print', zpl, rows.length, rows, name)
       onStatus(`Sent ${rows.length} labels via Browser Print → ${name}`)
@@ -1258,6 +1589,14 @@ export function BatchPrintPanel({
   }
 
   async function reprint(entry: PrintLogEntry) {
+    try {
+      await requirePrintOperator()
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Reprint cancelled')
+      return
+    }
+    const operatorName =
+      printOperatorRef.current?.name || effectiveSession().name
     try {
       setBusy(true)
       assertPrintAllowed()
@@ -1280,7 +1619,7 @@ export function BatchPrintPanel({
         const target = `${entry.host || host}:${entry.port || port}`
         onAudit?.(
           'reprint',
-          `${entry.labelName} · reprint of ${entry.id} · ${entry.copies} label(s) · ${target}`,
+          `${entry.labelName} · reprint of ${entry.id} · ${entry.copies} label(s) · ${target} · ${operatorName}`,
           {
             labelName: entry.labelName,
             method: 'tcp',
@@ -1289,6 +1628,7 @@ export function BatchPrintPanel({
             port: entry.port || port,
             printer: target,
             success: true,
+            operator: operatorName,
             rowsSummary: `reprint of ${entry.id}`,
           },
         )
@@ -1297,7 +1637,7 @@ export function BatchPrintPanel({
             templateId: sourceTemplateId,
             templateName: entry.labelName,
             station: relayCfg.station || stationName(),
-            user: effectiveSession().name,
+            user: operatorName,
             copies: entry.copies,
             method: 'reprint',
             success: true,
@@ -1306,8 +1646,12 @@ export function BatchPrintPanel({
         }
         onStatus(`Reprinted ${entry.copies} label(s)`)
       } else {
-        downloadText(entry.zpl, `reprint-${entry.id}.zpl`)
-        onStatus('Desktop required for TCP reprint — downloaded ZPL instead')
+        const saved = await saveText(entry.zpl, `reprint-${entry.id}.zpl`)
+        onStatus(
+          saved.via === 'share'
+            ? `Desktop required for TCP reprint — ZPL saved → ${saved.path}`
+            : 'Desktop required for TCP reprint — downloaded ZPL instead',
+        )
       }
     } catch (err) {
       auditPrintFailure('reprint', err, entry.copies)
@@ -1362,18 +1706,72 @@ export function BatchPrintPanel({
 
   const serial = doc.serial
   const jobCount = previewPrintRows().length
-  const centralSerials = usesControlledSerials(controlled, relayCfg)
+  /** All serials are cloud-only — no browser localStorage counters. */
+  const centralSerials = Boolean(serial)
   const canManageCentralSerials = can(effectiveSession(), 'manageUsers')
-  const nextSerial = centralSerials ? centralNext : peekDocNextSerial(doc)
+  const nextSerial = centralSerials
+    ? (centralNext ?? peekDocNextSerial(doc))
+    : null
   const nextSerialFormatted =
     serial && nextSerial !== null
       ? formatSerialValue(serial, nextSerial)
       : null
   const ready = printReadiness()
 
+  const activeNetworkPrinter = forceCustomNetwork
+    ? undefined
+    : (relayPrinters.find((p) => p.id === relayCfg.printerId) ??
+      relayPrinters.find(
+        (p) => p.host.trim() === host.trim() && Number(p.port) === Number(port),
+      ))
+  const networkPrinterSelectValue = activeNetworkPrinter?.id ?? '__custom__'
+  const showCustomNetworkIp =
+    easyMode === 'network' &&
+    (forceCustomNetwork ||
+      !relayPrinters.length ||
+      networkPrinterSelectValue === '__custom__')
+
+  function applySharedPrinter(picked: RelayPrinter, opts?: { announce?: boolean }) {
+    setForceCustomNetwork(false)
+    updateRelay({ printerId: picked.id })
+    // Catalog match is optional (station names like INJTrainer2 ≠ “ZT510”).
+    detectFromName(picked.name, { soft: false, announce: false })
+    setHost(picked.host)
+    setPort(picked.port)
+    const dpi = normalizeRelayPrinterDpi(picked.dpi)
+    if (dpi) {
+      onDocChange({ dpi })
+      // Keep advanced catalog in sync so ZPL emitter uses the right head.
+      const catalogId = dpi === 300 ? 'zebra-zt510-300' : 'zebra-zt510'
+      const catalog = findPrinter(catalogId)
+      if (catalog) applyCatalogPrinter(catalog, { announce: false })
+    }
+    if (opts?.announce !== false) {
+      onStatus(
+        `Printer → ${picked.name} · ${dpi ?? doc.dpi} DPI · ${picked.host}:${picked.port}`,
+      )
+    }
+  }
+
+  function handlePickPart(part: MasterPart, columns: PartApplyColumn[]) {
+    // Canvas first — avoid applyRows/onPreviewRow racing with a stale doc.
+    onPickPart?.(part, columns)
+    const fields = partToSampleFields(part, columns)
+    setHeaders(Object.keys(fields))
+    setCsvRows([fields])
+    setPreviewIndex(0)
+    onStatus(`Part ${part.part} → canvas`)
+  }
+
   return (
     <div className="batch-embed">
-      {sourceTemplateId ? (
+      <PartPickerPanel
+        onPickPart={handlePickPart}
+        onStatus={onStatus}
+        activePart={doc.sampleData.part || doc.sampleData.sku}
+      />
+
+      {PRINT_LOCK_ENABLED && sourceTemplateId ? (
         <div
           className={`alert ${printLockOk ? 'alert-success' : 'alert-danger'}`}
           role="status"
@@ -1420,7 +1818,7 @@ export function BatchPrintPanel({
         </div>
       ) : null}
 
-      {pendingPrintRequest ? (
+      {PRINT_LOCK_ENABLED && pendingPrintRequest ? (
         <div className="alert alert-info" role="status">
           <p className="body">
             <strong>{pendingPrintRequest}</strong> would like to print “
@@ -1455,6 +1853,9 @@ export function BatchPrintPanel({
               {csvRows.length ? 'CSV data' : 'Sample data'}
             </span>
             <span className="print-chip">{printerLang.toUpperCase()}</span>
+            {labelsAcross > 1 ? (
+              <span className="print-chip">{labelsAcross} across</span>
+            ) : null}
             {nextSerialFormatted && (
               <span className="print-chip">Next SN {nextSerialFormatted}</span>
             )}
@@ -1484,24 +1885,96 @@ export function BatchPrintPanel({
 
         {easyMode === 'network' && (
           <div className="print-field-stack">
-            <label className="field-stack print-field">
-              Printer IP
-              <input
-                className="input input-lg"
-                value={host}
-                placeholder="10.6.0.22"
-                onChange={(e) => setHost(e.target.value)}
-              />
-            </label>
-            <label className="field-stack print-field">
-              Port
-              <input
-                className="input input-lg"
-                type="number"
-                value={port}
-                onChange={(e) => setPort(Number(e.target.value) || 9100)}
-              />
-            </label>
+            {relayPrinters.length > 0 ? (
+              <label className="field-stack print-field">
+                Printer
+                <select
+                  className="input input-lg"
+                  value={networkPrinterSelectValue}
+                  onChange={(e) => {
+                    const id = e.target.value
+                    if (id === '__custom__') {
+                      setForceCustomNetwork(true)
+                      updateRelay({ printerId: '' })
+                      onStatus('Type a printer IP below')
+                      return
+                    }
+                    const picked = relayPrinters.find((p) => p.id === id)
+                    if (picked) applySharedPrinter(picked)
+                  }}
+                >
+                  {relayPrinters.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.host}:{p.port})
+                    </option>
+                  ))}
+                  <option value="__custom__">Other — type IP…</option>
+                </select>
+              </label>
+            ) : relayCfg.url ? (
+              <div className="print-inline-actions">
+                <p className="hint" role="status">
+                  No shared printers yet — add them on the master relay, or type
+                  an IP below.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => void testRelay(relayCfg, true)}
+                >
+                  Refresh printers
+                </button>
+              </div>
+            ) : null}
+
+            {activeNetworkPrinter && !showCustomNetworkIp ? (
+              <p className="hint print-printer-dest" role="status">
+                Sends to <strong>{activeNetworkPrinter.host}</strong>:
+                {activeNetworkPrinter.port}
+                {' · '}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setForceCustomNetwork(true)
+                    updateRelay({ printerId: '' })
+                  }}
+                >
+                  Use different IP
+                </button>
+              </p>
+            ) : null}
+
+            {showCustomNetworkIp ? (
+              <>
+                <label className="field-stack print-field">
+                  Printer IP
+                  <input
+                    className="input input-lg"
+                    value={host}
+                    placeholder="10.6.0.22"
+                    onChange={(e) => {
+                      setForceCustomNetwork(true)
+                      setHost(e.target.value)
+                      if (relayCfg.printerId) updateRelay({ printerId: '' })
+                    }}
+                  />
+                </label>
+                <label className="field-stack print-field">
+                  Port
+                  <input
+                    className="input input-lg"
+                    type="number"
+                    value={port}
+                    onChange={(e) => {
+                      setForceCustomNetwork(true)
+                      setPort(Number(e.target.value) || 9100)
+                      if (relayCfg.printerId) updateRelay({ printerId: '' })
+                    }}
+                  />
+                </label>
+              </>
+            ) : null}
           </div>
         )}
 
@@ -1598,6 +2071,7 @@ export function BatchPrintPanel({
               className="input input-lg"
               type="number"
               min={1}
+              max={MAX_PRINT_COPIES}
               value={opQty}
               onChange={(e) =>
                 setOperatorFields((prev) => ({
@@ -1606,6 +2080,10 @@ export function BatchPrintPanel({
                 }))
               }
             />
+            <span className="hint">
+              Max {MAX_PRINT_COPIES.toLocaleString()} — same label uses printer
+              quantity (fast). Serial numbers still build each label.
+            </span>
           </label>
           <label className="field-stack print-field">
             Language
@@ -1624,12 +2102,138 @@ export function BatchPrintPanel({
           </label>
         </div>
 
+        <div className="print-field-stack print-field-stack-2">
+          <label className="field-stack print-field">
+            Printer DPI
+            <select
+              className="input input-lg"
+              value={doc.dpi === 600 ? 600 : doc.dpi === 300 ? 300 : 203}
+              onChange={(e) => {
+                const dpi = Number(e.target.value) as 203 | 300 | 600
+                onDocChange({ dpi })
+                onStatus(
+                  dpi === 300
+                    ? 'DPI set to 300 — use if print looks too small on a 300 DPI head'
+                    : `DPI set to ${dpi}`,
+                )
+              }}
+            >
+              <option value={203}>203 DPI</option>
+              <option value={300}>300 DPI</option>
+              <option value={600}>600 DPI</option>
+            </select>
+          </label>
+          <label className="field-stack print-field">
+            Print scale
+            <select
+              className="input input-lg"
+              value={printScalePct}
+              onChange={(e) => {
+                const pct = Number(e.target.value) || 100
+                setPrintScalePctState(pct)
+                setPrintScalePct(pct)
+              }}
+            >
+              <option value={100}>100% — exact mm</option>
+              <option value={125}>125%</option>
+              <option value={150}>150% — closer to screen</option>
+              <option value={175}>175%</option>
+              <option value={200}>200%</option>
+            </select>
+          </label>
+        </div>
+        <p className="print-help">
+          Preview is zoomed on screen. If print still looks small, try{' '}
+          <strong>300 DPI</strong> and/or <strong>150%</strong> scale.
+        </p>
+
+        <div className="field-stack print-field">
+          Label columns
+          <div
+            className="print-column-toggle"
+            role="group"
+            aria-label="Label columns on the roll"
+          >
+            <button
+              type="button"
+              className="btn btn-outline"
+              aria-pressed={labelsAcross === 1}
+              onClick={() => {
+                setLabelsAcrossState(1)
+                setLabelsAcross(1)
+              }}
+            >
+              1 column
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              aria-pressed={labelsAcross === 2}
+              onClick={() => {
+                setLabelsAcrossState(2)
+                setLabelsAcross(2)
+              }}
+            >
+              2 columns
+            </button>
+          </div>
+        </div>
+        {labelsAcross === 2 ? (
+          <>
+            <label className="field-stack print-field">
+              Gap between columns (mm)
+              <input
+                className="input input-lg"
+                type="number"
+                min={0}
+                max={20}
+                step={0.5}
+                value={columnGapMm}
+                onChange={(e) => {
+                  const n = Number(e.target.value)
+                  const v = Number.isFinite(n) ? n : 2
+                  setColumnGapMmState(v)
+                  setColumnGapMm(v)
+                }}
+              />
+            </label>
+            <p className="print-help">
+              Prints left and right on one feed. With 1 copy, the same label fills
+              both columns.
+            </p>
+          </>
+        ) : null}
+
         <p
           className={`print-ready${ready.ok ? ' is-ok' : ' is-blocked'}`}
           role="status"
         >
           {ready.detail}
         </p>
+
+        {easyMode === 'network' &&
+        !isTauri() &&
+        !isRelayPrintEnabled(relayCfg) ? (
+          <button
+            type="button"
+            className="btn btn-outline print-go-btn"
+            disabled={busy || relayState.kind === 'checking'}
+            onClick={() => void connectLocalRelay(true)}
+          >
+            {relayState.kind === 'checking'
+              ? 'Connecting…'
+              : `Connect local relay (${LOCAL_RELAY_URL.replace(/^https?:\/\//, '')})`}
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          className="btn btn-outline print-go-btn"
+          disabled={busy || previewBusy}
+          onClick={() => void openPrintPreview()}
+        >
+          {previewBusy ? 'Building preview…' : 'Print preview'}
+        </button>
 
         <button
           type="button"
@@ -1644,6 +2248,154 @@ export function BatchPrintPanel({
               : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
         </button>
       </section>
+
+      {codeGate ? (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !codeGate.busy) cancelCodeGate()
+          }}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="print-code-title"
+          >
+            <header className="modal-header">
+              <h2 id="print-code-title">Print code</h2>
+              <button
+                type="button"
+                className="btn btn-subtle"
+                disabled={codeGate.busy}
+                onClick={cancelCodeGate}
+              >
+                Cancel
+              </button>
+            </header>
+            <p className="section-lead">
+              Enter your short print code from the shop operators list. This is
+              not your Sign-in password — it identifies who printed on the
+              shared log.
+            </p>
+            <label className="field-stack">
+              Code
+              <input
+                className="input"
+                type="password"
+                autoFocus
+                autoComplete="off"
+                value={codeGate.code}
+                disabled={codeGate.busy}
+                onChange={(e) =>
+                  setCodeGate((g) =>
+                    g ? { ...g, code: e.target.value, error: null } : g,
+                  )
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void submitCodeGate()
+                  }
+                  if (e.key === 'Escape' && !codeGate.busy) cancelCodeGate()
+                }}
+              />
+            </label>
+            {codeGate.error ? (
+              <p className="govern-note is-blocked" role="alert">
+                {codeGate.error}
+              </p>
+            ) : null}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={codeGate.busy}
+                onClick={cancelCodeGate}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={codeGate.busy || !codeGate.code.trim()}
+                onClick={() => void submitCodeGate()}
+              >
+                {codeGate.busy ? 'Checking…' : 'Continue'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {printPreview ? (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closePrintPreview()
+          }}
+        >
+          <div
+            className="modal print-preview-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="print-preview-title"
+          >
+            <header className="modal-header">
+              <h2 id="print-preview-title">Print preview</h2>
+              <button
+                type="button"
+                className="btn btn-subtle"
+                onClick={closePrintPreview}
+              >
+                Close
+              </button>
+            </header>
+            <p className="section-lead">
+              One printer frame · {labelsAcross} column
+              {labelsAcross === 1 ? '' : 's'} · {printScalePct}% scale ·{' '}
+              {doc.dpi} DPI · {printPreview.widthMm.toFixed(1)}×
+              {printPreview.heightMm.toFixed(1)} mm
+            </p>
+            <div className="print-preview-stage">
+              <img
+                src={printPreview.url}
+                alt="Print preview"
+                className="print-preview-img"
+                style={{
+                  width: `min(100%, ${printPreview.widthMm * 3.2}px)`,
+                }}
+              />
+            </div>
+            <p className="print-help">
+              Adjust DPI / Print scale / columns, preview again, then print when
+              it looks right. Zebra fonts may still differ slightly from this
+              preview.
+            </p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={previewBusy}
+                onClick={() => void openPrintPreview()}
+              >
+                Refresh preview
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || !ready.ok || Boolean(printLockBlocked())}
+                onClick={() => {
+                  closePrintPreview()
+                  void printEasy()
+                }}
+              >
+                Print now
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <section className="data-section">
         <h2>Master server</h2>
@@ -1676,18 +2428,27 @@ export function BatchPrintPanel({
             }}
           />
         </label>
-        {!relayCfg.url && builtInMasterUrl() ? (
+        {!relayCfg.url ? (
           <div className="print-inline-actions">
             <button
               type="button"
               className="btn btn-outline"
-              onClick={() => {
-                const next = updateRelay({ url: builtInMasterUrl() })
-                void testRelay(next, true)
-              }}
+              onClick={() => void connectLocalRelay(true)}
             >
-              Use Ramko master
+              Connect local relay
             </button>
+            {builtInMasterUrl() ? (
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => {
+                  const next = updateRelay({ url: builtInMasterUrl() })
+                  void testRelay(next, true)
+                }}
+              >
+                Use Ramko master
+              </button>
+            ) : null}
           </div>
         ) : null}
         <label className="field-stack">
@@ -1740,40 +2501,22 @@ export function BatchPrintPanel({
               />
               Print through the relay (no desktop app needed)
             </label>
-            {relayPrinters.length > 0 && (
-              <label className="field-stack">
-                Shared printer
-                <select
-                  className="input"
-                  value={relayCfg.printerId}
-                  onChange={(e) => {
-                    const id = e.target.value
-                    updateRelay({ printerId: id })
-                    const picked = relayPrinters.find((p) => p.id === id)
-                    if (picked) {
-                      detectFromName(picked.name, {
-                        soft: false,
-                        announce: true,
-                      })
-                      setHost(picked.host)
-                      setPort(picked.port)
-                    }
-                  }}
-                >
-                  <option value="">— Use the IP above —</option>
-                  {relayPrinters.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.host}:{p.port})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+            {relayPrinters.length > 0 ? (
+              <p className="hint">
+                {relayPrinters.length} shared printer
+                {relayPrinters.length === 1 ? '' : 's'} — pick one under{' '}
+                <strong>Print → Printer</strong> above
+                {activeNetworkPrinter
+                  ? ` (now: ${activeNetworkPrinter.name})`
+                  : ''}
+                .
+              </p>
+            ) : null}
             <p className="print-control-summary">
               <span className="print-chip">
                 {controlled
-                  ? 'Controlled — always from server · exclusive edit · sequential never repeat'
-                  : 'Master linked — Shared / open labels keep local serials'}
+                  ? 'Controlled — always from server · exclusive edit · cloud serials'
+                  : 'Master linked — serial numbers still come from cloud (never local)'}
               </span>
             </p>
             {can(effectiveSession(), 'manageUsers') && (
@@ -1794,9 +2537,8 @@ export function BatchPrintPanel({
               </label>
             )}
             <p className="hint">
-              Only <strong>Controlled / sequential</strong> templates block
-              sequential print when the master is offline. Shared / open labels
-              still print with local numbers.
+              Auto-increment serials always allocate from the cloud master.
+              Offline = print blocked (no local fallback).
             </p>
           </>
         )}
@@ -1810,11 +2552,9 @@ export function BatchPrintPanel({
         </p>
         <p className="print-control-summary">
           <span className="print-chip">
-            {centralSerials
-              ? `Controlled server counter — ${relayCfg.url}`
-              : controlled
-                ? 'Controlled template — link Master server for never-repeat numbers'
-                : 'Local counter (Shared / open) — works offline'}
+            {serial
+              ? 'Cloud serial master (Firestore) — never stored in this browser'
+              : 'Serial off — enable below for never-repeat barcodes'}
           </span>
         </p>
         <label className="check">
@@ -1826,29 +2566,30 @@ export function BatchPrintPanel({
                 onDocChange({ serial: undefined })
                 return
               }
-              // Do not reset the durable counter — continue from last issued.
+              // Seed display only — cloud issues the real next at print time.
               const start = peekDocNextSerial({
                 ...doc,
-                serial: {
-                  field: 'serial',
-                  kind: 'numeric',
-                  start: 1,
-                  step: 1,
-                  pad: 6,
-                },
+                serial: defaultSerialConfig(),
               })
               onDocChange({
-                serial: {
-                  field: 'serial',
-                  kind: 'numeric',
-                  start: start ?? 1,
-                  step: 1,
-                  pad: 6,
-                },
+                serial: defaultSerialConfig({ start: start ?? 1 }),
               })
+              void (async () => {
+                const { refreshCloudPeek } = await import('../lib/serial')
+                const n = await refreshCloudPeek({
+                  ...doc,
+                  serial: defaultSerialConfig({ start: start ?? 1 }),
+                })
+                if (n != null) {
+                  setCentralNext(n)
+                  onDocChange({
+                    serial: defaultSerialConfig({ start: n }),
+                  })
+                }
+              })()
             }}
           />
-          Auto-increment barcode / serial field
+          Auto-increment 7-digit serial (cloud · never repeats · 0000001…)
         </label>
         {serial && (
           <>
@@ -1994,16 +2735,19 @@ export function BatchPrintPanel({
             </div>
             <div className="row2">
               <label className="field-stack">
-                Pad
+                Digits (pad)
                 <input
                   className="input"
                   type="number"
+                  min={1}
+                  max={12}
+                  title={`Default ${DEFAULT_SERIAL_PAD} → 0000001`}
                   value={serial.pad}
                   onChange={(e) =>
                     onDocChange({
                       serial: {
                         ...serial,
-                        pad: Math.max(0, Number(e.target.value) || 0),
+                        pad: Math.max(1, Number(e.target.value) || DEFAULT_SERIAL_PAD),
                       },
                     })
                   }
@@ -2033,20 +2777,13 @@ export function BatchPrintPanel({
                 type="number"
                 min={0}
                 value={nextSerial ?? serial.start}
-                // Central counters commit on blur via "Currently at" instead —
+                // Cloud counters commit on blur via "Currently at" instead —
                 // one request per keystroke would fight other stations.
-                readOnly={centralSerials}
-                onChange={(e) => {
-                  const next = Math.max(0, Number(e.target.value) || 0)
-                  const synced = setDocNextSerial(doc, next, { controlled })
-                  onDocChange({ serial: synced ?? { ...serial, start: next } })
-                }}
+                readOnly
               />
-              {centralSerials && (
-                <span className="hint">
-                  Controlled counter — read-only except for a confirmed admin reset.
-                </span>
-              )}
+              <span className="hint">
+                Cloud counter — read-only except for a confirmed admin reset below.
+              </span>
             </label>
             <p className="hint">
               Put {'{{'}
@@ -2653,16 +3390,18 @@ function applyOperator(
   row: DataRow,
   fields: Record<string, string>,
 ): DataRow {
-  const next = { ...row }
+  const next: DataRow = { ...row }
   for (const [key, value] of Object.entries(fields)) {
     if (value.trim()) next[key] = value.trim()
   }
+  // Always live at print/preview — day boundary 06:00 (see datetime.ts).
+  next.julian = currentJulianYyDdd()
   return next
 }
 
-/** Repeat each row `qty` times (operator copies). Min 1. */
+/** Repeat each row `qty` times (operator copies). Min 1, max MAX_PRINT_COPIES. */
 function expandByQty(rows: DataRow[], qtyStr: string): DataRow[] {
-  const n = Math.max(1, Math.min(500, Math.floor(Number(qtyStr) || 1)))
+  const n = parsePrintCopies(qtyStr)
   if (n === 1) return rows
   const out: DataRow[] = []
   for (const row of rows) {

@@ -7,6 +7,7 @@ export type AuditAction =
   | 'print'
   | 'reprint'
   | 'save_template'
+  | 'save_as_template'
   | 'load_template'
   | 'library_checkin'
   | 'library_checkout'
@@ -39,6 +40,8 @@ export type AuditMeta = {
   createdUsername?: string
   createdRole?: string
   createdBy?: string
+  /** Verified print-operator display name (central codes DB). Overrides audit user for print rows. */
+  operator?: string
 }
 
 export type AuditEntry = {

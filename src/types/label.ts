@@ -52,6 +52,11 @@ export type LabelElementBase = {
   w: number
   h: number
   rotation?: number
+  /**
+   * Designer name for compose formulas (e.g. TEXT1).
+   * QR/barcode values may reference it as `[TEXT1]`.
+   */
+  refName?: string
   /** When set, object is printed/exported only if the rule matches the data row. */
   visibleWhen?: VisibilityRule
 }
@@ -66,6 +71,11 @@ export type TextElement = LabelElementBase & {
   underline?: boolean
   color?: string
   align?: 'left' | 'center' | 'right'
+  /**
+   * Word-wrap inside the text box width (default on).
+   * Off = single line that hugs the glyphs (short labels like “DESC :”).
+   */
+  wrap?: boolean
   /** Shrink font to fit box width/height at preview & print. */
   autoFit?: boolean
   /** Floor font size (mm) when autoFit is on. */
@@ -90,6 +100,8 @@ export type BarcodeElement = LabelElementBase & {
   value: string
   symbology: BarcodeSymbology
   humanReadable?: boolean
+  /** Font for human-readable text under linear barcodes. */
+  fontFamily?: string
 }
 
 export type ImageElement = LabelElementBase & {
@@ -101,7 +113,10 @@ export type ImageElement = LabelElementBase & {
 /** Live or data-driven date/time stamp on the label. */
 export type DateTimeElement = LabelElementBase & {
   type: 'datetime'
-  /** Tokens: YYYY YY MM DD HH mm ss — e.g. "YYYY-MM-DD" or "MM/DD/YYYY HH:mm" */
+  /**
+   * Tokens: YYYY YY MM DD DDD HH mm ss, or YYDDD / JULIAN (5-digit YY + day-of-year).
+   * Julian formats use a 06:00 local day boundary (not midnight).
+   */
   format: string
   fontSize: number
   fontFamily: string
@@ -160,6 +175,18 @@ export type SerialConfig = {
   prefix?: string
 }
 
+/**
+ * Optional binding to a server-side Serialization Profile (MSSQL LabelTypes).
+ * When set, production unique codes are allocated by
+ * `allocateAndGenerateLabelCode` — not by local `doc.serial` counters.
+ * Templates should reference `{{generatedCode}}` for the composed value.
+ * Legacy `serial` / `{{serial}}` remains for labels that do not use profiles.
+ */
+export type SerializationBinding = {
+  /** Matches dbo.LabelTypes.LabelTypeCode */
+  labelTypeCode: string
+}
+
 export type LabelDocument = {
   version: 1
   name: string
@@ -171,6 +198,8 @@ export type LabelDocument = {
   elements: LabelElement[]
   sampleData: Record<string, string>
   serial?: SerialConfig
+  /** Configurable multi-segment codes (MSSQL serialization engine). */
+  serialization?: SerializationBinding
   /** Photos cut/copied from the canvas, kept with this template for reuse. */
   photos?: TemplatePhoto[]
 }

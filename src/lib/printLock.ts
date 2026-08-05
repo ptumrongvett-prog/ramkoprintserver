@@ -1,13 +1,10 @@
 /**
  * Exclusive per-template print lock with polite handover (Firestore).
  *
- * One computer at a time may print a library template. A blocked station can
- * ask for access; the holder sees a gentle prompt and either hands the
- * template over (losing print until they ask back) or declines.
+ * DISABLED for shop floor: stations share via FS01 (read on every print +
+ * auto-save after print) and cloud serials. No ask/allow gate.
  *
- * Every doc lives at templatePrintLocks/{templateId}. All ownership changes go
- * through transactions so two stations can never both hold the same template.
- * Successful prints append to the shared printEvents ledger.
+ * Keep the helpers so Govern tooling can re-enable later if needed.
  */
 import {
   doc,
@@ -21,6 +18,9 @@ import {
   type Firestore,
 } from 'firebase/firestore'
 import { getDb } from './firebaseApp'
+
+/** Shop uses FS01 + cloud serials — no exclusive print permission gate. */
+export const PRINT_LOCK_ENABLED = false
 
 const LOCKS = 'templatePrintLocks'
 const EVENTS = 'printEvents'

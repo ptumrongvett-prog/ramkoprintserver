@@ -1,11 +1,9 @@
 /**
- * Static SVG preview of a label, cheap enough to run for every card in a list.
+ * SVG preview of a label for gallery cards.
  *
- * Pure and synchronous: no canvas, no Image, no bwip-js — so it also runs in
- * Node (smoke tests, future server-side card rendering). Element conventions
- * (colors, defaults, rotation, {{field}} resolution, visibleWhen filtering)
- * follow exportLabel; fidelity does not. At ~56 px wide only the shape of the
- * layout is legible, so barcodes are stylized and table cells are left empty.
+ * Sync path (Node / instant paint): stylized barcodes, no bwip.
+ * Async path (browser gallery): real bwip barcodes so layout matches the canvas
+ * (UPC digits + empty band under bars — text like BG5P no longer overlaps).
  */
 
 import type {
@@ -21,9 +19,15 @@ import type {
   TableElement,
   TextElement,
 } from '../types/label'
+import {
+  BARCODE_RENDER_PX_PER_MM,
+  isRetailBarcodeSymbology,
+  renderBarcodeDataUrl,
+} from './barcode'
 import { resolveDateTime } from './datetime'
 import { documentForRow } from './intelligent'
-import { resolveTemplate } from './resolve'
+import { resolveBarcodePayload, resolveTemplate } from './resolve'
+import { buildRowData } from './serial'
 import { autoFitFontSize, measureTextWidthApprox } from './textAutoFit'
 
 /** exportLabel's default ink. */
@@ -261,14 +265,32 @@ function runsToRects(
   return out.join('')
 }
 
-function drawBarcode(el: BarcodeElement, data: DataRow): string {
-  const value = resolveTemplate(el.value ?? '', data)
+function drawBarcode(
+  el: BarcodeElement,
+  data: DataRow,
+  doc?: LabelDocument,
+  /** Real bwip PNG/data-URL from the async thumb path. */
+  barcodeHref?: string,
+): string {
+  const value = resolveBarcodePayload(
+    el.value ?? '',
+    data,
+    doc,
+    el.symbology,
+  )
   const w = positive(el.w, 1)
   const h = positive(el.h, 1)
   const quiet = Math.min(w, h) * 0.06
-  const bits = seededBits(hash32(`${value}|${el.symbology}`))
   const parts = [rect(el.x, el.y, w, h, 'fill="#fff"')]
 
+  if (barcodeHref) {
+    parts.push(
+      `<image href="${esc(barcodeHref)}" x="${num(el.x)}" y="${num(el.y)}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMin meet"/>`,
+    )
+    return parts.join('')
+  }
+
+  const bits = seededBits(hash32(`${value}|${el.symbology}`))
   const grid = MODULE_GRIDS[el.symbology]
   if (grid) {
     const cellW = (w - quiet * 2) / grid.cols
@@ -295,25 +317,23 @@ function drawBarcode(el: BarcodeElement, data: DataRow): string {
     return parts.join('')
   }
 
-  const textH = el.humanReadable && h > 4 ? h * 0.22 : 0
-  const barsH = Math.max(0.2, h - quiet * 2 - textH)
+  // Top-align a short bar strip (like canvas UPC). Do NOT paint HRI here —
+  // fake bottom digits + full-height bars made sibling text (e.g. BG5P) overlap.
+  const retail = isRetailBarcodeSymbology(el.symbology)
+  const contentH = retail
+    ? Math.min(h, Math.max(h * 0.45, w / 2.35))
+    : Math.min(h, h * 0.72)
+  const barsH = Math.max(0.2, contentH - quiet)
   const slots = clamp(Math.round(w * 1.6), 12, MAX_BARCODE_SLOTS)
   const slotW = (w - quiet * 2) / slots
   const filled: boolean[] = []
   for (let i = 0; i < slots; i++) {
-    // Guard bars at both ends, so even an empty value looks like a barcode.
     const edge = i === 0 || i === slots - 1
     filled.push(edge || bits() < 0.5)
   }
   parts.push(
     runsToRects(filled, slots, 1, el.x + quiet, el.y + quiet, slotW, barsH),
   )
-  if (textH > 0 && value) {
-    const size = Math.min(textH, w / Math.max(6, value.length) / 0.55)
-    parts.push(
-      `<text x="${num(el.x + w / 2)}" y="${num(el.y + h - quiet)}" font-family="Arial" font-size="${num(size)}" fill="${INK}" text-anchor="middle" dominant-baseline="alphabetic">${esc(fitLine(value, size, w - quiet * 2))}</text>`,
-    )
-  }
   return parts.join('')
 }
 
@@ -373,7 +393,12 @@ function drawRfid(el: RfidElement): string {
   return `<rect x="${num(el.x)}" y="${num(el.y)}" width="${num(Math.max(0, el.w))}" height="${num(Math.max(0, el.h))}" rx="${r}" ry="${r}" fill="#f5f5f5" stroke="${INK}" stroke-width="0.25" stroke-dasharray="1,0.8"/>`
 }
 
-function drawBody(el: LabelElement, data: DataRow): string {
+function drawBody(
+  el: LabelElement,
+  data: DataRow,
+  doc?: LabelDocument,
+  barcodeHrefs?: Map<string, string>,
+): string {
   switch (el.type) {
     case 'text':
     case 'datetime':
@@ -383,7 +408,7 @@ function drawBody(el: LabelElement, data: DataRow): string {
     case 'line':
       return drawLine(el)
     case 'barcode':
-      return drawBarcode(el, data)
+      return drawBarcode(el, data, doc, barcodeHrefs?.get(el.id))
     case 'image':
       return drawImage(el)
     case 'table':
@@ -395,11 +420,16 @@ function drawBody(el: LabelElement, data: DataRow): string {
   }
 }
 
-function drawElement(el: LabelElement, data: DataRow): string {
+function drawElement(
+  el: LabelElement,
+  data: DataRow,
+  doc?: LabelDocument,
+  barcodeHrefs?: Map<string, string>,
+): string {
   try {
     if (!el || typeof el !== 'object') return ''
     if (!Number.isFinite(el.x) || !Number.isFinite(el.y)) return ''
-    const body = drawBody(el, data)
+    const body = drawBody(el, data, doc, barcodeHrefs)
     if (!body) return ''
     if (!el.rotation || !Number.isFinite(el.rotation)) return body
     const cx = el.x + finite(el.w, 0) / 2
@@ -411,33 +441,44 @@ function drawElement(el: LabelElement, data: DataRow): string {
   }
 }
 
+function thumbElements(doc: LabelDocument): {
+  elements: LabelElement[]
+  data: DataRow
+} {
+  try {
+    // Same row as the canvas preview: sampleData + live next serial (cloud peek).
+    // Gallery used to paint frozen sampleData only, so (S) looked “stuck” after prints.
+    const data = buildRowData(doc, undefined, 0)
+    const elements = Array.isArray(doc.elements)
+      ? documentForRow(doc, data).elements
+      : []
+    return { elements, data }
+  } catch {
+    return { elements: [], data: {} }
+  }
+}
+
 /**
  * Complete `<svg>` markup for a label, sized by CSS (no width/height attrs).
- * `{{field}}` values come from `doc.sampleData`; `visibleWhen` is applied the
- * same way exportLabel applies it.
+ * Field values match canvas preview (`buildRowData`); `visibleWhen` is applied
+ * the same way exportLabel applies it.
  */
 export function renderThumbSvg(
   doc: LabelDocument,
-  opts: { background?: string } = {},
+  opts: { background?: string; barcodeHrefs?: Map<string, string> } = {},
 ): string {
   const w = positive(doc?.size?.w, 100)
   const h = positive(doc?.size?.h, 50)
   const background = opts.background ?? '#ffffff'
-
-  let elements: LabelElement[] = []
-  let data: DataRow = {}
-  try {
-    data = { ...(doc.sampleData ?? {}) }
-    elements = Array.isArray(doc.elements) ? documentForRow(doc, data).elements : []
-  } catch {
-    elements = []
-  }
+  const { elements, data } = thumbElements(doc)
 
   const bg =
     background && background !== 'transparent'
       ? rect(0, 0, w, h, `fill="${esc(background)}"`)
       : ''
-  const body = elements.map((el) => drawElement(el, data)).join('')
+  const body = elements
+    .map((el) => drawElement(el, data, doc, opts.barcodeHrefs))
+    .join('')
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${num(w)} ${num(h)}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${esc(doc?.name ?? 'Label')}">${bg}${body}</svg>`
 }
@@ -445,7 +486,48 @@ export function renderThumbSvg(
 /** `encodeURIComponent`, not base64 — keeps unicode text working in Node too. */
 export function thumbDataUri(
   doc: LabelDocument,
-  opts: { background?: string } = {},
+  opts: { background?: string; barcodeHrefs?: Map<string, string> } = {},
 ): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderThumbSvg(doc, opts))}`
+}
+
+/**
+ * Browser gallery thumbs: embed real bwip barcodes (same path as the canvas).
+ * Falls back to the sync stylized SVG when canvas/bwip is unavailable.
+ */
+export async function thumbDataUriAsync(
+  doc: LabelDocument,
+  opts: { background?: string } = {},
+): Promise<string> {
+  if (typeof document === 'undefined') {
+    return thumbDataUri(doc, opts)
+  }
+  const { elements, data } = thumbElements(doc)
+  const barcodeHrefs = new Map<string, string>()
+  await Promise.all(
+    elements.map(async (el) => {
+      if (el.type !== 'barcode') return
+      try {
+        const text = resolveBarcodePayload(
+          el.value ?? '',
+          data,
+          doc,
+          el.symbology,
+        )
+        const url = await renderBarcodeDataUrl({
+          symbology: el.symbology,
+          text,
+          widthPx: Math.max(8, Math.round(el.w * BARCODE_RENDER_PX_PER_MM)),
+          heightPx: Math.max(8, Math.round(el.h * BARCODE_RENDER_PX_PER_MM)),
+          pxPerMm: BARCODE_RENDER_PX_PER_MM,
+          humanReadable: el.humanReadable,
+          fontFamily: el.fontFamily,
+        })
+        barcodeHrefs.set(el.id, url)
+      } catch {
+        /* keep stylized fallback for this element */
+      }
+    }),
+  )
+  return thumbDataUri(doc, { ...opts, barcodeHrefs })
 }

@@ -1,5 +1,5 @@
 import type { BarcodeElement, DataRow, LabelDocument } from '../types/label'
-import { resolveTemplate } from './resolve'
+import { resolveBarcodePayload } from './resolve'
 
 export type PreflightIssue = {
   severity: 'warn' | 'error'
@@ -64,7 +64,7 @@ export function runPreflight(
   for (const el of doc.elements) {
     if (el.type !== 'barcode') continue
 
-    const text = resolveTemplate(el.value, data)
+    const text = resolveBarcodePayload(el.value, data, doc, el.symbology)
     if (!text.trim()) {
       issues.push({
         severity: 'error',

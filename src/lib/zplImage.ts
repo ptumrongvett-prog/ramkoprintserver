@@ -1,64 +1,191 @@
 import type { ImageElement } from '../types/label'
+import { normalizeFontFamily } from './textMetrics'
 import { mmToDots } from './units'
+import { wrapCanvasText } from './wrapText'
+
+/** Convert a filled canvas into a ZPL ^GFA field. */
+export function canvasToZplGfa(
+  x: number,
+  y: number,
+  canvas: HTMLCanvasElement,
+): string {
+  const width = canvas.width
+  const height = canvas.height
+  const ctx = canvas.getContext('2d')
+  if (!ctx || width < 1 || height < 1) return placeholder(x, y)
+
+  const { data } = ctx.getImageData(0, 0, width, height)
+  const bytesPerRow = Math.ceil(width / 8)
+  const total = bytesPerRow * height
+  const bytes = new Uint8Array(total)
+
+  for (let row = 0; row < height; row++) {
+    for (let col = 0; col < width; col++) {
+      const i = (row * width + col) * 4
+      const r = data[i]!
+      const g = data[i + 1]!
+      const b = data[i + 2]!
+      const a = data[i + 3]!
+      // ZPL: bit 1 = black. Threshold with alpha.
+      const lum = (r * 299 + g * 587 + b * 114) / 1000
+      const black = a > 128 && lum < 160
+      if (black) {
+        const byteIndex = row * bytesPerRow + (col >> 3)
+        bytes[byteIndex]! |= 0x80 >> (col & 7)
+      }
+    }
+  }
+
+  let hex = ''
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i]!.toString(16).toUpperCase().padStart(2, '0')
+  }
+
+  return `^FO${x},${y}^GFA,${total},${total},${bytesPerRow},${hex}^FS`
+}
 
 /**
- * Encode a data-URL / URL image as ZPL ^GFA graphic field (1-bit, hex).
- * Returns empty string if the image can't be loaded.
+ * Rasterize a data-URL into a ZPL ^GFA field at an exact dot size.
+ * Stretches to fill `w`×`h` so print matches the designer box.
  */
-export async function imageElementToZpl(
-  el: ImageElement,
-  dpi: number,
+export async function dataUrlToZplGfa(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  src: string,
 ): Promise<string> {
-  if (!el.src) return ''
-
-  const x = Math.round(mmToDots(el.x, dpi))
-  const y = Math.round(mmToDots(el.y, dpi))
-  const w = Math.max(1, Math.round(mmToDots(el.w, dpi)))
-  const h = Math.max(1, Math.round(mmToDots(el.h, dpi)))
-
+  const width = Math.max(1, Math.round(w))
+  const height = Math.max(1, Math.round(h))
   try {
-    const img = await loadImage(el.src)
+    const img = await loadImage(src)
     const canvas = document.createElement('canvas')
-    canvas.width = w
-    canvas.height = h
+    canvas.width = width
+    canvas.height = height
     const ctx = canvas.getContext('2d')
     if (!ctx) return placeholder(x, y)
 
     ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, w, h)
-    ctx.drawImage(img, 0, 0, w, h)
-
-    const { data } = ctx.getImageData(0, 0, w, h)
-    const bytesPerRow = Math.ceil(w / 8)
-    const total = bytesPerRow * h
-    const bytes = new Uint8Array(total)
-
-    for (let row = 0; row < h; row++) {
-      for (let col = 0; col < w; col++) {
-        const i = (row * w + col) * 4
-        const r = data[i]
-        const g = data[i + 1]
-        const b = data[i + 2]
-        const a = data[i + 3]
-        // ZPL: bit 1 = black. Threshold with alpha.
-        const lum = (r * 299 + g * 587 + b * 114) / 1000
-        const black = a > 128 && lum < 160
-        if (black) {
-          const byteIndex = row * bytesPerRow + (col >> 3)
-          bytes[byteIndex] |= 0x80 >> (col & 7)
-        }
-      }
-    }
-
-    let hex = ''
-    for (let i = 0; i < bytes.length; i++) {
-      hex += bytes[i].toString(16).toUpperCase().padStart(2, '0')
-    }
-
-    return `^FO${x},${y}^GFA,${total},${total},${bytesPerRow},${hex}^FS`
+    ctx.fillRect(0, 0, width, height)
+    ctx.imageSmoothingEnabled = false
+    ctx.drawImage(img, 0, 0, width, height)
+    return canvasToZplGfa(x, y, canvas)
   } catch {
     return placeholder(x, y)
   }
+}
+
+export type TextToZplOpts = {
+  x: number
+  y: number
+  w: number
+  h: number
+  text: string
+  /** Font size in printer dots (already scaled). */
+  fontSizeDots: number
+  fontFamily?: string
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  align?: 'left' | 'center' | 'right'
+  color?: string
+}
+
+/**
+ * Paint text with the same browser font stack as the canvas, then emit ^GFA.
+ * Falls back to empty string when Canvas is unavailable (caller uses ^A0).
+ */
+export function textBoxToZplGfa(opts: TextToZplOpts): string {
+  if (typeof document === 'undefined') return ''
+  const text = opts.text
+  if (!text) return ''
+
+  const width = Math.max(1, Math.round(opts.w))
+  const fontPx = Math.max(8, Math.round(opts.fontSizeDots))
+
+  // Measure wrap first so the GFA canvas is tall enough for every line
+  // (designer does not clip wrapped text to the stored box height).
+  const measureCanvas = document.createElement('canvas')
+  const measureCtx = measureCanvas.getContext('2d')
+  if (!measureCtx) return ''
+  const weight = opts.bold ? 'bold' : 'normal'
+  const style = opts.italic ? 'italic' : 'normal'
+  const family = normalizeFontFamily(opts.fontFamily || 'Arial')
+  measureCtx.font = `${style} ${weight} ${fontPx}px ${family}`
+  const lines = wrapCanvasText(
+    (line) => measureCtx.measureText(line).width,
+    text,
+    width,
+  )
+  const lineH = fontPx
+  const height = Math.max(
+    fontPx + 4,
+    Math.round(opts.h),
+    Math.ceil(lines.length * lineH + 2),
+  )
+
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return ''
+
+  // Transparent / white so only glyphs become black bits.
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, width, height)
+  ctx.font = `${style} ${weight} ${fontPx}px ${family}`
+  ctx.fillStyle = opts.color || '#000000'
+  ctx.textBaseline = 'top'
+  ctx.textAlign = opts.align || 'left'
+
+  const tx =
+    opts.align === 'center'
+      ? width / 2
+      : opts.align === 'right'
+        ? width
+        : 0
+  for (let i = 0; i < lines.length; i++) {
+    const ly = i * lineH
+    const line = lines[i]!
+    ctx.fillText(line, tx, ly)
+    if (opts.underline) {
+      const textW = Math.min(ctx.measureText(line).width, width)
+      const left =
+        opts.align === 'center'
+          ? tx - textW / 2
+          : opts.align === 'right'
+            ? tx - textW
+            : tx
+      ctx.strokeStyle = opts.color || '#000000'
+      ctx.lineWidth = Math.max(1, fontPx / 12)
+      ctx.beginPath()
+      ctx.moveTo(left, ly + fontPx + 1)
+      ctx.lineTo(left + textW, ly + fontPx + 1)
+      ctx.stroke()
+    }
+  }
+
+  return canvasToZplGfa(opts.x, opts.y, canvas)
+}
+
+/**
+ * Encode a data-URL / URL image as ZPL ^GFA graphic field (1-bit, hex).
+ * Returns empty string if the image can't be loaded.
+ * `xOffsetDots` shifts the graphic for multi-across columns (same as text/QR).
+ */
+export async function imageElementToZpl(
+  el: ImageElement,
+  dpi: number,
+  xOffsetDots = 0,
+  scale = 1,
+): Promise<string> {
+  if (!el.src) return ''
+
+  const x = Math.round(mmToDots(el.x * scale, dpi)) + xOffsetDots
+  const y = Math.round(mmToDots(el.y * scale, dpi))
+  const w = Math.max(1, Math.round(mmToDots(el.w * scale, dpi)))
+  const h = Math.max(1, Math.round(mmToDots(el.h * scale, dpi)))
+  return dataUrlToZplGfa(x, y, w, h, el.src)
 }
 
 function placeholder(x: number, y: number): string {

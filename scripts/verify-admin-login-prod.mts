@@ -31,7 +31,10 @@ async function waitForLogin(page: Page) {
 /** ensureSeedUsers is async — wait until the rotation stamp is written. */
 async function waitForAdminRotation(page: Page) {
   await page.waitForFunction(
-    () => localStorage.getItem('ramko-track-admin-pw-rotation') === '1',
+    () => {
+      const v = Number(localStorage.getItem('ramko-track-admin-pw-rotation') || '0')
+      return Number.isFinite(v) && v >= 2
+    },
     null,
     { timeout: 15_000 },
   )

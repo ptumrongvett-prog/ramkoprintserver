@@ -25,7 +25,6 @@ import {
   loadTemplateFolders,
 } from './templateLibrary'
 import { getSession, loadUsers } from './accessControl'
-import { loadAllCounters } from './serialCounters'
 import { fetchCloudNext } from './cloudSerials'
 import { counterIdForDoc } from './serial'
 import { stationName } from './relay'
@@ -370,20 +369,7 @@ async function collectSerialRows(
   at: string,
 ): Promise<string[][]> {
   const rows: string[][] = []
-  try {
-    const local = loadAllCounters()
-    for (const [counterId, entry] of Object.entries(local)) {
-      rows.push([
-        snapshotId,
-        at,
-        counterId,
-        'local',
-        String(entry.next ?? ''),
-      ])
-    }
-  } catch {
-    /* ignore */
-  }
+  // Local browser counters are disabled — cloud master only.
 
   // Known Controlled templates → peek cloud next.
   try {

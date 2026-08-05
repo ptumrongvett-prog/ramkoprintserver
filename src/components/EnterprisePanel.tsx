@@ -129,6 +129,8 @@ import { loadPrintLog, type PrintLogEntry } from '../lib/printLog'
 import { sendRawTcp, isTauri } from '../lib/print'
 import { ComplianceTrackPanel } from './ComplianceTrackPanel'
 import { PartsMasterPanel } from './PartsMasterPanel'
+import { OperatorsPanel } from './OperatorsPanel'
+import type { MasterPart } from '../lib/partsMaster'
 
 type Props = {
   doc: LabelDocument
@@ -137,6 +139,8 @@ type Props = {
   onDocChange: (patch: Partial<LabelDocument>) => void
   onErpRows: (rows: DataRow[]) => void
   onApplyBarcodeValue: (value: string) => void
+  /** Put Part # + DESC on the open label. */
+  onUsePart?: (part: MasterPart) => void
   onStatus: (msg: string) => void
   session: AccessSession
   /** Currently open library source (for Controlled heartbeat UI). */
@@ -150,6 +154,7 @@ type GovernView =
   | 'saved'
   | 'data'
   | 'parts'
+  | 'operators'
   | 'compliance'
   | 'advanced'
 
@@ -175,6 +180,11 @@ const VIEWS: { id: GovernView; label: string; blurb: string }[] = [
     blurb: 'Master parts catalog — live editable file on the private relay',
   },
   {
+    id: 'operators',
+    label: 'Print operators',
+    blurb: 'Central print codes — who printed (shared across the LAN)',
+  },
+  {
     id: 'compliance',
     label: 'Compliance',
     blurb: 'UDI, GHS chemical, track & trace',
@@ -191,6 +201,7 @@ function actionLabel(action: string): string {
     print: 'Printed',
     reprint: 'Reprinted',
     save_template: 'Saved',
+    save_as_template: 'Saved as new',
     load_template: 'Opened',
     library_checkin: 'Saved to library',
     library_checkout: 'Opened from library',
@@ -230,6 +241,7 @@ export function EnterprisePanel({
   onDocChange,
   onErpRows,
   onApplyBarcodeValue,
+  onUsePart,
   onStatus,
   session,
   activeSource = null,
@@ -1366,7 +1378,7 @@ export function EnterprisePanel({
               />
               <span>
                 <strong>Shared / open</strong> — anyone can open; no exclusive
-                lock; local serials OK offline
+                lock; serials from cloud
               </span>
             </label>
             <label className="check">
@@ -1827,7 +1839,18 @@ export function EnterprisePanel({
       {view === 'parts' && (
         <section className="govern-card govern-card-flush">
           <h3>Master parts database</h3>
-          <PartsMasterPanel session={session} onStatus={onStatus} />
+          <PartsMasterPanel
+            session={session}
+            onStatus={onStatus}
+            onUsePart={onUsePart}
+          />
+        </section>
+      )}
+
+      {view === 'operators' && (
+        <section className="govern-card govern-card-flush">
+          <h3>Print operators</h3>
+          <OperatorsPanel session={session} onStatus={onStatus} />
         </section>
       )}
 

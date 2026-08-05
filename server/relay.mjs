@@ -19,6 +19,7 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { CentralStore, HttpError } from './store.mjs'
 import { PartsStore, parsePartsTable } from './parts-store.mjs'
+import { OperatorsStore } from './operators-store.mjs'
 import { ResearchLog } from './research-log.mjs'
 import { createSheetsSync } from './sheets-sync.mjs'
 import { sendRawTcp } from './tcp.mjs'
@@ -40,6 +41,7 @@ await researchLog.open().catch((err) => {
 })
 const store = new CentralStore(config.stateFile, { researchLog })
 const partsStore = new PartsStore(config.partsFile)
+const operatorsStore = new OperatorsStore(config.operatorsFile)
 const sheetsSync = createSheetsSync(config.sheetsSync || {})
 
 await store.open({ force: argv.force }).catch((err) => {
@@ -48,6 +50,10 @@ await store.open({ force: argv.force }).catch((err) => {
 })
 await partsStore.open().catch((err) => {
   console.error(`\n  ✗ parts: ${err.message}\n`)
+  process.exit(1)
+})
+await operatorsStore.open().catch((err) => {
+  console.error(`\n  ✗ operators: ${err.message}\n`)
   process.exit(1)
 })
 
@@ -76,6 +82,7 @@ const server = http.createServer((req, res) => {
 server.listen(config.port, config.host, () => {
   const s = store.summary()
   const p = partsStore.summary()
+  const o = operatorsStore.summary()
   console.log(`\nRamko Track relay ${VERSION}`)
   for (const url of listenUrls(config)) console.log(`  ${url}`)
   console.log(`  state    ${s.file}`)
@@ -89,6 +96,9 @@ server.listen(config.port, config.host, () => {
     if (rs.warn) console.warn(`  ! ${rs.message}`)
   })
   console.log(`  parts    ${p.file} (${p.count} row(s))`)
+  console.log(
+    `  operators ${o.file} (${o.active} active / ${o.count} total)`,
+  )
   console.log(`  printers ${config.printers.length} configured (${config.configFile})`)
   if (sheetsSync.enabled) {
     console.log(
@@ -147,6 +157,7 @@ async function handle(req, res) {
         printers: config.printers.length,
         state: store.summary(),
         parts: partsStore.summary(),
+        operators: operatorsStore.summary(),
         research: {
           bytes: research.bytes,
           limitBytes: research.limitBytes,
@@ -164,14 +175,17 @@ async function handle(req, res) {
     case 'GET /printers':
       return send(res, 200, {
         ok: true,
-        printers: config.printers.map(({ id, name, host, port, language, default: isDefault }) => ({
-          id,
-          name,
-          host,
-          port,
-          language,
-          default: Boolean(isDefault),
-        })),
+        printers: config.printers.map(
+          ({ id, name, host, port, language, dpi, default: isDefault }) => ({
+            id,
+            name,
+            host,
+            port,
+            language,
+            dpi: normalizePrinterDpi(dpi),
+            default: Boolean(isDefault),
+          }),
+        ),
       })
 
     case 'POST /print': {
@@ -326,6 +340,25 @@ async function handle(req, res) {
       return
     }
 
+    case 'GET /operators': {
+      const result = await operatorsStore.list()
+      return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'POST /operators': {
+      const body = await readJson(req)
+      const row =
+        body.operator && typeof body.operator === 'object' ? body.operator : body
+      const result = await operatorsStore.create(row, { by: body.by })
+      return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'POST /operators/verify': {
+      const body = await readJson(req)
+      const result = await operatorsStore.verify(body.code)
+      return send(res, 200, { ok: true, ...result })
+    }
+
     case 'GET /parts': {
       const result = await partsStore.list()
       return send(res, 200, { ok: true, ...result })
@@ -382,6 +415,29 @@ async function handle(req, res) {
     }
 
     default: {
+      // /operators/:id
+      const opMatch = url.pathname
+        .replace(/\/+$/, '')
+        .match(/^\/operators\/([^/]+)$/)
+      if (opMatch) {
+        const id = decodeURIComponent(opMatch[1])
+        if (req.method === 'PATCH' || req.method === 'PUT') {
+          const body = await readJson(req)
+          const patch =
+            body.operator && typeof body.operator === 'object'
+              ? body.operator
+              : body
+          const result = await operatorsStore.update(id, patch, {
+            by: body.by,
+          })
+          return send(res, 200, { ok: true, ...result })
+        }
+        if (req.method === 'DELETE') {
+          const result = await operatorsStore.remove(id)
+          return send(res, 200, { ok: true, ...result })
+        }
+      }
+
       // /parts/:id
       const partMatch = url.pathname
         .replace(/\/+$/, '')
@@ -564,6 +620,13 @@ function clampTimeout(ms) {
   return Math.min(Math.max(n, 500), 60000)
 }
 
+/** Shop printers are almost always 203 or 300 (rarely 600). */
+function normalizePrinterDpi(dpi) {
+  const n = Number(dpi)
+  if (n === 300 || n === 600 || n === 203) return n
+  return undefined
+}
+
 function readJson(req) {
   return new Promise((resolve, reject) => {
     let size = 0
@@ -661,6 +724,13 @@ async function loadConfig(args) {
       parsed.partsFile ??
       path.join(path.dirname(stateFile), 'parts-master.json'),
   )
+  const operatorsFile = path.resolve(
+    HERE,
+    args.operators ??
+      process.env.RAMKO_RELAY_OPERATORS ??
+      parsed.operatorsFile ??
+      path.join(path.dirname(stateFile), 'operators.json'),
+  )
   const auditDir = path.resolve(
     HERE,
     args.audit ??
@@ -696,6 +766,7 @@ async function loadConfig(args) {
     configFile,
     stateFile,
     partsFile,
+    operatorsFile,
     auditDir,
     auditKey,
     auditLimitBytes,

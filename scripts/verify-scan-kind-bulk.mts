@@ -43,7 +43,7 @@ async function signInAdmin(page: Page) {
       timeout: 20_000,
     })
     await page.waitForFunction(
-      () => localStorage.getItem('ramko-track-admin-pw-rotation') === '1',
+      () => Number(localStorage.getItem('ramko-track-admin-pw-rotation') || '0') >= 2,
       null,
       { timeout: 15_000 },
     )

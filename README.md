@@ -15,6 +15,7 @@
 | **[BARTENDER-GAP.md](./BARTENDER-GAP.md)** | What’s missing vs BarTender (honest gap list) |
 | **[THERMAL-PRINT.md](./THERMAL-PRINT.md)** | ZPL/TSPL/TCP/USB/PDF + browser print bridge |
 | **[server/README.md](./server/README.md)** | Optional LAN relay — browser printing + shared serial counters |
+| **[SERIALIZATION-ENGINE.md](./SERIALIZATION-ENGINE.md)** | Configurable multi-format label codes (MSSQL profiles + `{{generatedCode}}`) |
 | **Govern tab** (in app) | Roles, library versions, audit, ERP HTTP, automation rules, print queue |
 
 **Repo:** [github.com/JohnCavazos1/Ramko-Track](https://github.com/JohnCavazos1/Ramko-Track)

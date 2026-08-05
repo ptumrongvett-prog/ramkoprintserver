@@ -24,7 +24,11 @@ import {
   DEFAULT_LABEL_FONT_FAMILY,
   labelForSymbology,
 } from '../lib/barcodeCatalog'
-import { isSquareBarcodeSymbology } from '../lib/barcode'
+import {
+  isRetailBarcodeSymbology,
+  isSquareBarcodeSymbology,
+  normalizeRetailBarcodeText,
+} from '../lib/barcode'
 import { DATETIME_FORMAT_PRESETS } from '../lib/datetime'
 import { issuesForElement, runPreflight } from '../lib/preflight'
 import {
@@ -34,6 +38,22 @@ import {
   mmToInch,
   stocksGrouped,
 } from '../lib/zebraStocks'
+import {
+  buildRowData,
+  DEFAULT_SERIAL_PAD,
+  defaultSerialConfig,
+  formatSerialValue,
+} from '../lib/serial'
+import {
+  nextTextRefName,
+  normalizeRefName,
+  RAMKO_QR_FIVE_FIELD,
+  resolveBarcodePayload,
+  suggestComposeFormula,
+  suggestRamkoComposeFormula,
+} from '../lib/resolve'
+import { PartsQuickPickMenu } from './PartsQuickPickMenu'
+import type { MasterPart } from '../lib/partsMaster'
 
 type Props = {
   doc: LabelDocument
@@ -42,6 +62,9 @@ type Props = {
   selection?: LabelElement[]
   /** Bumped when the value field should receive focus (click-to-edit). */
   editFocusKey?: number
+  /** Show label size / sample data / preflight (from context menu or idle). */
+  showDocSettings?: boolean
+  onCloseDocSettings?: () => void
   onDocChange: (patch: Partial<LabelDocument>) => void
   onReplaceDoc: (next: LabelDocument) => void
   onElementChange: (id: string, patch: Partial<LabelElement>) => void
@@ -49,8 +72,12 @@ type Props = {
   onElementsChange?: (patches: ElementPatch[]) => void
   onSampleDataChange: (key: string, value: string) => void
   onSampleDataRemove?: (key: string) => void
+  /** Part# pick → update barcode + DESC together. */
+  onApplyPart?: (part: MasterPart) => void
   onDeleteSelected: () => void
   onOpenBarcodePicker: () => void
+  /** Enter free crop mode for the selected photo (drag a box on the canvas). */
+  onCropImage?: (elementId: string) => void
 }
 
 export function Inspector({
@@ -58,22 +85,30 @@ export function Inspector({
   selected,
   selection,
   editFocusKey = 0,
+  showDocSettings = false,
+  onCloseDocSettings,
   onDocChange,
   onReplaceDoc,
   onElementChange,
   onElementsChange,
   onSampleDataChange,
   onSampleDataRemove,
+  onApplyPart,
   onDeleteSelected,
   onOpenBarcodePicker,
+  onCropImage,
 }: Props) {
   const stockId = doc.stockId ?? matchStockId(doc.size.w, doc.size.h)
   const groups = stocksGrouped()
   const [newSampleKey, setNewSampleKey] = useState('')
   const [scanOpen, setScanOpen] = useState(false)
+  const [partPickMenu, setPartPickMenu] = useState<{
+    x: number
+    y: number
+  } | null>(null)
   const editRef = useRef<HTMLElement>(null)
   const textRef = useRef<HTMLTextAreaElement>(null)
-  const barcodeValueRef = useRef<HTMLInputElement>(null)
+  const barcodeValueRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
   const preflight = useMemo(() => runPreflight(doc, doc.sampleData), [doc])
   const selectedIssues = selected
     ? issuesForElement(preflight, selected.id)
@@ -159,16 +194,91 @@ export function Inspector({
     setNewSampleKey('')
   }
 
+  /** True when the selected text/barcode uses {{serial}} (or the serial field). */
+  function usesSerialToken(value: string): boolean {
+    const field = (doc.serial?.field || 'serial').trim() || 'serial'
+    const re = new RegExp(
+      `\\{\\{\\s*(?:serial|${field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})\\s*\\}\\}`,
+      'i',
+    )
+    return re.test(value)
+  }
+
+  function setSerialDigits(padRaw: number) {
+    const pad = Math.min(12, Math.max(1, Math.floor(padRaw) || DEFAULT_SERIAL_PAD))
+    const serial = doc.serial
+      ? { ...doc.serial, pad, kind: 'numeric' as const }
+      : defaultSerialConfig({ pad })
+    const preview = formatSerialValue(serial, serial.start)
+    onDocChange({
+      serial,
+      sampleData: { ...doc.sampleData, [serial.field]: preview },
+    })
+    onSampleDataChange(serial.field, preview)
+  }
+
+  const serialDigitsControl = (value: string) => {
+    if (!usesSerialToken(value)) return null
+    const pad = doc.serial?.pad ?? DEFAULT_SERIAL_PAD
+    const sample = '0'.repeat(Math.max(0, pad - 1)) + '1'
+    return (
+      <label className="field-stack">
+        Running digits
+        <input
+          className="input"
+          type="number"
+          min={1}
+          max={12}
+          value={pad}
+          title={`How many digits · e.g. ${sample}`}
+          onChange={(e) => setSerialDigits(Number(e.target.value))}
+        />
+        <span className="hint">
+          Never repeats · shows like <strong>{sample}</strong>
+        </span>
+      </label>
+    )
+  }
+
+  /** Pick Part # → Part text + DESC + Customer (and barcode) always follow. */
+  function handlePartPicked(part: MasterPart) {
+    if (onApplyPart) {
+      onApplyPart(part)
+      return
+    }
+    onSampleDataChange('sku', part.part)
+    onSampleDataChange('part', part.part)
+    if (part.description) {
+      onSampleDataChange('product_name', part.description)
+      onSampleDataChange('description', part.description)
+    }
+    if (part.customer) {
+      onSampleDataChange('customer', part.customer)
+      onSampleDataChange('CUSTOMER', part.customer)
+    }
+    if (selected?.type === 'barcode') {
+      const bc = selected as BarcodeElement
+      const isCompose =
+        bc.symbology === 'qrcode' ||
+        bc.symbology === 'datamatrix' ||
+        bc.symbology === 'gs1qrcode'
+      if (isCompose) {
+        if (!bc.value.trim() || bc.value.includes('{{sku}}')) {
+          patchSelected({
+            value: bc.value.trim() ? bc.value : '{{sku}}',
+          })
+        }
+      } else {
+        patchSelected({ value: part.part })
+      }
+    }
+  }
+
   return (
-    <aside className="panel inspector">
+    <aside className={`panel inspector${selected ? '' : ' is-idle'}`}>
+      {selected && (
       <section className="edit-selected" ref={editRef}>
         <h2>Edit selected</h2>
-        {!selected && (
-          <p className="hint">
-            Click a barcode or object on the label (or in the list) to edit it
-            here.
-          </p>
-        )}
 
         {selected && (
           <p className="edit-kind">
@@ -177,8 +287,48 @@ export function Inspector({
               {multi ? `${targets.length} selected` : typeTitle(selected)}
             </strong>
             {multi && ` · ${describeSelection(targets)}`}
+            {selected.refName ? ` · [${normalizeRefName(selected.refName)}]` : ''}
           </p>
         )}
+
+        {selected &&
+          (selected.type === 'text' ||
+            selected.type === 'datetime' ||
+            selected.type === 'barcode') && (
+            <label className="field-stack">
+              Object name
+              <div className="row2">
+                <input
+                  className="input"
+                  value={selected.refName ?? ''}
+                  placeholder="e.g. TEXT1"
+                  onChange={(e) =>
+                    patchSelected({
+                      refName: e.target.value.trim() || undefined,
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  title="Assign next free TEXT#"
+                  onClick={() =>
+                    patchSelected({ refName: nextTextRefName(doc) })
+                  }
+                >
+                  Auto
+                </button>
+              </div>
+              <span className="hint">
+                Use in QR as{' '}
+                <code>
+                  [
+                  {normalizeRefName(selected.refName || 'TEXT1')}
+                  ]
+                </code>
+              </span>
+            </label>
+          )}
 
         {multi && (
           <p className="hint edit-multi-hint">
@@ -272,33 +422,182 @@ export function Inspector({
 
         {selected?.type === 'barcode' && (
           <div className="edit-block">
+            {(() => {
+              const isComposeCode =
+                (selected as BarcodeElement).symbology === 'qrcode' ||
+                (selected as BarcodeElement).symbology === 'datamatrix' ||
+                (selected as BarcodeElement).symbology === 'gs1qrcode'
+              const barcodeValue = shared<string>('value').mixed
+                ? ''
+                : (selected as BarcodeElement).value
+              return (
+                <>
             <label className="field-stack">
-              Barcode data
-              <input
-                ref={barcodeValueRef}
-                className="input"
-                value={
-                  shared<string>('value').mixed
-                    ? ''
-                    : (selected as BarcodeElement).value
-                }
-                placeholder={
-                  shared<string>('value').mixed
-                    ? 'Mixed — type to set all selected'
-                    : '{{sku}} or (01)…'
-                }
-                onChange={(e) =>
-                  patchSelected({ value: e.target.value })
-                }
-              />
+              {isComposeCode ? 'QR formula (type freely)' : 'Barcode data'}
+              {isComposeCode ? (
+                <textarea
+                  ref={barcodeValueRef}
+                  className="textarea"
+                  rows={3}
+                  spellCheck={false}
+                  value={barcodeValue}
+                  placeholder="[PT_NUMBER]:[CODE1][JULIANDATE][RUNNINGNO]-[LOTNUMBER]"
+                  title="Right-click to Load sheet and pick a Part #"
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    setPartPickMenu({ x: e.clientX, y: e.clientY })
+                  }}
+                  onChange={(e) =>
+                    patchSelected({ value: e.target.value })
+                  }
+                />
+              ) : (
+                <input
+                  ref={barcodeValueRef}
+                  className="input"
+                  value={barcodeValue}
+                  placeholder={
+                    shared<string>('value').mixed
+                      ? 'Mixed — type to set all selected'
+                      : '{{sku}} or (01)…'
+                  }
+                  title="Right-click to Load sheet and pick a Part #"
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    setPartPickMenu({ x: e.clientX, y: e.clientY })
+                  }}
+                  onChange={(e) =>
+                    patchSelected({ value: e.target.value })
+                  }
+                  onBlur={(e) => {
+                    const sym = (selected as BarcodeElement).symbology
+                    if (!isRetailBarcodeSymbology(sym)) return
+                    const fixed = normalizeRetailBarcodeText(sym, e.target.value)
+                    if (fixed !== e.target.value) {
+                      patchSelected({ value: fixed })
+                    }
+                  }}
+                />
+              )}
             </label>
+            <p className="hint">
+              Right-click → Load sheet → choose Part # (updates Part # + DESC)
+            </p>
+            {isComposeCode && (
+              <p className="hint">
+                Values in the QR have no spaces. Example scan string:{' '}
+                <code>(P)2100751-00-A:(1T)RMK262150000001-30000252</code>
+                <br />
+                Formula:{' '}
+                <code>
+                  [PT_NUMBER]:[CODE1][JULIANDATE][RUNNINGNO]-[LOTNUMBER]
+                </code>
+              </p>
+            )}
+            {serialDigitsControl(barcodeValue)}
             {appliesHint('value') && (
               <p className="hint">{appliesHint('value')} barcodes.</p>
             )}
-            <p className="hint">
-              Edits update the canvas live. Use {'{{fields}}'} for batch data.
-              Double-click the barcode to change symbology.
-            </p>
+            {!isComposeCode && (
+              <p className="hint">
+                Edits update the canvas live. Use {'{{fields}}'} for batch data.
+                Double-click the barcode to change symbology.
+                {isRetailBarcodeSymbology(
+                  (selected as BarcodeElement).symbology,
+                )
+                  ? ' UPC/EAN last digit is the check digit — invalid values are auto-corrected.'
+                  : ''}
+              </p>
+            )}
+            {isComposeCode ? (
+              <div className="edit-block qr-payload-help">
+                <p className="hint">Insert object</p>
+                <div className="data-field-chips">
+                  {doc.elements
+                    .filter(
+                      (el) =>
+                        el.refName &&
+                        (el.type === 'text' || el.type === 'datetime') &&
+                        el.id !== selected.id,
+                    )
+                    .map((el) => {
+                      const name = normalizeRefName(el.refName!)
+                      return (
+                        <button
+                          key={el.id}
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() =>
+                            patchSelected({
+                              value: `${(selected as BarcodeElement).value}[${name}]`,
+                            })
+                          }
+                        >
+                          [{name}]
+                        </button>
+                      )
+                    })}
+                </div>
+                <div className="stack-btns">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const ramko = suggestRamkoComposeFormula(doc, selected.id)
+                      const formula =
+                        ramko || suggestComposeFormula(doc, selected.id)
+                      if (!formula) return
+                      patchSelected({ value: formula })
+                    }}
+                    disabled={
+                      !suggestRamkoComposeFormula(doc, selected.id) &&
+                      !suggestComposeFormula(doc, selected.id)
+                    }
+                  >
+                    {suggestRamkoComposeFormula(doc, selected.id)
+                      ? 'Ramko QR pattern'
+                      : 'Insert all objects'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      patchSelected({ value: RAMKO_QR_FIVE_FIELD })
+                      if (!doc.serial) {
+                        const serial = defaultSerialConfig()
+                        onDocChange({
+                          serial,
+                          sampleData: {
+                            ...doc.sampleData,
+                            [serial.field]: formatSerialValue(
+                              serial,
+                              serial.start,
+                            ),
+                            lot: doc.sampleData.lot || '30000252',
+                          },
+                        })
+                      }
+                    }}
+                  >
+                    Legacy {'{{fields}}'}
+                  </button>
+                </div>
+                <p className="hint">
+                  Encodes:{' '}
+                  <code>
+                    {resolveBarcodePayload(
+                      (selected as BarcodeElement).value,
+                      buildRowData(doc, undefined, 0),
+                      doc,
+                      (selected as BarcodeElement).symbology,
+                    ) || '—'}
+                  </code>
+                </p>
+              </div>
+            ) : null}
+                </>
+              )
+            })()}
             <p className="hint">
               Type:{' '}
               <strong>
@@ -340,6 +639,22 @@ export function Inspector({
               />
               Show human-readable text
             </label>
+            {Boolean((selected as BarcodeElement).humanReadable) && (
+              <div className="field-stack">
+                <span>
+                  Barcode text font
+                  {shared<string>('fontFamily', asFont).mixed && (
+                    <span className="mixed-tag"> · Mixed</span>
+                  )}
+                </span>
+                <FontPicker
+                  value={resolveFontFamily(
+                    (selected as BarcodeElement).fontFamily,
+                  )}
+                  onChange={(fontFamily) => patchSelected({ fontFamily })}
+                />
+              </div>
+            )}
             {selectedIssues.length > 0 && (
               <ul className="preflight-list">
                 {selectedIssues.map((issue, i) => (
@@ -378,11 +693,24 @@ export function Inspector({
                     ? 'Mixed — type to set all selected'
                     : undefined
                 }
+                title="Right-click to Load sheet and pick a Part #"
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  setPartPickMenu({ x: e.clientX, y: e.clientY })
+                }}
                 onChange={(e) =>
                   patchSelected({ value: e.target.value })
                 }
               />
             </label>
+            <p className="hint">
+              Right-click → Load sheet → choose Part # (updates Part # + DESC)
+            </p>
+            {serialDigitsControl(
+              shared<string>('value').mixed
+                ? ''
+                : (selected as TextElement).value,
+            )}
             {appliesHint('value') && (
               <p className="hint">{appliesHint('value')} text objects.</p>
             )}
@@ -442,12 +770,19 @@ export function Inspector({
                 Italic
               </label>
             </div>
+            <p className="hint">
+              Text always wraps inside the label — nothing can run off the
+              canvas. Resize the box width to control where lines break.
+            </p>
             <label className="check">
               <TriCheckbox
                 state={shared<boolean>('autoFit', asBool)}
                 onChange={(next) => patchSelected({ autoFit: next })}
               />
               Auto-fit text to box
+              <span className="hint">
+                (disabled shop-wide — font size stays as designed)
+              </span>
             </label>
           </div>
         )}
@@ -565,6 +900,13 @@ export function Inspector({
                 <option value="__custom">Custom…</option>
               </select>
             </label>
+            {(selected as DateTimeElement).format === 'YYDDD' ||
+            (selected as DateTimeElement).format === 'JULIAN' ? (
+              <p className="hint">
+                Auto at print · 5 digits (e.g. 1 Jan 2026 → 26001). Day changes
+                at 6:00 AM, not midnight. Leave source field empty.
+              </p>
+            ) : null}
             <label className="field-stack">
               Custom format
               <input
@@ -636,6 +978,15 @@ export function Inspector({
             <p className="hint">
               {(selected as ImageElement).name || 'Image'} — PNG/JPG
             </p>
+            {onCropImage && (selected as ImageElement).src && (
+              <button
+                type="button"
+                className="btn btn-secondary wide"
+                onClick={() => onCropImage(selected.id)}
+              >
+                Crop image…
+              </button>
+            )}
             <label className="btn btn-secondary file-btn wide">
               Replace image…
               <input
@@ -844,19 +1195,31 @@ export function Inspector({
           </details>
         )}
 
-        {selected && (
-          <button
-            type="button"
-            className="btn btn-destructive"
-            onClick={onDeleteSelected}
-          >
-            Delete
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn btn-destructive"
+          onClick={onDeleteSelected}
+        >
+          Delete
+        </button>
       </section>
+      )}
 
+      {showDocSettings && (
+      <>
       <section>
-        <h2>Label size</h2>
+        <div className="inspector-doc-head">
+          <h2>Label size</h2>
+          {onCloseDocSettings && !selected && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onCloseDocSettings}
+            >
+              Close
+            </button>
+          )}
+        </div>
         <label className="field-stack">
           Stock preset
           <select
@@ -1050,6 +1413,22 @@ export function Inspector({
           </ul>
         )}
       </section>
+      </>
+      )}
+      {partPickMenu && (
+        <PartsQuickPickMenu
+          x={partPickMenu.x}
+          y={partPickMenu.y}
+          activePart={
+            doc.sampleData.sku || doc.sampleData.part || undefined
+          }
+          onClose={() => setPartPickMenu(null)}
+          onPick={(part: MasterPart) => {
+            handlePartPicked(part)
+            setPartPickMenu(null)
+          }}
+        />
+      )}
     </aside>
   )
 }

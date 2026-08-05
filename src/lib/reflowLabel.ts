@@ -21,11 +21,21 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n))
 }
 
+export type ClampElementOpts = {
+  /**
+   * Size used only to limit x/y (mm). Text often stores a wide wrap box while
+   * the glyphs are small — using that dead box trapped fields so they could
+   * not move until the user shrunk them first.
+   */
+  positionFootprint?: { w: number; h: number }
+}
+
 /** Keep element box inside the label (mm). */
 export function clampElementToLabel(
   el: LabelElement,
   size: LabelSize,
   margin = 2,
+  opts?: ClampElementOpts,
 ): LabelElement {
   if (isFullBleedBorder(el, size)) {
     return { ...el, x: 0, y: 0, w: size.w, h: size.h }
@@ -35,19 +45,14 @@ export function clampElementToLabel(
   const innerH = Math.max(2, size.h - margin * 2)
   let w = clamp(el.w, 2, innerW)
   let h = clamp(el.h, 2, innerH)
-  const x = clamp(el.x, margin, size.w - margin - w)
-  const y = clamp(el.y, margin, size.h - margin - h)
+  const footW = clamp(opts?.positionFootprint?.w ?? w, 2, innerW)
+  const footH = clamp(opts?.positionFootprint?.h ?? h, 2, innerH)
+  const x = clamp(el.x, margin, size.w - margin - footW)
+  const y = clamp(el.y, margin, size.h - margin - footH)
 
-  let next: LabelElement = { ...el, x, y, w, h }
-
-  if (next.type === 'text' || next.type === 'datetime') {
-    const maxFont = Math.min(h * 0.85, w * 0.35)
-    if (next.fontSize > maxFont && maxFont >= 1.5) {
-      next = { ...next, fontSize: Math.max(1.5, maxFont) }
-    }
-  }
-
-  return next
+  // Do not shrink fontSize from box width — narrow fields (Julian, codes)
+  // are valid and must keep the designed size across save/reopen.
+  return { ...el, x, y, w, h }
 }
 
 function scaleFont(

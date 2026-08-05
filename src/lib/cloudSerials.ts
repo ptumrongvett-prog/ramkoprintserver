@@ -22,6 +22,9 @@ const ALLOCATIONS = 'serialAllocations'
 /** Last successful peeks — preview UI only; print always re-allocates. */
 const peekCache = new Map<string, number>()
 
+/** Fired when a counter’s preview “next” changes (gallery thumbs for every size). */
+export const CLOUD_SERIAL_PEEK_EVENT = 'ramko-cloud-serial-peek'
+
 export type CloudAllocateRequest = {
   counterId: string
   count: number
@@ -50,7 +53,22 @@ export function peekCloudNext(counterId: string): number | null {
 }
 
 export function rememberCloudPeek(counterId: string, next: number): void {
-  peekCache.set(counterId, next)
+  const id = String(counterId || '').trim()
+  if (!id) return
+  const n = Math.floor(Number(next))
+  if (!Number.isFinite(n) || n < 0) return
+  const prev = peekCache.get(id)
+  peekCache.set(id, n)
+  if (prev === n || typeof window === 'undefined') return
+  try {
+    window.dispatchEvent(
+      new CustomEvent(CLOUD_SERIAL_PEEK_EVENT, {
+        detail: { counterId: id, next: n },
+      }),
+    )
+  } catch {
+    /* ignore */
+  }
 }
 
 /** Read current next without allocating (for UI). */
@@ -131,7 +149,13 @@ export async function allocateCloudSerials(
   return { values: result.values, next: result.next, source: 'cloud' }
 }
 
-/** Admin seed / bump the next number (cloud). */
+/**
+ * Gap reserved on cloud after a station prints + saves, so another PC that
+ * still holds a stale local "next" cannot collide on the same barcode.
+ */
+export const CLOUD_STATION_SAVE_PAD = 10
+
+/** Admin seed / force-set the next number (cloud). Prefer bumpCloudSerialAtLeast from stations. */
 export async function setCloudSerial(
   counterId: string,
   next: number,
@@ -153,6 +177,44 @@ export async function setCloudSerial(
   )
   rememberCloudPeek(id, n)
   return n
+}
+
+/**
+ * Ensure cloud `next` is at least `minNext` — never rewinds a higher value.
+ * Used after print/save so concurrent stations cannot clobber each other.
+ */
+export async function bumpCloudSerialAtLeast(
+  counterId: string,
+  minNext: number,
+  by = 'station',
+  db: Firestore = getDb(),
+): Promise<number> {
+  const id = String(counterId || '').trim()
+  if (!id) throw new Error('counterId required')
+  const floor = requirePositiveInt(minNext, 'minNext')
+  const ref = doc(db, COUNTERS, id)
+
+  const applied = await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref)
+    const current = snap.exists()
+      ? requirePositiveInt(snap.data().next ?? 0, 'next')
+      : 0
+    const n = Math.max(floor, current)
+    tx.set(
+      ref,
+      {
+        next: n,
+        updatedAt: serverTimestamp(),
+        lastBy: by,
+        seeded: true,
+      },
+      { merge: true },
+    )
+    return n
+  })
+
+  rememberCloudPeek(id, applied)
+  return applied
 }
 
 /** True when Firestore is reachable (for status UI). */

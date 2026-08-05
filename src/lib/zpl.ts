@@ -7,10 +7,23 @@ import type {
 } from '../types/label'
 import { resolveDateTime } from './datetime'
 import { documentForRow } from './intelligent'
-import { resolveTemplate } from './resolve'
+import { isFullBleedBorder } from './reflowLabel'
+import { resolveBarcodePayload, resolveTemplate } from './resolve'
 import { autoFitFontSize } from './textAutoFit'
 import { mmToDots } from './units'
-import { imageElementToZpl } from './zplImage'
+import { isSquareBarcodeSymbology, renderBarcodeDataUrl } from './barcode'
+import { collapseIdenticalRowRuns } from './printQty'
+import {
+  dataUrlToZplGfa,
+  imageElementToZpl,
+  textBoxToZplGfa,
+} from './zplImage'
+
+/**
+ * Fallback only — when Canvas is unavailable we use Zebra ^A0 (different look).
+ * Prefer rasterized TrueType via textBoxToZplGfa so print matches the screen.
+ */
+const ZPL_FONT_SCALE = 1.55
 
 /** Escape ZPL field data (^FD … ^FS). */
 function fd(text: string): string {
@@ -21,18 +34,65 @@ function dots(mm: number, dpi: number): number {
   return Math.round(mmToDots(mm, dpi))
 }
 
+/** Rough QR module count (incl. quiet) so ^BQ magnification fills the box. */
+function qrSideModules(text: string): number {
+  const len = text.length
+  let modules = 21
+  if (len > 14) modules = 25
+  if (len > 24) modules = 29
+  if (len > 36) modules = 33
+  if (len > 48) modules = 37
+  if (len > 60) modules = 41
+  if (len > 80) modules = 45
+  if (len > 100) modules = 49
+  if (len > 120) modules = 53
+  return modules + 8
+}
+
+/**
+ * Estimate Code-128-family modules (incl. quiet) so ^BY can fill the designer
+ * width. Too-narrow modules (default ^BY2 on a wide box, or ^BY1) smear/fail scan.
+ */
+function estimateCode128Modules(text: string): number {
+  const chars = Math.max(1, text.length)
+  // quiet(10×2) + start + data + check + stop — each symbol ≈ 11 modules
+  return 20 + (chars + 3) * 11
+}
+
+/** Module width in dots (2–10) sized to the element box. */
+function byModuleWidth(widthDots: number, text: string): number {
+  const n = estimateCode128Modules(text)
+  const fitted = Math.floor(Math.max(1, widthDots) / n)
+  return Math.max(2, Math.min(10, fitted || 2))
+}
+
+/** Bar height leaves room for Zebra human-readable text when enabled. */
+function barHeightDots(boxH: number, withText: boolean): number {
+  const h = Math.max(20, boxH)
+  if (!withText) return h
+  // Keep ≥60% for bars so short boxes (e.g. QTY) still scan.
+  const textReserve = Math.max(14, Math.round(h * 0.28))
+  return Math.max(18, h - textReserve)
+}
+
 async function zplForElement(
   el: LabelElement,
   data: DataRow,
   dpi: number,
+  doc: LabelDocument,
+  xOffsetDots = 0,
+  scale = 1,
 ): Promise<string> {
-  const x = dots(el.x, dpi)
-  const y = dots(el.y, dpi)
-  const w = dots(el.w, dpi)
-  const h = dots(el.h, dpi)
+  const x = dots(el.x * scale, dpi) + xOffsetDots
+  const y = dots(el.y * scale, dpi)
+  const w = dots(el.w * scale, dpi)
+  const h = dots(el.h * scale, dpi)
 
-  if (el.type === 'text') {
-    const text = resolveTemplate(el.value, data)
+  if (el.type === 'text' || el.type === 'datetime') {
+    const text =
+      el.type === 'datetime'
+        ? resolveDateTime(el, data)
+        : resolveTemplate(el.value, data)
     const sizeMm = el.autoFit
       ? autoFitFontSize({
           text,
@@ -43,25 +103,28 @@ async function zplForElement(
           bold: el.bold,
         })
       : el.fontSize
-    const fontH = Math.max(10, dots(sizeMm, dpi))
-    const fontW = Math.round(fontH * 0.6)
-    return `^FO${x},${y}^A0N,${fontH},${fontW}^FD${fd(text)}^FS`
-  }
-
-  if (el.type === 'datetime') {
-    const text = resolveDateTime(el, data)
-    const sizeMm = el.autoFit
-      ? autoFitFontSize({
-          text,
-          maxW: el.w,
-          maxH: el.h,
-          preferred: el.fontSize,
-          minSize: el.minFontSize ?? 1.2,
-          bold: el.bold,
-        })
-      : el.fontSize
-    const fontH = Math.max(10, dots(sizeMm, dpi))
-    const fontW = Math.round(fontH * 0.6)
+    const fontDots = Math.max(8, dots(sizeMm * scale, dpi))
+    // Shop rule: always wrap inside the label stock.
+    const labelRemain = dots((doc.size.w - el.x - 1) * scale, dpi)
+    const wrapW = Math.max(fontDots, Math.min(w, labelRemain))
+    const graphic = textBoxToZplGfa({
+      x,
+      y,
+      w: wrapW,
+      h: Math.max(Math.round(fontDots * 1.25), h),
+      text,
+      fontSizeDots: fontDots,
+      fontFamily: el.fontFamily,
+      bold: el.bold,
+      italic: el.italic,
+      underline: el.underline,
+      align: el.align,
+      color: el.color,
+    })
+    if (graphic) return graphic
+    // No Canvas (rare) — Zebra built-in font, will not match screen fonts.
+    const fontH = Math.max(10, Math.round(fontDots * ZPL_FONT_SCALE))
+    const fontW = Math.round(fontH * (el.bold ? 0.65 : 0.58))
     return `^FO${x},${y}^A0N,${fontH},${fontW}^FD${fd(text)}^FS`
   }
 
@@ -88,8 +151,16 @@ async function zplForElement(
         `^FO${x},${y + r * rowH}^GB${Math.max(1, w)},${th},${th}^FS`,
       )
     }
-    const fontH = Math.max(8, dots(el.fontSize, dpi))
-    const headH = Math.max(8, dots(el.headerFontSize ?? el.fontSize, dpi))
+    const fontH = Math.max(
+      8,
+      Math.round(dots(el.fontSize * scale, dpi) * ZPL_FONT_SCALE),
+    )
+    const headH = Math.max(
+      8,
+      Math.round(
+        dots((el.headerFontSize ?? el.fontSize) * scale, dpi) * ZPL_FONT_SCALE,
+      ),
+    )
     for (let r = 0; r < totalRows; r++) {
       for (let c = 0; c < nCols; c++) {
         const cell =
@@ -119,6 +190,8 @@ async function zplForElement(
   }
 
   if (el.type === 'rect') {
+    // Design chrome — full-label outline is for the canvas, not the stock.
+    if (isFullBleedBorder(el, doc.size)) return ''
     const thickness = Math.max(1, dots(el.strokeWidth ?? 0.3, dpi))
     return `^FO${x},${y}^GB${Math.max(1, w)},${Math.max(1, h)},${thickness}^FS`
   }
@@ -129,95 +202,157 @@ async function zplForElement(
   }
 
   if (el.type === 'barcode') {
-    return zplBarcode(el, data, x, y, w, h)
+    return zplBarcode(el, data, x, y, w, h, doc)
   }
 
   if (el.type === 'image') {
-    return imageElementToZpl(el, dpi)
+    return imageElementToZpl(el, dpi, xOffsetDots, scale)
   }
 
   return ''
 }
 
-/** Map designer symbology → native ZPL barcode command (fallback ^BC). */
-function zplBarcode(
+/**
+ * Map designer symbology → ZPL.
+ * Prefer rasterizing to ^GFA at the exact designer box (same bwip render as the
+ * canvas) so print matches the screen. Native ^BC/^BQ is fallback only.
+ */
+async function zplBarcode(
   el: BarcodeElement,
   data: DataRow,
   x: number,
   y: number,
   w: number,
   h: number,
-): string {
-  const text = resolveTemplate(el.value, data)
-  const showText = el.humanReadable ? 'Y' : 'N'
+  doc: LabelDocument,
+): Promise<string> {
+  const text = resolveBarcodePayload(el.value, data, doc, el.symbology)
+  const withHr = Boolean(el.humanReadable)
+  const showText = withHr ? 'Y' : 'N'
   const height = Math.max(20, h)
+  const barH = barHeightDots(height, withHr)
   const t = fd(text)
+  const by = `^BY${byModuleWidth(w, text)},3,${barH}`
+  const square = isSquareBarcodeSymbology(el.symbology)
+  const boxW = square ? Math.max(24, Math.min(w, h)) : Math.max(8, w)
+  const boxH = square ? boxW : Math.max(8, h)
+
+  // Same bitmap path as the designer / print preview → WYSIWYG.
+  if (typeof document !== 'undefined' && text) {
+    try {
+      const dpi = doc.dpi || 203
+      const url = await renderBarcodeDataUrl({
+        symbology: el.symbology,
+        text,
+        widthPx: boxW,
+        heightPx: boxH,
+        pxPerMm: dpi / 25.4,
+        humanReadable: square ? false : withHr,
+        fontFamily: el.fontFamily,
+      })
+      return await dataUrlToZplGfa(x, y, boxW, boxH, url)
+    } catch {
+      /* fall through to native commands */
+    }
+  }
 
   switch (el.symbology as BarcodeSymbology) {
     case 'qrcode':
     case 'gs1qrcode': {
-      const mag = Math.max(2, Math.min(10, Math.round(w / 40)))
+      const modules = qrSideModules(t)
+      const mag = Math.max(
+        1,
+        Math.min(10, Math.round(boxW / modules) || 1),
+      )
       return `^FO${x},${y}^BQN,2,${mag}^FDQA,${t}^FS`
+    }
+    case 'azteccode': {
+      const mag = Math.max(1, Math.min(10, Math.round(boxW / 50)))
+      return `^FO${x},${y}^B0N,${mag},N,0^FD${t}^FS`
     }
     case 'datamatrix':
     case 'gs1datamatrix':
     case 'hibcdatamatrix': {
-      const module = Math.max(2, Math.min(20, Math.round(Math.min(w, h) / 24)))
+      const module = Math.max(2, Math.min(20, Math.round(boxW / 24)))
       return `^FO${x},${y}^BXN,${module},200^FD${t}^FS`
     }
     case 'pdf417': {
       return `^FO${x},${y}^B7N,${Math.max(2, Math.round(h / 20))},5,5,21,N^FD${t}^FS`
     }
-    case 'azteccode': {
-      const mag = Math.max(1, Math.min(10, Math.round(w / 50)))
-      return `^FO${x},${y}^B0N,${mag},N,0^FD${t}^FS`
-    }
     case 'maxicode':
       return `^FO${x},${y}^BD4^FD${t}^FS`
     case 'ean13':
-      return `^FO${x},${y}^BEN,${height},${showText},N^FD${t}^FS`
+      return `${by}^FO${x},${y}^BEN,${barH},${showText},N^FD${t}^FS`
     case 'ean8':
-      return `^FO${x},${y}^B8N,${height},${showText},N^FD${t}^FS`
+      return `${by}^FO${x},${y}^B8N,${barH},${showText},N^FD${t}^FS`
     case 'upca':
-      return `^FO${x},${y}^BUN,${height},${showText},N^FD${t}^FS`
+      return `${by}^FO${x},${y}^BUN,${barH},${showText},N^FD${t}^FS`
     case 'upce':
-      return `^FO${x},${y}^B9N,${height},${showText},N^FD${t}^FS`
+      return `${by}^FO${x},${y}^B9N,${barH},${showText},N^FD${t}^FS`
     case 'code39':
     case 'code32':
-      return `^FO${x},${y}^B3N,N,${height},${showText},N^FD${t}^FS`
+      return `${by}^FO${x},${y}^B3N,N,${barH},${showText},N^FD${t}^FS`
     case 'code93':
-      return `^FO${x},${y}^BAN,${height},${showText},N,N^FD${t}^FS`
+      return `${by}^FO${x},${y}^BAN,${barH},${showText},N,N^FD${t}^FS`
     case 'itf14':
     case 'interleaved2of5':
-      // ^B2 = Interleaved 2 of 5 (ITF-14 is interleaved; ^BI is Industrial)
-      return `^FO${x},${y}^B2N,${height},${showText},N,N^FD${t}^FS`
+      return `${by}^FO${x},${y}^B2N,${barH},${showText},N,N^FD${t}^FS`
     case 'codabar':
-      return `^FO${x},${y}^BKN,N,${height},${showText},N,A,A^FD${t}^FS`
+      return `${by}^FO${x},${y}^BKN,N,${barH},${showText},N,A,A^FD${t}^FS`
     case 'msi':
-      return `^FO${x},${y}^BMN,B,${height},${showText},N,N^FD${t}^FS`
+      return `${by}^FO${x},${y}^BMN,B,${barH},${showText},N,N^FD${t}^FS`
     case 'postnet':
-      return `^FO${x},${y}^BZN,${height},${showText},N,0^FD${t}^FS`
+      return `${by}^FO${x},${y}^BZN,${barH},${showText},N,0^FD${t}^FS`
     case 'planet':
-      return `^FO${x},${y}^BZN,${height},${showText},N,1^FD${t}^FS`
+      return `${by}^FO${x},${y}^BZN,${barH},${showText},N,1^FD${t}^FS`
     case 'onecode':
-      return `^FO${x},${y}^BZN,${height},${showText},N,3^FD${t}^FS`
+      return `${by}^FO${x},${y}^BZN,${barH},${showText},N,3^FD${t}^FS`
     case 'gs1-128':
     case 'hibccode128':
-      return `^FO${x},${y}^BCN,${height},${showText},N,N^FD>;${t}^FS`
+      return `${by}^FO${x},${y}^BCN,${barH},${showText},N,N^FD>;${t}^FS`
     case 'code128':
-    case 'royalmail':
-    case 'auspost':
-    case 'kix':
-    case 'japanpost':
-    case 'databaromni':
-    case 'databarstacked':
-    case 'databartruncated':
-    case 'databarexpanded':
-    case 'databarlimited':
-    case 'pharmacode':
     default:
-      // No native ZPL equivalent → Code 128 of the resolved text.
-      return `^FO${x},${y}^BCN,${height},${showText},N,N^FD${t}^FS`
+      return `${by}^FO${x},${y}^BCN,${barH},${showText},N,N^FD${t}^FS`
+  }
+}
+
+export type ZplLayoutOptions = {
+  /** Shift every field to the right (mm) — used for multi-across columns. */
+  xOffsetMm?: number
+  /** Override ^PW width (mm). Defaults to the single-label width. */
+  printWidthMm?: number
+  /** Enlarge content vs design (1 = 100%). Does not change ^PW / column pitch. */
+  printScale?: number
+  /** Identical copies — Zebra reprints the format (avoids huge payloads). */
+  printQuantity?: number
+}
+
+function withPrintQuantity(zpl: string, qty: number): string {
+  const n = Math.max(1, Math.floor(qty))
+  if (n <= 1) return zpl
+  return zpl.replace(/\^XZ\s*$/m, `^PQ${n},0,1,Y\n^XZ`)
+}
+
+/** Body fields for one label cell (no ^XA/^XZ). */
+async function documentToZplBody(
+  doc: LabelDocument,
+  data: DataRow,
+  opts: ZplLayoutOptions = {},
+): Promise<{ body: string; dpi: number; ll: number; labelW: number }> {
+  const filtered = documentForRow(doc, data)
+  const dpi = filtered.dpi === 600 ? 600 : filtered.dpi === 300 ? 300 : 203
+  const xOff = dots(opts.xOffsetMm ?? 0, dpi)
+  const scale = Math.max(0.8, Math.min(2, opts.printScale ?? 1))
+  const parts = await Promise.all(
+    filtered.elements.map((el) =>
+      zplForElement(el, data, dpi, filtered, xOff, scale),
+    ),
+  )
+  return {
+    body: parts.filter(Boolean).join('\n'),
+    dpi,
+    ll: dots(filtered.size.h, dpi),
+    labelW: filtered.size.w,
   }
 }
 
@@ -225,25 +360,81 @@ function zplBarcode(
 export async function documentToZpl(
   doc: LabelDocument,
   data: DataRow,
+  opts: ZplLayoutOptions = {},
 ): Promise<string> {
-  const filtered = documentForRow(doc, data)
-  const dpi = filtered.dpi === 600 ? 600 : filtered.dpi === 300 ? 300 : 203
-  const pw = dots(filtered.size.w, dpi)
-  const ll = dots(filtered.size.h, dpi)
-
-  const parts = await Promise.all(
-    filtered.elements.map((el) => zplForElement(el, data, dpi)),
+  const { body, dpi, ll, labelW } = await documentToZplBody(doc, data, opts)
+  const pw = dots(opts.printWidthMm ?? labelW, dpi)
+  const zpl = [`^XA`, `^PW${pw}`, `^LL${ll}`, `^LH0,0`, body, `^XZ`].join(
+    '\n',
   )
-  const body = parts.filter(Boolean).join('\n')
-
-  return [`^XA`, `^PW${pw}`, `^LL${ll}`, `^LH0,0`, body, `^XZ`].join('\n')
+  return withPrintQuantity(zpl, opts.printQuantity ?? 1)
 }
 
-/** Many rows → concatenated ZPL jobs. */
+export type BatchZplOptions = {
+  /** Labels side-by-side across the web (1–4). */
+  labelsAcross?: number
+  /** Gap between columns (mm). */
+  columnGapMm?: number
+  /**
+   * When the last row has empty right columns, copy the last row into them
+   * so both left and right print (same data). Default true.
+   */
+  fillAcross?: boolean
+  /** Content scale vs design (1 = 100%). */
+  printScale?: number
+}
+
+/** Many rows → ZPL jobs; packs `labelsAcross` cells into each ^XA. */
 export async function batchToZpl(
   doc: LabelDocument,
   rows: DataRow[],
+  opts: BatchZplOptions = {},
 ): Promise<string> {
-  const jobs = await Promise.all(rows.map((row) => documentToZpl(doc, row)))
+  const across = Math.max(1, Math.min(4, Math.round(opts.labelsAcross ?? 1)))
+  const gap = Math.max(0, opts.columnGapMm ?? 2)
+  const fill = opts.fillAcross !== false
+  const printScale = Math.max(0.8, Math.min(2, opts.printScale ?? 1))
+
+  if (rows.length === 0) return ''
+
+  // Same data × N copies → one ^XA + ^PQ (printer repeats; browser stays responsive).
+  if (across === 1) {
+    const runs = collapseIdenticalRowRuns(rows)
+    const jobs = await Promise.all(
+      runs.map(({ row, qty }) =>
+        documentToZpl(doc, row, { printScale, printQuantity: qty }),
+      ),
+    )
+    return jobs.join('\n')
+  }
+
+  const jobs: string[] = []
+  for (let i = 0; i < rows.length; i += across) {
+    let chunk = rows.slice(i, i + across)
+    if (fill && chunk.length < across) {
+      const pad = chunk[chunk.length - 1] ?? rows[rows.length - 1]
+      chunk = [...chunk, ...Array.from({ length: across - chunk.length }, () => pad)]
+    }
+    const printWidthMm = across * doc.size.w + (across - 1) * gap
+    const cells = await Promise.all(
+      chunk.map((row, col) =>
+        documentToZplBody(doc, row, {
+          xOffsetMm: col * (doc.size.w + gap),
+          printWidthMm,
+          printScale,
+        }),
+      ),
+    )
+    const dpi = cells[0]?.dpi ?? 203
+    const ll = cells[0]?.ll ?? dots(doc.size.h, dpi)
+    const pw = dots(printWidthMm, dpi)
+    const body = cells
+      .map((c) => c.body)
+      .filter(Boolean)
+      .join('\n')
+    jobs.push(
+      [`^XA`, `^PW${pw}`, `^LL${ll}`, `^LH0,0`, body, `^XZ`].join('\n'),
+    )
+  }
   return jobs.join('\n')
 }

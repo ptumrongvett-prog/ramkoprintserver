@@ -19,11 +19,13 @@ import { can, type AccessSession } from '../lib/accessControl'
 type Props = {
   session: AccessSession
   onStatus: (msg: string) => void
+  /** Click / Use on label — fill Part # + DESC on the open design. */
+  onUsePart?: (part: MasterPart) => void
 }
 
 const POLL_MS = 30_000
 
-export function PartsMasterPanel({ session, onStatus }: Props) {
+export function PartsMasterPanel({ session, onStatus, onUsePart }: Props) {
   const allowed = can(session, 'parts')
   const [cfg, setCfg] = useState<RelayConfig>(() => loadRelayConfig())
   const [parts, setParts] = useState<MasterPart[]>([])
@@ -413,7 +415,20 @@ export function PartsMasterPanel({ session, onStatus }: Props) {
                     aria-label={`Customer for ${row.part}`}
                   />
                 </td>
-                <td>
+                <td className="parts-master-row-actions">
+                  {onUsePart && (
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => {
+                        onUsePart(row)
+                        onStatus(`Part ${row.part} → label`)
+                      }}
+                      title="Put Part # and DESC on the open label"
+                    >
+                      Use
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-subtle btn-sm"

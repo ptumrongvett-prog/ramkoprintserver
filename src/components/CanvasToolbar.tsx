@@ -15,6 +15,8 @@ type Props = {
   zoomMax: boolean
   snapOn: boolean
   gridOn: boolean
+  /** Quiet chrome: undo / zoom / selection only — tools live on right-click. */
+  compact?: boolean
   onUndo: () => void
   onRedo: () => void
   onZoomOut: () => void
@@ -51,6 +53,7 @@ export function CanvasToolbar({
   zoomMax,
   snapOn,
   gridOn,
+  compact = false,
   onUndo,
   onRedo,
   onZoomOut,
@@ -71,67 +74,73 @@ export function CanvasToolbar({
   onToggleGrid,
 }: Props) {
   return (
-    <div className="canvas-toolbar" role="toolbar" aria-label="Label tools">
-      <div className="toolbar-cluster">
-        <button
-          type="button"
-          className="mini-btn mini-btn-primary"
-          onClick={onAddBarcode}
-          title="Add Code 128 barcode (same as text/box)"
-        >
-          + Barcode
-        </button>
-        <button type="button" className="mini-btn" onClick={() => onAdd('text')}>
-          + Text
-        </button>
-        <button type="button" className="mini-btn" onClick={() => onAdd('rect')}>
-          + Box
-        </button>
-        <button
-          type="button"
-          className="mini-btn"
-          onClick={() => onAdd('image')}
-        >
-          + Image
-        </button>
-        <button type="button" className="mini-btn" onClick={() => onAdd('table')}>
-          + Table
-        </button>
-        <button type="button" className="mini-btn" onClick={() => onAdd('rfid')}>
-          + RFID
-        </button>
-        {onScan && (
+    <div
+      className={`canvas-toolbar${compact ? ' is-compact' : ''}`}
+      role="toolbar"
+      aria-label="Label tools"
+    >
+      {!compact && (
+        <div className="toolbar-cluster">
+          <button
+            type="button"
+            className="mini-btn mini-btn-primary"
+            onClick={onAddBarcode}
+            title="Add Code 128 barcode (same as text/box)"
+          >
+            + Barcode
+          </button>
+          <button type="button" className="mini-btn" onClick={() => onAdd('text')}>
+            + Text
+          </button>
+          <button type="button" className="mini-btn" onClick={() => onAdd('rect')}>
+            + Box
+          </button>
           <button
             type="button"
             className="mini-btn"
-            onClick={onScan}
-            title="Scan a barcode photo — OCR digits if decode fails, then place as text or barcode"
+            onClick={() => onAdd('image')}
           >
-            Scan / OCR…
+            + Image
           </button>
-        )}
-        {onConvertImage && (
-          <button
-            type="button"
-            className="mini-btn"
-            disabled={!canConvertImage}
-            onClick={onConvertImage}
-            title="Convert a selected or clipboard image with Smart OCR (pick text/barcodes to place)"
-          >
-            Convert image…
+          <button type="button" className="mini-btn" onClick={() => onAdd('table')}>
+            + Table
           </button>
-        )}
-        {onPickBarcodeType && (
-          <button
-            type="button"
-            className="mini-btn"
-            onClick={onPickBarcodeType}
-            title="Choose barcode / QR symbology"
-          >
-            Barcode type…
+          <button type="button" className="mini-btn" onClick={() => onAdd('rfid')}>
+            + RFID
           </button>
-        )}
-      </div>
+          {onScan && (
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={onScan}
+              title="Scan a barcode photo — OCR digits if decode fails, then place as text or barcode"
+            >
+              Scan / OCR…
+            </button>
+          )}
+          {onConvertImage && (
+            <button
+              type="button"
+              className="mini-btn"
+              disabled={!canConvertImage}
+              onClick={onConvertImage}
+              title="Convert a selected or clipboard image with Smart OCR (pick text/barcodes to place)"
+            >
+              Convert image…
+            </button>
+          )}
+          {onPickBarcodeType && (
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={onPickBarcodeType}
+              title="Choose barcode / QR symbology"
+            >
+              Barcode type…
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="toolbar-cluster">
         <div className="undo-group">
@@ -180,25 +189,29 @@ export function CanvasToolbar({
             +
           </button>
         </div>
-        <button
-          type="button"
-          className="mini-btn"
-          aria-pressed={snapOn}
-          onClick={onToggleSnap}
-        >
-          Snap {snapOn ? 'On' : 'Off'}
-        </button>
-        <button
-          type="button"
-          className="mini-btn"
-          aria-pressed={gridOn}
-          onClick={onToggleGrid}
-        >
-          Grid {gridOn ? 'On' : 'Off'}
-        </button>
+        {!compact && (
+          <>
+            <button
+              type="button"
+              className="mini-btn"
+              aria-pressed={snapOn}
+              onClick={onToggleSnap}
+            >
+              Snap {snapOn ? 'On' : 'Off'}
+            </button>
+            <button
+              type="button"
+              className="mini-btn"
+              aria-pressed={gridOn}
+              onClick={onToggleGrid}
+            >
+              Grid {gridOn ? 'On' : 'Off'}
+            </button>
+          </>
+        )}
       </div>
 
-      {multiSelect && onAlign && (
+      {!compact && multiSelect && onAlign && (
         <div className="toolbar-cluster" aria-label="Align selection">
           {(
             [
@@ -234,60 +247,64 @@ export function CanvasToolbar({
         ) : (
           <span
             className="selection-pill muted"
-            title="Marquee: drag empty area · Shift+click / Shift+marquee to add · ⌘A select all"
+            title="Right-click the canvas for tools · Marquee: drag empty area · ⌘A select all"
           >
-            Drag empty · Shift+click · ⌘A
+            {compact ? 'Right-click for tools' : 'Drag empty · Shift+click · ⌘A'}
           </span>
         )}
-        {onCopy && (
-          <button
-            type="button"
-            className="mini-btn"
-            disabled={!hasSelection}
-            onClick={onCopy}
-            title="Copy (⌘C) — works for images and other assets"
-          >
-            Copy
-          </button>
+        {!compact && (
+          <>
+            {onCopy && (
+              <button
+                type="button"
+                className="mini-btn"
+                disabled={!hasSelection}
+                onClick={onCopy}
+                title="Copy (⌘C) — works for images and other assets"
+              >
+                Copy
+              </button>
+            )}
+            {onCut && (
+              <button
+                type="button"
+                className="mini-btn"
+                disabled={!hasSelection}
+                onClick={onCut}
+                title="Cut (⌘X) — copy then delete"
+              >
+                Cut
+              </button>
+            )}
+            <button
+              type="button"
+              className="mini-btn"
+              disabled={!hasSelection}
+              onClick={onDuplicate}
+              title="Duplicate (⌘D)"
+            >
+              Duplicate
+            </button>
+            <button
+              type="button"
+              className="mini-btn"
+              disabled={!hasClipboard}
+              onClick={onPaste}
+              title="Paste (⌘V)"
+            >
+              Paste
+            </button>
+            <button
+              type="button"
+              className="mini-btn danger"
+              disabled={!hasSelection}
+              onClick={onDelete}
+              title="Delete (⌫)"
+            >
+              Delete
+            </button>
+          </>
         )}
-        {onCut && (
-          <button
-            type="button"
-            className="mini-btn"
-            disabled={!hasSelection}
-            onClick={onCut}
-            title="Cut (⌘X) — copy then delete"
-          >
-            Cut
-          </button>
-        )}
-        <button
-          type="button"
-          className="mini-btn"
-          disabled={!hasSelection}
-          onClick={onDuplicate}
-          title="Duplicate (⌘D)"
-        >
-          Duplicate
-        </button>
-        <button
-          type="button"
-          className="mini-btn"
-          disabled={!hasClipboard}
-          onClick={onPaste}
-          title="Paste (⌘V)"
-        >
-          Paste
-        </button>
-        <button
-          type="button"
-          className="mini-btn danger"
-          disabled={!hasSelection}
-          onClick={onDelete}
-          title="Delete (⌫)"
-        >
-          Delete
-        </button>
       </div>
     </div>
   )

@@ -7,7 +7,9 @@ import type {
 } from '../types/label'
 import { resolveDateTime } from './datetime'
 import { documentForRow } from './intelligent'
-import { resolveTemplate } from './resolve'
+import { isFullBleedBorder } from './reflowLabel'
+import { resolveBarcodePayload, resolveTemplate } from './resolve'
+import { collapseIdenticalRowRuns } from './printQty'
 import { mmToDots } from './units'
 
 /** Escape TSPL text / barcode data. */
@@ -69,8 +71,10 @@ function tsplForElement(
   el: LabelElement,
   data: DataRow,
   dpi: number,
+  doc: LabelDocument,
+  xOffsetDots = 0,
 ): string {
-  const x = dots(el.x, dpi)
+  const x = dots(el.x, dpi) + xOffsetDots
   const y = dots(el.y, dpi)
   const w = dots(el.w, dpi)
   const h = dots(el.h, dpi)
@@ -85,6 +89,7 @@ function tsplForElement(
   }
 
   if (el.type === 'rect') {
+    if (isFullBleedBorder(el, doc.size)) return ''
     const t = Math.max(1, dots(el.strokeWidth ?? 0.3, dpi))
     return `BOX ${x},${y},${x + Math.max(1, w)},${y + Math.max(1, h)},${t}`
   }
@@ -95,7 +100,7 @@ function tsplForElement(
   }
 
   if (el.type === 'barcode') {
-    return tsplBarcode(el, data, x, y, w, h)
+    return tsplBarcode(el, data, x, y, w, h, doc)
   }
 
   // Images: skip in TSPL v1 (use ZPL ^GFA path for graphics)
@@ -109,8 +114,9 @@ function tsplBarcode(
   y: number,
   w: number,
   h: number,
+  doc: LabelDocument,
 ): string {
-  const text = resolveTemplate(el.value, data)
+  const text = resolveBarcodePayload(el.value, data, doc, el.symbology)
   const t = td(text)
   const show = el.humanReadable ? 1 : 0
   const height = Math.max(20, h)
@@ -142,19 +148,35 @@ function tsplBarcode(
   return `BARCODE ${x},${y},"${typeName}",${height},${show},0,${narrow},${wide},"${t}"`
 }
 
+export type TsplLayoutOptions = {
+  xOffsetMm?: number
+  printWidthMm?: number
+  /** Identical copies — TSPL PRINT set count. */
+  printQuantity?: number
+}
+
+export type BatchTsplOptions = {
+  labelsAcross?: number
+  columnGapMm?: number
+  fillAcross?: boolean
+}
+
 /** One label → one TSPL job (SIZE / GAP / CLS / … / PRINT). */
 export function documentToTspl(
   doc: LabelDocument,
   data: DataRow,
+  opts: TsplLayoutOptions = {},
 ): string {
   const filtered = documentForRow(doc, data)
   const dpi = filtered.dpi === 600 ? 600 : filtered.dpi === 300 ? 300 : 203
-  // TSPL SIZE is in inches (or mm with unit) — use mm for precision
-  const wMm = Math.round(filtered.size.w * 100) / 100
+  const wMm =
+    Math.round((opts.printWidthMm ?? filtered.size.w) * 100) / 100
   const hMm = Math.round(filtered.size.h * 100) / 100
+  const xOff = dots(opts.xOffsetMm ?? 0, dpi)
+  const qty = Math.max(1, Math.floor(opts.printQuantity ?? 1))
 
   const body = filtered.elements
-    .map((el) => tsplForElement(el, data, dpi))
+    .map((el) => tsplForElement(el, data, dpi, filtered, xOff))
     .filter(Boolean)
     .join('\n')
 
@@ -165,11 +187,63 @@ export function documentToTspl(
     `REFERENCE 0,0`,
     `CLS`,
     body,
-    `PRINT 1,1`,
+    `PRINT ${qty},1`,
   ].join('\n')
 }
 
-/** Many rows → concatenated TSPL jobs. */
-export function batchToTspl(doc: LabelDocument, rows: DataRow[]): string {
-  return rows.map((row) => documentToTspl(doc, row)).join('\n')
+/** Many rows → TSPL jobs; packs `labelsAcross` cells into each PRINT. */
+export function batchToTspl(
+  doc: LabelDocument,
+  rows: DataRow[],
+  opts: BatchTsplOptions = {},
+): string {
+  const across = Math.max(1, Math.min(4, Math.round(opts.labelsAcross ?? 1)))
+  const gap = Math.max(0, opts.columnGapMm ?? 2)
+  const fill = opts.fillAcross !== false
+
+  if (rows.length === 0) return ''
+
+  if (across === 1) {
+    return collapseIdenticalRowRuns(rows)
+      .map(({ row, qty }) =>
+        documentToTspl(doc, row, { printQuantity: qty }),
+      )
+      .join('\n')
+  }
+
+  const jobs: string[] = []
+  for (let i = 0; i < rows.length; i += across) {
+    let chunk = rows.slice(i, i + across)
+    if (fill && chunk.length < across) {
+      const pad = chunk[chunk.length - 1] ?? rows[rows.length - 1]
+      chunk = [
+        ...chunk,
+        ...Array.from({ length: across - chunk.length }, () => pad),
+      ]
+    }
+    const printWidthMm = across * doc.size.w + (across - 1) * gap
+    const dpi = doc.dpi === 600 ? 600 : doc.dpi === 300 ? 300 : 203
+    const hMm = Math.round(doc.size.h * 100) / 100
+    const wMm = Math.round(printWidthMm * 100) / 100
+    const bodies = chunk.map((row, col) => {
+      const filtered = documentForRow(doc, row)
+      const xOff = dots(col * (doc.size.w + gap), dpi)
+      return filtered.elements
+        .map((el) => tsplForElement(el, row, dpi, filtered, xOff))
+        .filter(Boolean)
+        .join('\n')
+    })
+    jobs.push(
+      [
+        `SIZE ${wMm} mm,${hMm} mm`,
+        `GAP 2 mm,0 mm`,
+        `DIRECTION 1`,
+        `REFERENCE 0,0`,
+        `CLS`,
+        bodies.filter(Boolean).join('\n'),
+        `PRINT 1,1`,
+      ].join('\n'),
+    )
+  }
+  return jobs.join('\n')
 }

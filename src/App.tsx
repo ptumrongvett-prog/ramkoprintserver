@@ -7,7 +7,13 @@ import type {
   LabelElement,
   TemplatePhoto,
 } from './types/label'
-import { createDefaultDocument, createElementAt, duplicateElement } from './lib/defaults'
+import {
+  createDefaultDocument,
+  createElementAt,
+  createJulianDateAt,
+  createRunningSerialTextAt,
+  duplicateElement,
+} from './lib/defaults'
 import { newId } from './lib/id'
 import {
   loadWorkingDocument,
@@ -15,8 +21,20 @@ import {
   saveWorkingDocument,
   saveWorkingMeta,
 } from './lib/autoSave'
-import { buildRowData } from './lib/serial'
-import { downloadBlob, exportPdf, exportPng } from './lib/exportLabel'
+import {
+  buildRowData,
+  counterIdForDoc,
+  defaultSerialConfig,
+  formatSerialValue,
+  peekDocNextSerial,
+  withSerialSampleData,
+} from './lib/serial'
+import { stripAutoFit } from './lib/textAutoFit'
+import { exportPdf, exportPng, saveBlob } from './lib/exportLabel'
+import {
+  SaveTemplateDialog,
+  type SaveTemplateMode,
+} from './components/SaveTemplateDialog'
 import { getTheme, setTheme, type RamkoTheme } from './lib/theme'
 import {
   canRedo,
@@ -28,7 +46,11 @@ import {
   type DocHistory,
 } from './lib/history'
 import type { BarcodeOption } from './lib/barcodeCatalog'
-import { squareBarcodeSize } from './lib/barcode'
+import {
+  barcodeValueNeedsSample,
+  defaultBarcodeSizeMm,
+  squareBarcodeSize,
+} from './lib/barcode'
 import type { LabelTemplate } from './lib/templates'
 import { LabelCanvas } from './components/LabelCanvas'
 import { Inspector } from './components/Inspector'
@@ -39,6 +61,7 @@ import { TemplateGallery } from './components/TemplateGallery'
 import { CanvasToolbar } from './components/CanvasToolbar'
 import { LayersPanel } from './components/LayersPanel'
 import { ContextMenu } from './components/ContextMenu'
+import { PartsQuickPickMenu } from './components/PartsQuickPickMenu'
 import { TemplatePhotos } from './components/TemplatePhotos'
 import { labelForSymbology } from './lib/barcodeCatalog'
 import {
@@ -55,6 +78,7 @@ import {
   ensureDefaultLabelPack,
   reloadDefaultLabelPack,
 } from './lib/seedDefaultPack'
+import { syncTemplatesFromFs01 } from './lib/fs01TemplateSync'
 import { coerceSymbologyForValue, type DetectedAsset } from './lib/scan'
 import { TEXT_BOX_PAD_MM } from './lib/elementGeometry'
 import { measureTextBox } from './lib/textMetrics'
@@ -67,14 +91,22 @@ import { ImportPicker } from './components/ImportPicker'
 import type { ActiveLibrarySource, TemplateFolder } from './lib/templateLibrary'
 import {
   cancelLibraryPrintRequest,
+  checkInTemplate,
   claimLibraryPrintLock,
+  ensureTemplateFolder,
   heartbeatLibraryCheckout,
   heartbeatLibraryPrintLock,
+  libraryIdFromImportPath,
+  loadLibrary,
   openLibraryTemplate,
+  pullSharedTemplates,
   releaseLibraryCheckout,
   releaseLibraryPrintLock,
   requestLibraryPrintAccess,
   respondLibraryPrintRequest,
+  syncLibraryEntry,
+  patchLibrarySerialPreview,
+  upsertLibraryTemplate,
 } from './lib/templateLibrary'
 import {
   hasLiveHolder,
@@ -83,12 +115,32 @@ import {
   printLockHolderLabel,
   printRequesterLabel,
   watchTemplatePrintLock,
+  PRINT_LOCK_ENABLED,
   PRINT_LOCK_HEARTBEAT_MS,
   PRINT_REQUEST_TTL_MS,
   type TemplatePrintLock,
 } from './lib/printLock'
 import { alignElements, type AlignMode } from './lib/align'
-import { isFullBleedBorder } from './lib/reflowLabel'
+import {
+  applyPartToDocument,
+  createPartFieldSet,
+  looksLikePartNumber,
+  partToSampleFields,
+  type MasterPart,
+  type PartApplyColumn,
+} from './lib/partsMaster'
+import { lookupCachedPart } from './lib/partsCatalog'
+import {
+  persistTextToShare,
+  sizeFolderFromMm,
+  sizeMmFromFolderName,
+} from './lib/fileArchive'
+import { buildBlankCustomSize } from './lib/templates'
+import {
+  nextTextRefName,
+  normalizeRefName,
+} from './lib/resolve'
+import { clampElementToLabel, isFullBleedBorder } from './lib/reflowLabel'
 import {
   can,
   effectiveSession,
@@ -102,7 +154,11 @@ import {
 import { appendAudit, type AuditMeta } from './lib/audit'
 import { pushAuditEntryOptional } from './lib/auditSync'
 import { auditSheetUrl } from './lib/googleSheetsAudit'
-import { stationName } from './lib/relay'
+import {
+  isRelayConfigured,
+  loadRelayConfig,
+  stationName,
+} from './lib/relay'
 import { EnterprisePanel } from './components/EnterprisePanel'
 import { LoginGate } from './components/LoginGate'
 import './App.css'
@@ -120,7 +176,9 @@ export default function App() {
     return { saved, meta }
   }, [])
   const [history, setHistory] = useState<DocHistory>(() =>
-    createHistory(restored.saved ?? createDefaultDocument()),
+    createHistory(
+      stripAutoFit(restored.saved ?? createDefaultDocument()),
+    ),
   )
   const doc = history.present
   /** Last id is the primary (Inspector) selection. */
@@ -150,9 +208,9 @@ export default function App() {
   const [clipboard, setClipboard] = useState<LabelElement[]>([])
   /** Last canvas pointer (right-click / paste target) for ⌘V. */
   const pasteAtRef = useRef<{ x: number; y: number } | null>(null)
-  /** Cut/Copy photo → drag a box on the image to crop that region. */
+  /** Crop / Cut / Copy photo → drag a box on the image. */
   const [photoCrop, setPhotoCrop] = useState<{
-    mode: 'cut' | 'copy'
+    mode: 'crop' | 'cut' | 'copy'
     elementId: string
   } | null>(null)
   const [canvasMenu, setCanvasMenu] = useState<{
@@ -162,6 +220,15 @@ export default function App() {
     yMm: number
     elementId: string | null
   } | null>(null)
+  /** Right-click Text/barcode on canvas → Load sheet / pick Part #. */
+  const [canvasPartPick, setCanvasPartPick] = useState<{
+    x: number
+    y: number
+  } | null>(null)
+  /** Floating Build panels opened from the canvas context menu. */
+  const [buildFloat, setBuildFloat] = useState<'layers' | 'photos' | null>(null)
+  /** Keep label-size / sample-data inspector open with no selection. */
+  const [docSettingsOpen, setDocSettingsOpen] = useState(false)
   const [templateModal, setTemplateModal] = useState(false)
   const [importPick, setImportPick] = useState<{
     zipName: string
@@ -173,6 +240,9 @@ export default function App() {
     'add',
   )
   const [scanOpen, setScanOpen] = useState(false)
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false)
+  const [saveDialogMode, setSaveDialogMode] =
+    useState<SaveTemplateMode>('save')
   const [scanInitialImage, setScanInitialImage] = useState<string | undefined>()
   const [scanPlacement, setScanPlacement] = useState<
     { x: number; y: number } | undefined
@@ -201,6 +271,8 @@ export default function App() {
   /** Mirrors lock ownership so an in-flight heartbeat cannot report a stale loss. */
   const holdsPrintLockRef = useRef(false)
   const announcedRequestRef = useRef<string | null>(null)
+  /** Ignores stale openLibraryTemplate results when the user clicks another card. */
+  const libraryPickGenRef = useRef(0)
   /** Re-evaluates request expiry while a prompt is on screen. */
   const [, setLockTick] = useState(0)
 
@@ -231,6 +303,188 @@ export default function App() {
     }
   }, [needsLogin, session.name])
 
+  // Auto-pull Shared / Controlled labels from the master relay — no manual
+  // "Pull shared labels" click. Runs app-wide (not only while Govern is open).
+  useEffect(() => {
+    if (needsLogin) return
+    let cancelled = false
+    let inFlight = false
+
+    async function pullQuiet() {
+      if (cancelled || inFlight) return
+      const cfg = loadRelayConfig()
+      if (!isRelayConfigured(cfg)) return
+      inFlight = true
+      try {
+        const result = await pullSharedTemplates()
+        if (cancelled) return
+        if (result.added || result.updated) {
+          setLibraryEpoch((n) => n + 1)
+          setStatus(
+            `Shared labels updated — ${result.added} new, ${result.updated} refreshed`,
+          )
+        }
+      } catch {
+        /* master offline — silent; Govern still shows link status */
+      } finally {
+        inFlight = false
+      }
+    }
+
+    void pullQuiet()
+    const timer = window.setInterval(() => void pullQuiet(), 25_000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void pullQuiet()
+    }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [needsLogin])
+
+  // Purge any leftover browser serial counters — cloud master only.
+  useEffect(() => {
+    void import('./lib/serialCounters').then((m) => m.clearSerialCounters())
+  }, [])
+
+  // Keep the open label’s next serial aligned with the cloud master so a stale
+  // doc.serial.start from auto-save cannot stick on a station.
+  useEffect(() => {
+    if (needsLogin || !doc.serial) return
+    let cancelled = false
+
+    async function syncOpenSerial() {
+      const id = counterIdForDoc(doc)
+      if (!id || !doc.serial) return
+      try {
+        const { fetchCloudNext } = await import('./lib/cloudSerials')
+        const cloudNext = await fetchCloudNext(id, doc.serial.start)
+        if (cancelled) return
+        if (cloudNext > doc.serial.start) {
+          const nextSerial = { ...doc.serial, start: cloudNext }
+          const patched = withSerialSampleData({
+            ...doc,
+            serial: nextSerial,
+          })
+          setHistory((h) =>
+            commit(
+              h,
+              withSerialSampleData({ ...h.present, serial: nextSerial }),
+              { record: false },
+            ),
+          )
+          setPreviewData((prev) => buildRowData(patched, prev, 0))
+          if (activeSource?.templateId) {
+            patchLibrarySerialPreview(activeSource.templateId, patched)
+          }
+          // Redraw gallery thumbs in every size folder with the new next.
+          setLibraryEpoch((n) => n + 1)
+          setStatus(
+            `Cloud serial refreshed — next ${formatSerialValue(nextSerial, cloudNext)}`,
+          )
+        }
+      } catch {
+        /* offline */
+      }
+    }
+
+    void syncOpenSerial()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncOpenSerial()
+    }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    const timer = window.setInterval(() => void syncOpenSerial(), 20_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    needsLogin,
+    activeSource?.templateId,
+    doc.serial?.field,
+    doc.name,
+  ])
+
+  // Auto-scan \\FS01\…\templates via the host Vite bridge (friend PCs need no UNC map).
+  // Runs after a short delay so Controlled pull from the relay wins first.
+  useEffect(() => {
+    if (needsLogin) return
+    let cancelled = false
+    let inFlight = false
+
+    async function syncFs01(reason: 'boot' | 'poll' | 'focus' = 'poll') {
+      if (cancelled || inFlight) return
+      inFlight = true
+      try {
+        // Prefer live Controlled metadata from the master before merging FS01.
+        if (isRelayConfigured()) {
+          await pullSharedTemplates().catch(() => null)
+        }
+        const result = await syncTemplatesFromFs01(
+          getSession()?.name ?? session.name,
+        )
+        if (cancelled) return
+        if (result.error) {
+          // Boot/focus: surface why 2x1 (etc.) is empty. Poll stays quiet.
+          if (reason !== 'poll') setStatus(result.error)
+          return
+        }
+        if (
+          result.added ||
+          result.updated ||
+          result.removedFolders ||
+          result.removedEntries
+        ) {
+          setLibraryEpoch((n) => n + 1)
+          const folders = result.folderNames.length
+            ? ` · ${result.folderNames.join(', ')}`
+            : ''
+          const removed =
+            result.removedFolders || result.removedEntries
+              ? ` · removed ${result.removedFolders} folder${result.removedFolders === 1 ? '' : 's'}, ${result.removedEntries} label${result.removedEntries === 1 ? '' : 's'}`
+              : ''
+          if (reason !== 'poll' || result.added || result.updated || removed) {
+            setStatus(
+              `FS01 templates synced — ${result.added} new, ${result.updated} updated${folders}${removed}` +
+                (result.failed ? ` · ${result.failed} failed` : ''),
+            )
+          }
+        } else if (
+          reason === 'boot' &&
+          (result.scanned > 0 || result.shareFolders.length > 0)
+        ) {
+          // Ensure size folders from FS01 appear on the left rail (collapsed).
+          setLibraryEpoch((n) => n + 1)
+        }
+      } finally {
+        inFlight = false
+      }
+    }
+
+    const boot = window.setTimeout(() => void syncFs01('boot'), 800)
+    const timer = window.setInterval(() => void syncFs01('poll'), 60_000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncFs01('focus')
+    }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      window.clearTimeout(boot)
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [needsLogin, session.name])
+
   /** Manual escape hatch when someone deleted pack folders or templates. */
   async function handleReloadDefaultPack() {
     setStatus('Reloading default label pack…')
@@ -243,6 +497,211 @@ export default function App() {
       )
     } else if (result.status === 'failed') {
       setStatus(result.error)
+    }
+  }
+
+  async function handleSyncFs01() {
+    setStatus('Scanning FS01 templates…')
+    const result = await syncTemplatesFromFs01(
+      getSession()?.name ?? session.name,
+    )
+    setLibraryEpoch((n) => n + 1)
+    if (result.error) {
+      setStatus(result.error)
+      return
+    }
+    // Expand folders that actually received files; list always includes every FS01 folder.
+    if (result.folderNames.length) {
+      const { revealShareFolders } = await import('./lib/fs01TemplateSync')
+      revealShareFolders(result.folderNames)
+    }
+    const folders = result.shareFolders.length
+      ? ` · folders ${result.shareFolders.join(', ')}`
+      : ''
+    const removed =
+      result.removedFolders || result.removedEntries
+        ? ` · removed ${result.removedFolders} folder${result.removedFolders === 1 ? '' : 's'}, ${result.removedEntries} label${result.removedEntries === 1 ? '' : 's'}`
+        : ''
+    setStatus(
+      result.added || result.updated || removed
+        ? `FS01 templates synced — ${result.added} new, ${result.updated} updated${folders}${removed}` +
+            (result.failed ? ` · ${result.failed} failed` : '')
+        : result.scanned
+          ? `FS01 up to date (${result.scanned} templates)${folders}`
+          : result.shareFolders.length
+            ? `FS01 folders ready${folders} — no .ramko.json yet`
+            : 'No templates folder on FS01',
+    )
+  }
+
+  /**
+   * After each successful print — save .ramko.json with the next serial,
+   * update the open document, and mirror Controlled to the master when applicable.
+   * Controlled cloud save pads +10 past lastPrinted so another station cannot
+   * collide on a stale local number.
+   */
+  async function handleAutoSaveAfterPrint(
+    printedDoc: LabelDocument,
+    info: { lastPrinted?: number; nextSerial?: number } = {},
+  ) {
+    const step = printedDoc.serial?.step || 1
+    let nextFromPrint =
+      info.nextSerial ??
+      (info.lastPrinted != null
+        ? info.lastPrinted + step
+        : printedDoc.serial?.start)
+
+    // Cloud: pad next = lastPrinted + 10 (never rewind / never local).
+    if (printedDoc.serial) {
+      try {
+        const {
+          bumpCloudSerialAtLeast,
+          fetchCloudNext,
+          CLOUD_STATION_SAVE_PAD,
+        } = await import('./lib/cloudSerials')
+        const id = counterIdForDoc(printedDoc)
+        if (id) {
+          const lastPrinted =
+            info.lastPrinted ??
+            (nextFromPrint != null ? nextFromPrint - step : null)
+          if (lastPrinted != null && lastPrinted >= 0) {
+            const padded = await bumpCloudSerialAtLeast(
+              id,
+              lastPrinted + CLOUD_STATION_SAVE_PAD,
+              session.name,
+            )
+            nextFromPrint = Math.max(nextFromPrint ?? 0, padded)
+          } else {
+            const cloudNext = await fetchCloudNext(id, nextFromPrint ?? 1)
+            nextFromPrint = Math.max(nextFromPrint ?? 0, cloudNext)
+          }
+        }
+      } catch {
+        /* keep allocate next */
+      }
+    }
+
+    let toSave: LabelDocument =
+      printedDoc.serial && nextFromPrint != null
+        ? {
+            ...printedDoc,
+            serial: { ...printedDoc.serial, start: nextFromPrint },
+          }
+        : printedDoc
+
+    const filename = `${toSave.name
+      .replace(/[^\w.-]+/g, '-')
+      .replace(/^-|-$/g, '') || 'label'}.ramko.json`
+    const sizeFolder = sizeFolderFromMm(toSave.size.w, toSave.size.h)
+
+    try {
+      // Monotonic FS01 write — refuse to clobber a higher serial already on share.
+      if (toSave.serial) {
+        try {
+          const rel = `templates/${sizeFolder}/${filename}`
+          const res = await fetch(
+            `/__ramko/templates/file?path=${encodeURIComponent(rel)}`,
+            { cache: 'no-store' },
+          )
+          if (res.ok) {
+            const body = (await res.json()) as { ok?: boolean; text?: string }
+            if (body.ok && body.text) {
+              const prev = JSON.parse(body.text) as LabelDocument
+              const prevStart = Math.floor(Number(prev.serial?.start) || 0)
+              if (prevStart > toSave.serial.start) {
+                toSave.serial = { ...toSave.serial, start: prevStart }
+              }
+            }
+          }
+        } catch {
+          /* optional */
+        }
+      }
+
+      toSave = withSerialSampleData(toSave)
+
+      // Keep the open canvas on the reserved next (cloud pad for Controlled).
+      if (toSave.serial) {
+        setHistory((h) =>
+          commit(
+            h,
+            withSerialSampleData({ ...h.present, serial: toSave.serial }),
+            { record: false },
+          ),
+        )
+      }
+
+      const path = await persistTextToShare(
+        JSON.stringify(toSave, null, 2),
+        filename,
+        { category: 'templates', subfolder: sizeFolder },
+      )
+      // Keep the Design left rail in sync with FS01 after every print save.
+      const folder = ensureTemplateFolder(sizeFolder)
+      const libraryId =
+        activeSource?.templateId ||
+        libraryIdFromImportPath(`templates/${sizeFolder}/${filename}`)
+      if (
+        activeSource?.controlled &&
+        activeSource.templateId &&
+        toSave.serial
+      ) {
+        const masterSource = {
+          enabled: true as const,
+          counterId: counterIdForDoc(toSave) ?? undefined,
+          serialField: toSave.serial.field,
+          createdAt: new Date().toISOString(),
+          createdBy: session.name,
+        }
+        const entry = checkInTemplate(
+          toSave,
+          session.name,
+          'Auto-saved after print',
+          libraryId,
+          folder,
+          masterSource,
+          true,
+        )
+        void syncLibraryEntry(entry, masterSource).catch(() => null)
+      } else {
+        upsertLibraryTemplate(
+          libraryId,
+          toSave,
+          session.name,
+          'Auto-saved after print',
+          folder,
+          { skipRelayMirror: true },
+        )
+      }
+      setLibraryEpoch((n) => n + 1)
+      void import('./lib/fs01TemplateSync').then(({ revealShareFolders }) => {
+        revealShareFolders([sizeFolder])
+      })
+      window.setTimeout(() => {
+        setStatus((prev) => {
+          if (prev.includes('auto-saved →')) return prev
+          const base =
+            prev.startsWith('Printed') ||
+            prev.startsWith('Sent') ||
+            prev.startsWith('PDF')
+              ? prev
+              : `Printed “${toSave.name}”`
+          const serialNote =
+            toSave.serial != null
+              ? ` · next ${formatSerialValue(toSave.serial, toSave.serial.start)}`
+              : ''
+          return `${base} · auto-saved → ${path}${serialNote}`
+        })
+      }, 50)
+    } catch (err) {
+      const why = err instanceof Error ? err.message : 'share unreachable'
+      window.setTimeout(() => {
+        setStatus((prev) =>
+          prev.includes('auto-save failed')
+            ? prev
+            : `${prev} · auto-save failed (${why})`,
+        )
+      }, 50)
     }
   }
 
@@ -291,6 +750,7 @@ export default function App() {
 
   // Heartbeat exclusive template print lock (one computer at a time).
   useEffect(() => {
+    if (!PRINT_LOCK_ENABLED) return
     if (!activeSource?.printLockOk || !activeSource.printSessionId) return
     const beat = () => {
       void heartbeatLibraryPrintLock(activeSource).catch(() => {
@@ -318,6 +778,7 @@ export default function App() {
 
   // Re-claim / refresh exclusive print lock whenever a library template is open.
   useEffect(() => {
+    if (!PRINT_LOCK_ENABLED) return
     if (!activeSource?.templateId) return
     let cancelled = false
     const base = activeSource
@@ -353,6 +814,11 @@ export default function App() {
 
   // Live shared lock state — drives the request / allow / deny prompts.
   useEffect(() => {
+    if (!PRINT_LOCK_ENABLED) {
+      setPrintLock(null)
+      setPrintRequestSent(false)
+      return
+    }
     const templateId = activeSource?.templateId
     if (!templateId) {
       setPrintLock(null)
@@ -364,6 +830,7 @@ export default function App() {
 
   // Reconcile ownership from the shared doc — the database is the referee.
   useEffect(() => {
+    if (!PRINT_LOCK_ENABLED) return
     const mine = activeSource?.printSessionId
     if (!activeSource?.templateId || !mine || !printLock) return
     if (printLock.templateId !== activeSource.templateId) return
@@ -389,6 +856,7 @@ export default function App() {
 
   // The holder handed it to us — pick it up automatically.
   useEffect(() => {
+    if (!PRINT_LOCK_ENABLED) return
     const mine = activeSource?.printSessionId
     if (!activeSource?.templateId || !mine) return
     if (activeSource.printLockOk) return
@@ -416,6 +884,7 @@ export default function App() {
 
   // Tell the asking station their request was declined.
   useEffect(() => {
+    if (!PRINT_LOCK_ENABLED) return
     const mine = activeSource?.printSessionId
     if (!mine || !printLock || printLock.deniedSessionId !== mine) return
     if (!printRequestSent) return
@@ -427,6 +896,7 @@ export default function App() {
 
   // Gentle nudge for the holder when they are not on the print tab.
   useEffect(() => {
+    if (!PRINT_LOCK_ENABLED) return
     const mine = activeSource?.printSessionId
     const req = printLock?.request
     if (!mine || !activeSource?.printLockOk || !req || !isRequestPending(printLock)) {
@@ -444,13 +914,14 @@ export default function App() {
 
   // Keep the request prompt honest as its lease runs out.
   useEffect(() => {
-    if (!printLock?.request) return
+    if (!PRINT_LOCK_ENABLED || !printLock?.request) return
     const timer = window.setInterval(() => setLockTick((n) => n + 1), 15_000)
     return () => window.clearInterval(timer)
   }, [printLock?.request])
 
   // Keep our pending request alive so the holder's prompt does not expire.
   useEffect(() => {
+    if (!PRINT_LOCK_ENABLED) return
     if (!printRequestSent || !activeSource?.templateId) return
     if (activeSource.printLockOk) return
     const refresh = () => {
@@ -590,7 +1061,7 @@ export default function App() {
   ) {
     const s = effectiveSession()
     const entries = appendAudit({
-      user: s.name,
+      user: meta?.operator?.trim() || s.name,
       role: s.role,
       action,
       detail,
@@ -684,12 +1155,85 @@ export default function App() {
   }
 
   function updateElement(id: string, patch: Partial<LabelElement>) {
-    setDoc((d) => ({
-      ...d,
-      elements: d.elements.map((el) =>
+    setDoc((d) => {
+      const prevEl = d.elements.find((e) => e.id === id)
+      // Ignore accidental empty writes (focus/blur while a pick menu is open).
+      if (
+        prevEl &&
+        typeof patch.value === 'string' &&
+        !patch.value.trim() &&
+        typeof (prevEl as { value?: string }).value === 'string' &&
+        String((prevEl as { value?: string }).value).trim() &&
+        (prevEl.type === 'text' || prevEl.type === 'barcode')
+      ) {
+        const { value: _cleared, ...rest } = patch
+        if (!Object.keys(rest).length) return d
+        patch = rest as Partial<LabelElement>
+      }
+
+      const nextEls = d.elements.map((el) =>
         el.id === id ? ({ ...el, ...patch } as LabelElement) : el,
-      ),
-    }))
+      )
+      let next: LabelDocument = { ...d, elements: nextEls }
+      // Only when the edited value itself looks like a Part# — not DESC/sentences.
+      if (typeof patch.value === 'string' && looksLikePartNumber(patch.value)) {
+        const el = nextEls.find((e) => e.id === id)
+        const ref = (
+          el && el.type === 'text' ? el.refName || '' : ''
+        ).toUpperCase()
+        const skipDescField = /PRODUCT_NAME|DESC|DESCRIPTION|PNAME/.test(ref)
+        const isQtyBarcode =
+          el?.type === 'barcode' && /^QTY\b/i.test(patch.value.trim())
+        if (
+          el &&
+          (el.type === 'barcode' || el.type === 'text') &&
+          !skipDescField &&
+          !isQtyBarcode
+        ) {
+          const master = lookupCachedPart(patch.value)
+          if (master) {
+            next = applyPartToDocument(next, master, {
+              columns: ['part', 'description', 'customer'],
+            })
+            const fields = partToSampleFields(master, [
+              'part',
+              'description',
+              'customer',
+            ])
+            setPreviewData((prev) => ({
+              ...buildRowData(next, prev, 0),
+              ...fields,
+            }))
+          }
+        }
+      }
+      return next
+    })
+  }
+
+  /** Arrow-key nudge — tiny step; Shift = 1 mm. Holding key repeats (browser). */
+  function nudgeSelected(
+    dx: number,
+    dy: number,
+    opts?: { record?: boolean },
+  ) {
+    if (!selectedIds.length) return
+    const ids = new Set(selectedIds)
+    setDoc((d) => {
+      return {
+        ...d,
+        elements: d.elements.map((el) => {
+          if (!ids.has(el.id) || isFullBleedBorder(el, d.size)) return el
+          const x = Math.round((el.x + dx) * 1000) / 1000
+          const y = Math.round((el.y + dy) * 1000) / 1000
+          return clampElementToLabel(
+            { ...el, x, y } as LabelElement,
+            d.size,
+            0,
+          )
+        }),
+      }
+    }, opts)
   }
 
   function updateElements(
@@ -719,10 +1263,13 @@ export default function App() {
   }
 
   function applyCustomDocument(next: LabelDocument, statusMsg?: string) {
+    const normalized = stripAutoFit(next)
     void clearActiveSource().then(() => {
-      setHistory(createHistory(next))
+      setHistory(createHistory(normalized))
       setSelectedIds([])
-      setPreviewData(buildRowData(next, undefined, 0, { controlled: false }))
+      setPreviewData(
+        buildRowData(normalized, undefined, 0, { controlled: false }),
+      )
       setTemplateModal(false)
       setLeftTab('design')
       setStatus(
@@ -736,50 +1283,178 @@ export default function App() {
     next: LabelDocument,
     source: ActiveLibrarySource | null = null,
   ) {
-    void clearActiveSource().then(async () => {
-      let lockedSource = source
-      if (source?.templateId) {
-        lockedSource = await claimLibraryPrintLock(
-          source,
-          effectiveSession().name,
-        )
-        if (!lockedSource.printLockOk) {
-          setStatus(
-            `Opened “${next.name}” — print locked by ${lockedSource.printLockedBy || 'another computer'}`,
+    // Show the canvas immediately — never wait on checkout/checkin network.
+    const prev = activeSource
+    if (
+      prev &&
+      (prev.checkoutSessionId || prev.printSessionId) &&
+      prev.templateId !== source?.templateId
+    ) {
+      void clearActiveSource()
+    }
+
+    let lockedSource = source
+    if (source?.templateId && PRINT_LOCK_ENABLED) {
+      void claimLibraryPrintLock(source, effectiveSession().name).then(
+        (claimed) => {
+          setActiveSource((cur) =>
+            cur?.templateId === claimed.templateId
+              ? { ...cur, ...claimed }
+              : cur,
           )
-        }
-      }
-      setActiveSource(lockedSource)
-      setHistory(createHistory(next))
-      setSelectedIds([])
-      setPreviewData(
-        buildRowData(next, undefined, 0, {
-          controlled: Boolean(lockedSource?.controlled),
-        }),
+          if (!claimed.printLockOk) {
+            setStatus(
+              `Opened “${next.name}” — print locked by ${claimed.printLockedBy || 'another computer'}`,
+            )
+          }
+        },
       )
-      setLeftTab(lockedSource?.mode === 'readonly' ? 'data' : 'design')
-    })
+    }
+
+    const normalized = stripAutoFit(next)
+    setActiveSource(lockedSource)
+    setHistory(createHistory(normalized))
+    setSelectedIds([])
+    setPreviewData(
+      buildRowData(normalized, undefined, 0, {
+        controlled: Boolean(lockedSource?.controlled),
+      }),
+    )
+    setLeftTab(lockedSource?.mode === 'readonly' ? 'data' : 'design')
   }
 
-  function pickLibraryEntry(entry: { id: string; name: string }) {
-    void openLibraryTemplate(entry.id, session.name).then((result) => {
-      if (!result.ok && result.conflict) {
+  /** Blank label in a size folder — match siblings’ real size when present. */
+  function createBlankLabelInFolder(folder: TemplateFolder) {
+    // Prefer the most common document size already in this folder (shop packs
+    // often name folders 2x1 while .btw TemplateSize is 1.8×1).
+    const siblingSizes = loadLibrary()
+      .filter((e) => e.folderId === folder.id)
+      .map((e) => e.versions[0]?.doc?.size)
+      .filter((s): s is { w: number; h: number } => Boolean(s))
+    let size: { w: number; h: number } | null = null
+    if (siblingSizes.length) {
+      const tally = new Map<string, { size: { w: number; h: number }; n: number }>()
+      for (const s of siblingSizes) {
+        const key = `${s.w.toFixed(3)}x${s.h.toFixed(3)}`
+        const cur = tally.get(key)
+        if (cur) cur.n++
+        else tally.set(key, { size: s, n: 1 })
+      }
+      size = [...tally.values()].sort((a, b) => b.n - a.n)[0]!.size
+    } else {
+      size = sizeMmFromFolderName(folder.name)
+    }
+    if (!size) {
+      setStatus(
+        `Folder “${folder.name}” is not a size name (e.g. 2x1) — rename it or pick another folder`,
+      )
+      return
+    }
+    const suggested = `Blank ${folder.name}`
+    const name = window.prompt('New label name', suggested)?.trim()
+    if (!name) return
+    const blank = buildBlankCustomSize(size.w, size.h, name)
+    const entry = checkInTemplate(
+      blank,
+      session.name,
+      `Blank ${folder.name}`,
+      undefined,
+      folder,
+    )
+    setLibraryEpoch((n) => n + 1)
+    void import('./lib/fs01TemplateSync').then(({ revealShareFolders }) => {
+      revealShareFolders([folder.name])
+    })
+    pickLibraryEntry(entry)
+    setStatus(`Created “${name}” in ${folder.name}`)
+  }
+
+  function pickLibraryEntry(
+    entry: { id: string; name: string },
+    localDoc?: LabelDocument,
+  ) {
+    const gen = ++libraryPickGenRef.current
+
+    // Instant preview from the card — do not wait for master/FS01.
+    if (localDoc) {
+      loadLibraryDoc(structuredClone(localDoc), {
+        templateId: entry.id,
+        controlled: false,
+        mode: 'edit',
+        checkedOutBy: session.name,
+      })
+      setStatus(`Opened “${entry.name}”`)
+    }
+
+    // Prefer the FS01 file the shop just saved — library/Controlled copies
+    // were reflowed on sync and looked “shifted” after reopen.
+    void (async () => {
+      let loadedFromShare = false
+      try {
+        const hint = localDoc
+          ? { ...localDoc, name: entry.name }
+          : { ...createDefaultDocument(), name: entry.name }
+        const { fetchShareLabelDocument } = await import(
+          './lib/fs01TemplateSync'
+        )
+        const fromShare = await fetchShareLabelDocument(hint)
+        if (gen !== libraryPickGenRef.current) return
+        if (fromShare) {
+          loadedFromShare = true
+          loadLibraryDoc(fromShare, {
+            templateId: entry.id,
+            controlled: false,
+            mode: 'edit',
+            checkedOutBy: session.name,
+          })
+          setStatus(`Opened “${entry.name}” from file server`)
+        }
+      } catch {
+        /* optional — library / relay still tried below */
+      }
+
+      try {
+        const result = await openLibraryTemplate(entry.id, session.name)
+        if (gen !== libraryPickGenRef.current) return
+        if (!result.ok && result.conflict) {
+          // Keep FS01/local layout; only mark read-only Controlled source.
+          setActiveSource(result.source)
+          setStatus(
+            `Checked out by ${result.checkedOutBy} — opened read-only.`,
+          )
+          return
+        }
+        if (!result.ok) return
+        if (loadedFromShare) {
+          // Layout already correct from FS01 — attach Controlled metadata only.
+          setActiveSource(result.source)
+          setStatus(
+            result.source.controlled
+              ? `Opened “${entry.name}” from file server (Controlled)`
+              : `Opened “${entry.name}” from file server`,
+          )
+          return
+        }
         loadLibraryDoc(result.doc, result.source)
         setStatus(
-          `Checked out by ${result.checkedOutBy} — opened read-only. Print needs exclusive lock on this computer.`,
+          result.source.controlled
+            ? `Opened Controlled “${entry.name}” from server`
+            : `Opened “${entry.name}” · ${formatSizeInches(result.doc.size.w, result.doc.size.h)}`,
         )
-        return
+      } catch (err: unknown) {
+        if (gen !== libraryPickGenRef.current) return
+        if (localDoc || loadedFromShare) {
+          setStatus(
+            `Opened “${entry.name}”` +
+              (err instanceof Error ? ` · ${err.message}` : ''),
+          )
+          return
+        }
+        setStatus(
+          err instanceof Error ? err.message : 'Could not open template',
+        )
       }
-      if (!result.ok) return
-      loadLibraryDoc(result.doc, result.source)
-      setStatus(
-        result.source.controlled
-          ? `Opened Controlled “${entry.name}” from server · exclusive edit + exclusive print`
-          : `Opened “${entry.name}” · ${formatSizeInches(result.doc.size.w, result.doc.size.h)}`,
-      )
-    }).catch((err: unknown) => {
-      setStatus(err instanceof Error ? err.message : 'Could not open template')
-    })
+    })()
   }
 
   function addElement(type: ElementType, at?: { x: number; y: number }) {
@@ -799,6 +1474,60 @@ export default function App() {
           ? `Added ${type} at cursor — edit on the right`
           : `Added ${type} — edit on the right`,
     )
+  }
+
+  /** Auto 5-digit Julian (YYDDD); day rolls at 06:00, not midnight. */
+  function addJulianDate(at?: { x: number; y: number }) {
+    const el = createJulianDateAt(doc.size, at)
+    setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
+    setSelectedIds([el.id])
+    setStatus('Added Julian date (YYDDD) — auto at print · day starts 6:00 AM')
+  }
+
+  /**
+   * Right-click → Add part set: Part # + DESC + Customer as three text fields.
+   * Delete Customer (or any row) afterward if the label does not need it.
+   */
+  function addPartFieldSet(
+    at: { x: number; y: number },
+    pickAt?: { x: number; y: number },
+  ) {
+    const fields = createPartFieldSet(doc.size, at)
+    setDoc((d) => ({ ...d, elements: [...d.elements, ...fields] }))
+    setSelectedIds(fields.map((el) => el.id))
+    setEditFocusKey((k) => k + 1)
+    setStatus(
+      'Added Part set (Part # · DESC · Customer) — pick a part or delete what you do not need',
+    )
+    if (pickAt) {
+      setCanvasPartPick({ x: pickAt.x, y: pickAt.y })
+    }
+  }
+
+  /**
+   * Never-repeat running number (default 7 → 0000001).
+   * Change digit count in Edit selected → Running digits.
+   */
+  function addRunningSerial(at?: { x: number; y: number }) {
+    const el = createRunningSerialTextAt(doc.size, at)
+    setDoc((d) => {
+      const serial =
+        d.serial ??
+        defaultSerialConfig({
+          start:
+            peekDocNextSerial({ ...d, serial: defaultSerialConfig() }) ?? 1,
+        })
+      const preview = formatSerialValue(serial, serial.start)
+      return {
+        ...d,
+        serial,
+        sampleData: { ...d.sampleData, [serial.field]: preview },
+        elements: [...d.elements, el],
+      }
+    })
+    setSelectedIds([el.id])
+    setEditFocusKey((k) => k + 1)
+    setStatus('Added {{serial}} — set Running digits on the right')
   }
 
   /** Place planned assets stacked on the label — one element per word/barcode. */
@@ -868,6 +1597,9 @@ export default function App() {
       setStatus('Multi-select — Shift+click to add/remove · Delete removes all')
       return
     }
+    // No-op if already the sole selection — avoids a re-render mid-drag that
+    // used to yank barcodes back to their previous position.
+    if (selectedIds.length === 1 && selectedIds[0] === id) return
     setSelectedIds([id])
     setStatus('Editing selection — change values on the right')
   }
@@ -987,8 +1719,11 @@ export default function App() {
     )
   }
 
-  /** Enter simple crop mode: drag a rectangle on the photo to cut/copy it. */
-  function startPhotoCrop(mode: 'cut' | 'copy', elementId: string) {
+  /** Enter crop mode: drag a rectangle on the photo (crop in place, or cut/copy). */
+  function startPhotoCrop(
+    mode: 'crop' | 'cut' | 'copy',
+    elementId: string,
+  ) {
     const el = doc.elements.find((e) => e.id === elementId)
     if (!el || el.type !== 'image' || !el.src) {
       setStatus('Select a photo first')
@@ -997,19 +1732,22 @@ export default function App() {
     setSelectedIds([elementId])
     setPhotoCrop({ mode, elementId })
     setStatus(
-      mode === 'cut'
-        ? 'Drag a box on the photo to cut · Esc cancels'
-        : 'Drag a box on the photo to copy · Esc cancels',
+      mode === 'crop'
+        ? 'Drag a box on the photo to crop · Esc cancels'
+        : mode === 'cut'
+          ? 'Drag a box on the photo to cut · Esc cancels'
+          : 'Drag a box on the photo to copy · Esc cancels',
     )
   }
 
   /**
-   * Take ONLY the drawn box out of the photo → clipboard + Template photos.
-   * Cut punches the box out of the original; the original itself is kept.
+   * Apply the drawn box on a photo.
+   * - crop: replace the image in place with only that region
+   * - cut/copy: region → clipboard (+ cut punches a hole in the original)
    */
   async function applyPhotoCrop(info: {
     elementId: string
-    mode: 'cut' | 'copy'
+    mode: 'crop' | 'cut' | 'copy'
     rectMm: { x: number; y: number; w: number; h: number }
   }) {
     const el = doc.elements.find((e) => e.id === info.elementId)
@@ -1032,6 +1770,30 @@ export default function App() {
     const { rect, norm } = area
 
     try {
+      if (info.mode === 'crop') {
+        const cropUrl = await cropImageNormToDataUrl(el.src, norm)
+        const cropped: Extract<LabelElement, { type: 'image' }> = {
+          ...el,
+          src: cropUrl,
+          x: rect.x,
+          y: rect.y,
+          w: rect.w,
+          h: rect.h,
+        }
+        setDoc((d) => {
+          const next = {
+            ...d,
+            elements: d.elements.map((e) =>
+              e.id === info.elementId ? cropped : e,
+            ),
+          }
+          return withPhotoAssets(next, [cropped])
+        })
+        setPhotoCrop(null)
+        setStatus('Cropped photo')
+        return
+      }
+
       // Cut needs the punched-out original too; fall back to the plain crop
       // (original left intact) if the canvas cannot repaint it.
       let cropUrl: string
@@ -1124,10 +1886,8 @@ export default function App() {
     if (el.type !== 'image') return
     el.src = photo.src
     if (photo.name) el.name = photo.name
-    el.w = Math.min(photo.w ?? el.w, doc.size.w)
-    el.h = Math.min(photo.h ?? el.h, doc.size.h)
-    el.x = Math.min(Math.max(0, el.x), Math.max(0, doc.size.w - el.w))
-    el.y = Math.min(Math.max(0, el.y), Math.max(0, doc.size.h - el.h))
+    if (photo.w) el.w = photo.w
+    if (photo.h) el.h = photo.h
     setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
     setSelectedIds([el.id])
     setStatus(`Placed photo “${photo.name || 'photo'}” — drag to position`)
@@ -1244,12 +2004,18 @@ export default function App() {
   ) {
     setBarcodePickerOpen(false)
     if (barcodePickerMode === 'edit' && selected?.type === 'barcode') {
-      const size = squareBarcodeSize(symbology, selected.w, selected.h)
-      updateElement(selected.id, {
+      const sized = defaultBarcodeSizeMm(symbology, doc.size)
+      const size = squareBarcodeSize(symbology, sized.w, sized.h)
+      const patch: Partial<LabelElement> = {
         symbology,
         humanReadable: option.humanReadable !== false,
         ...size,
-      })
+      }
+      // Retail / GS1 need a valid sample — keep {{sku}} on Code128 Part labels.
+      if (barcodeValueNeedsSample(symbology, selected.value)) {
+        patch.value = option.sample
+      }
+      updateElement(selected.id, patch)
       setEditFocusKey((k) => k + 1)
       setStatus(`Symbology: ${option.label}`)
       return
@@ -1258,9 +2024,13 @@ export default function App() {
     if (el.type === 'barcode') {
       el.symbology = symbology
       el.humanReadable = option.humanReadable !== false
-      const size = squareBarcodeSize(symbology, el.w, el.h)
+      const sized = defaultBarcodeSizeMm(symbology, doc.size)
+      const size = squareBarcodeSize(symbology, sized.w, sized.h)
       el.w = size.w
       el.h = size.h
+      el.value = barcodeValueNeedsSample(symbology, el.value)
+        ? option.sample
+        : el.value
     }
     setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
     setSelectedIds([el.id])
@@ -1308,6 +2078,43 @@ export default function App() {
       selected.value.length === 0 ? token : `${selected.value}${token}`
     updateElement(selected.id, { value: next })
     setStatus(`Inserted ${token}`)
+  }
+
+  /** Part picker → chosen columns appear on the canvas (DESC always follows Part#). */
+  function applyPartToLabel(part: MasterPart, columns?: PartApplyColumn[]) {
+    if (!part.part.trim()) {
+      setStatus('That row has no Part # — nothing changed')
+      return
+    }
+    const cols = new Set<PartApplyColumn>(
+      columns?.length
+        ? columns
+        : ['part', 'description', 'customer'],
+    )
+    // Shop rule: Part # pick always refreshes DESC + Customer from master.
+    if (part.description.trim()) cols.add('description')
+    if (part.customer.trim()) cols.add('customer')
+    const colList = [...cols]
+    const fields = partToSampleFields(part, colList)
+    // Functional update so a stale `doc` cannot wipe the current canvas.
+    setDoc((d) => {
+      const next = applyPartToDocument(d, part, { columns: colList })
+      setPreviewData({
+        ...buildRowData(next, undefined, 0),
+        ...fields,
+      })
+      return next
+    })
+    const bits = [
+      colList.includes('part') ? part.part : null,
+      part.description || null,
+      colList.includes('customer') && part.customer ? part.customer : null,
+    ].filter(Boolean)
+    setStatus(
+      bits.length
+        ? `${bits.join(' · ')} → canvas`
+        : `Part ${part.part} on label`,
+    )
   }
 
   function handleUndo() {
@@ -1418,6 +2225,22 @@ export default function App() {
         e.preventDefault()
         deleteSelected()
       }
+      if (
+        selectedIds.length &&
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown')
+      ) {
+        e.preventDefault()
+        // 0.1 mm nudge; Shift = 1 mm. Hold key → browser key-repeat keeps moving.
+        const step = e.shiftKey ? 1 : 0.1
+        const dx =
+          e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+        const dy =
+          e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
+        nudgeSelected(dx, dy, { record: !e.repeat })
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -1429,8 +2252,12 @@ export default function App() {
       setBusy(true)
       setStatus('Exporting PNG…')
       const blob = await exportPng(doc, previewData)
-      downloadBlob(blob, `${slug(doc.name)}.png`)
-      setStatus('PNG exported')
+      const saved = await saveBlob(blob, `${slug(doc.name)}.png`)
+      setStatus(
+        saved.via === 'share'
+          ? `PNG saved → ${saved.path}`
+          : 'PNG downloaded (share unreachable — check Vite/dev server)',
+      )
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'PNG export failed')
     } finally {
@@ -1443,8 +2270,12 @@ export default function App() {
       setBusy(true)
       setStatus('Exporting PDF…')
       const blob = await exportPdf(doc, previewData)
-      downloadBlob(blob, `${slug(doc.name)}.pdf`)
-      setStatus('PDF exported (exact label size)')
+      const saved = await saveBlob(blob, `${slug(doc.name)}.pdf`)
+      setStatus(
+        saved.via === 'share'
+          ? `PDF saved → ${saved.path}`
+          : 'PDF downloaded (share unreachable — check Vite/dev server)',
+      )
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'PDF export failed')
     } finally {
@@ -1452,18 +2283,232 @@ export default function App() {
     }
   }
 
-  function handleSaveJson() {
+  function openSaveDialog(mode: SaveTemplateMode = 'save') {
     if (!can(session, 'design')) {
       setStatus('No design permission — sign in as designer/admin (Govern)')
       audit('permission_denied', 'save blocked')
       return
     }
-    const blob = new Blob([JSON.stringify(doc, null, 2)], {
-      type: 'application/json',
-    })
-    downloadBlob(blob, `${slug(doc.name)}.ramko.json`)
-    audit('save_template', doc.name)
-    setStatus('Template saved as JSON')
+    setSaveDialogMode(mode)
+    setSaveDialogOpen(true)
+  }
+
+  async function handleSaveJsonConfirm(opts: {
+    filename: string
+    sizeFolder: string
+    labelName: string
+    publishControlled: boolean
+    saveAs: boolean
+  }) {
+    if (!can(session, 'design')) {
+      setStatus('No design permission — sign in as designer/admin (Govern)')
+      audit('permission_denied', 'save blocked')
+      return
+    }
+
+    const withTimeout = <T,>(p: Promise<T>, ms: number, label: string) =>
+      Promise.race([
+        p,
+        new Promise<T>((_, reject) =>
+          window.setTimeout(() => reject(new Error(`${label} timed out`)), ms),
+        ),
+      ])
+
+    // Dialog already closed on click — keep status bar as progress.
+    setSaveDialogOpen(false)
+    setBusy(true)
+    setStatus(opts.saveAs ? 'Saving as new template…' : 'Saving template…')
+    try {
+      const relPath = `templates/${opts.sizeFolder}/${opts.filename}`
+      const libraryId = opts.saveAs
+        ? libraryIdFromImportPath(relPath)
+        : activeSource?.templateId || libraryIdFromImportPath(relPath)
+      const folder = ensureTemplateFolder(opts.sizeFolder)
+
+      // Snapshot current doc — async work must not read a later canvas edit.
+      const snapshot = doc
+      let docToSave: LabelDocument = {
+        ...snapshot,
+        name: opts.labelName.trim() || snapshot.name,
+        serial: snapshot.serial
+          ? {
+              ...snapshot.serial,
+              start: opts.saveAs ? 1 : snapshot.serial.start,
+            }
+          : undefined,
+      }
+
+      // Optional serial floor (best-effort, short timeout).
+      if (docToSave.serial && !opts.saveAs) {
+        let floor = Math.floor(docToSave.serial.start)
+        try {
+          const res = await withTimeout(
+            fetch(
+              `/__ramko/templates/file?path=${encodeURIComponent(relPath)}`,
+              {
+                cache: 'no-store',
+                signal:
+                  typeof AbortSignal !== 'undefined' &&
+                  typeof AbortSignal.timeout === 'function'
+                    ? AbortSignal.timeout(2000)
+                    : undefined,
+              },
+            ),
+            2500,
+            'Read existing template',
+          )
+          if (res.ok) {
+            const body = (await res.json()) as { ok?: boolean; text?: string }
+            if (body.ok && body.text) {
+              const prev = JSON.parse(body.text) as LabelDocument
+              floor = Math.max(
+                floor,
+                Math.floor(Number(prev.serial?.start) || 0),
+              )
+            }
+          }
+        } catch {
+          /* optional */
+        }
+        if (activeSource?.controlled || opts.publishControlled) {
+          try {
+            const { fetchCloudNext } = await import('./lib/cloudSerials')
+            const id = counterIdForDoc(docToSave)
+            if (id) {
+              const cloudNext = await withTimeout(
+                fetchCloudNext(id, floor),
+                2500,
+                'Cloud serial',
+              )
+              floor = Math.max(floor, cloudNext)
+            }
+          } catch {
+            /* optional */
+          }
+        }
+        docToSave = {
+          ...docToSave,
+          serial: { ...docToSave.serial, start: floor },
+        }
+      }
+
+      docToSave = withSerialSampleData(docToSave)
+
+      const blob = new Blob([JSON.stringify(docToSave, null, 2)], {
+        type: 'application/json',
+      })
+      const saved = await withTimeout(
+        saveBlob(blob, opts.filename, {
+          category: 'templates',
+          subfolder: opts.sizeFolder,
+        }),
+        10000,
+        'Save to share',
+      )
+      audit(
+        opts.saveAs ? 'save_as_template' : 'save_template',
+        `${docToSave.name} · ${opts.sizeFolder}`,
+      )
+
+      setHistory((h) => commit(h, docToSave, { record: false }))
+      setPreviewData((prev) => buildRowData(docToSave, prev, 0))
+
+      if (!opts.publishControlled) {
+        upsertLibraryTemplate(
+          libraryId,
+          docToSave,
+          session.name,
+          opts.saveAs
+            ? `Saved as new · ${relPath}`
+            : `Saved to share · ${relPath}`,
+          folder,
+          { skipRelayMirror: true },
+        )
+      }
+      // Always refresh Design left rail from the FS01 size folder we just wrote.
+      setLibraryEpoch((n) => n + 1)
+      setLeftTab('design')
+      void import('./lib/fs01TemplateSync').then(({ revealShareFolders }) => {
+        revealShareFolders([opts.sizeFolder])
+      })
+
+      setActiveSource({
+        templateId: libraryId,
+        controlled: Boolean(opts.publishControlled && docToSave.serial),
+        mode: 'edit',
+      })
+
+      let controlledNote = docToSave.serial
+        ? ` · next serial ${docToSave.serial.start}`
+        : ''
+      if (opts.publishControlled) {
+        if (!docToSave.serial) {
+          setStatus(
+            (saved.via === 'share'
+              ? `Template saved → ${saved.path}`
+              : 'Template downloaded') +
+              ' — Controlled skipped (turn on Auto-increment)',
+          )
+          return
+        }
+        const cfg = loadRelayConfig()
+        if (!isRelayConfigured(cfg)) {
+          setStatus(
+            (saved.via === 'share'
+              ? `Template saved → ${saved.path}`
+              : 'Template downloaded') +
+              ' — Controlled skipped (set Master server URL)',
+          )
+          return
+        }
+        setStatus('Publishing Controlled serials…')
+        const masterSource = {
+          enabled: true as const,
+          counterId: counterIdForDoc(docToSave) ?? undefined,
+          serialField: docToSave.serial.field,
+          createdAt: new Date().toISOString(),
+          createdBy: session.name,
+        }
+        const entry = checkInTemplate(
+          docToSave,
+          session.name,
+          opts.saveAs
+            ? `Saved as new + Controlled · ${relPath}`
+            : `Saved to share + Controlled · ${relPath}`,
+          libraryId,
+          folder,
+          masterSource,
+        )
+        const next = docToSave.serial.start
+        try {
+          await withTimeout(
+            syncLibraryEntry(entry, masterSource),
+            8000,
+            'Master upload',
+          )
+          setLibraryEpoch((n) => n + 1)
+          controlledNote = ` · published Controlled (next serial ${next})`
+        } catch (err) {
+          controlledNote = ` · file saved, but Controlled publish failed: ${
+            err instanceof Error ? err.message : 'master unavailable'
+          }`
+        }
+      }
+
+      setStatus(
+        (saved.via === 'share'
+          ? opts.saveAs
+            ? `Saved as “${docToSave.name}” → ${saved.path}`
+            : `Template saved → ${saved.path}`
+          : 'Template downloaded (share unreachable — check Vite/dev server)') +
+          controlledNote,
+      )
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Save failed')
+    } finally {
+      setBusy(false)
+      setSaveDialogOpen(false)
+    }
   }
 
   function applyImported(result: ImportResult) {
@@ -1700,9 +2745,18 @@ export default function App() {
           <button
             type="button"
             className="btn btn-outline btn-sm"
-            onClick={handleSaveJson}
+            onClick={() => openSaveDialog('save')}
+            title="Overwrite this template on the share"
           >
             Save
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => openSaveDialog('saveAs')}
+            title="Copy this layout as a new template (keeps the original)"
+          >
+            Save as
           </button>
           <label
             className="btn btn-outline btn-sm file-btn"
@@ -1793,9 +2847,12 @@ export default function App() {
           </div>
 
           {leftTab === 'design' ? (
-            <div className="left-tab-body">
+            <div className="left-tab-body left-tab-body-build">
               <TemplateGallery
+                variant="folders"
                 activeName={doc.name}
+                activeTemplateId={activeSource?.templateId ?? null}
+                activeThumbDoc={doc}
                 onPick={applyTemplate}
                 onCreateCustom={(d) =>
                   applyCustomDocument(
@@ -1803,25 +2860,15 @@ export default function App() {
                     `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
                   )
                 }
-                onPickLibrary={(_d, entry) => pickLibraryEntry(entry)}
+                onPickLibrary={(d, entry) => pickLibraryEntry(entry, d)}
+                onNewLabelInFolder={createBlankLabelInFolder}
                 onImportBartenderZip={(file, folder) =>
                   void handleImportBartenderZipAsTemplates(file, folder)
                 }
                 onReloadDefaultPack={handleReloadDefaultPack}
+                onSyncFs01={handleSyncFs01}
                 importBusy={busy}
                 libraryEpoch={libraryEpoch}
-              />
-              <LayersPanel
-                elements={doc.elements}
-                selectedIds={selectedIds}
-                onSelect={selectAndEdit}
-                onAddBarcode={() => addElement('barcode')}
-                onAdd={addElement}
-              />
-              <TemplatePhotos
-                photos={doc.photos ?? []}
-                onPlace={(p) => placePhoto(p)}
-                onRemove={removePhoto}
               />
             </div>
           ) : leftTab === 'data' ? (
@@ -1831,13 +2878,22 @@ export default function App() {
                 controlled={Boolean(activeSource?.controlled)}
                 sourceTemplateId={activeSource?.templateId ?? null}
                 printLockOk={
-                  activeSource?.templateId
-                    ? Boolean(activeSource.printLockOk)
-                    : true
+                  !PRINT_LOCK_ENABLED ||
+                  !activeSource?.templateId ||
+                  Boolean(activeSource.printLockOk)
                 }
-                printLockedBy={activeSource?.printLockedBy ?? null}
-                printSessionId={activeSource?.printSessionId ?? null}
+                printLockedBy={
+                  PRINT_LOCK_ENABLED
+                    ? (activeSource?.printLockedBy ?? null)
+                    : null
+                }
+                printSessionId={
+                  PRINT_LOCK_ENABLED
+                    ? (activeSource?.printSessionId ?? null)
+                    : null
+                }
                 pendingPrintRequest={
+                  PRINT_LOCK_ENABLED &&
                   activeSource?.printLockOk &&
                   isRequestPending(printLock) &&
                   printLock?.request &&
@@ -1845,17 +2901,29 @@ export default function App() {
                     ? printRequesterLabel(printLock.request)
                     : null
                 }
-                printRequestSent={printRequestSent}
-                onRequestPrintAccess={() => void handleRequestPrintAccess()}
-                onCancelPrintRequest={() => void handleCancelPrintRequest()}
-                onRespondPrintRequest={(approve) =>
-                  void handleRespondPrintRequest(approve)
+                printRequestSent={PRINT_LOCK_ENABLED && printRequestSent}
+                onRequestPrintAccess={
+                  PRINT_LOCK_ENABLED
+                    ? () => void handleRequestPrintAccess()
+                    : undefined
+                }
+                onCancelPrintRequest={
+                  PRINT_LOCK_ENABLED
+                    ? () => void handleCancelPrintRequest()
+                    : undefined
+                }
+                onRespondPrintRequest={
+                  PRINT_LOCK_ENABLED
+                    ? (approve) => void handleRespondPrintRequest(approve)
+                    : undefined
                 }
                 onDocChange={updateDoc}
                 onStatus={setStatus}
                 onInsertField={insertField}
+                onPickPart={applyPartToLabel}
                 externalRows={erpRows}
                 onAudit={(action, detail, meta) => audit(action, detail, meta)}
+                onAfterSuccessfulPrint={handleAutoSaveAfterPrint}
                 onApplyBarcodeValue={(value) => {
                   if (selected?.type === 'barcode') {
                     updateElement(selected.id, { value })
@@ -1893,6 +2961,10 @@ export default function App() {
                   setErpRows(rows)
                   setLeftTab('data')
                 }}
+                onUsePart={(part) => {
+                  applyPartToLabel(part)
+                  setLeftTab('design')
+                }}
                 onStatus={setStatus}
                 onLogout={handleLogout}
               />
@@ -1902,6 +2974,7 @@ export default function App() {
 
         <section className="canvas-column" aria-label="Label canvas">
           <CanvasToolbar
+            compact
             history={history}
             hasClipboard={canPaste}
             hasSelection={hasSelection}
@@ -1918,7 +2991,10 @@ export default function App() {
             onZoomOut={() => bumpZoom(-ZOOM_STEP)}
             onZoomIn={() => bumpZoom(ZOOM_STEP)}
             onZoomReset={() => setZoom(null)}
-            onAddBarcode={() => addElement('barcode')}
+            onAddBarcode={() => {
+              setBarcodePickerMode('add')
+              setBarcodePickerOpen(true)
+            }}
             onAdd={addElement}
             onScan={() => {
               setScanInitialImage(undefined)
@@ -1939,80 +3015,153 @@ export default function App() {
             onToggleSnap={() => setSnapOn((v) => !v)}
             onToggleGrid={() => setGridOn((v) => !v)}
           />
-          <LabelCanvas
-            doc={doc}
-            previewData={previewData}
-            selectedIds={selectedIds}
-            snapMm={snapOn ? 1 : 0}
-            showGrid={gridOn}
-            showRulers={rulersOn}
-            zoom={zoom}
-            onEffectiveZoom={setEffectiveZoom}
-            editable={activeSource?.mode !== 'readonly'}
-            onSelect={selectElement}
-            onMarqueeSelect={selectElementsInBox}
-            onEditFocus={requestEditFocus}
-            onUpdateElement={updateElement}
-            onUpdateElements={updateElements}
-            onActivate={activateElement}
-            onCanvasMenu={(info) => {
-              pasteAtRef.current = { x: info.xMm, y: info.yMm }
-              setCanvasMenu(info)
-            }}
-            onDeleteSelected={() => deleteSelected()}
-            onStatus={setStatus}
-            photoCrop={photoCrop}
-            onPhotoCrop={(info) => {
-              void applyPhotoCrop(info)
-            }}
-            onCancelPhotoCrop={() => {
-              setPhotoCrop(null)
-              setStatus('Crop cancelled')
-            }}
-          />
+          <div className="canvas-stage">
+            <LabelCanvas
+              doc={doc}
+              previewData={previewData}
+              selectedIds={selectedIds}
+              snapMm={snapOn ? 1 : 0}
+              showGrid={gridOn}
+              showRulers={rulersOn}
+              zoom={zoom}
+              onEffectiveZoom={setEffectiveZoom}
+              editable={activeSource?.mode !== 'readonly'}
+              onSelect={selectElement}
+              onMarqueeSelect={selectElementsInBox}
+              onEditFocus={requestEditFocus}
+              onUpdateElement={updateElement}
+              onUpdateElements={updateElements}
+              onActivate={activateElement}
+              onCanvasMenu={(info) => {
+                pasteAtRef.current = { x: info.xMm, y: info.yMm }
+                setCanvasMenu(info)
+              }}
+              onDeleteSelected={() => deleteSelected()}
+              onStatus={setStatus}
+              photoCrop={photoCrop}
+              onPhotoCrop={(info) => {
+                void applyPhotoCrop(info)
+              }}
+              onCancelPhotoCrop={() => {
+                setPhotoCrop(null)
+                setStatus('Crop cancelled')
+              }}
+            />
+            {buildFloat === 'layers' && (
+              <div className="build-float-panel" role="dialog" aria-label="Layers">
+                <div className="build-float-head">
+                  <h2>Layers</h2>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setBuildFloat(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+                <LayersPanel
+                  elements={doc.elements}
+                  selectedIds={selectedIds}
+                  onSelect={selectAndEdit}
+                  onAddBarcode={() => {
+                    setBarcodePickerMode('add')
+                    setBarcodePickerOpen(true)
+                  }}
+                  onAdd={addElement}
+                />
+              </div>
+            )}
+            {buildFloat === 'photos' && (
+              <div className="build-float-panel" role="dialog" aria-label="Template photos">
+                <div className="build-float-head">
+                  <h2>Photos</h2>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setBuildFloat(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+                <TemplatePhotos
+                  photos={doc.photos ?? []}
+                  onPlace={(p) => placePhoto(p)}
+                  onRemove={removePhoto}
+                />
+              </div>
+            )}
+          </div>
         </section>
 
-        <Inspector
-          doc={doc}
-          selected={selected}
-          selection={selectedElements}
-          editFocusKey={editFocusKey}
-          onDocChange={updateDoc}
-          onReplaceDoc={replaceDoc}
-          onElementChange={updateElement}
-          onElementsChange={updateElements}
-          onSampleDataChange={(key, value) => {
-            setDoc((d) => {
-              const next = {
-                ...d,
-                sampleData: { ...d.sampleData, [key]: value },
+        {(selected || docSettingsOpen) && (
+          <Inspector
+            doc={doc}
+            selected={selected}
+            selection={selectedElements}
+            editFocusKey={editFocusKey}
+            showDocSettings={docSettingsOpen || !selected}
+            onCloseDocSettings={() => setDocSettingsOpen(false)}
+            onDocChange={updateDoc}
+            onReplaceDoc={replaceDoc}
+            onElementChange={updateElement}
+            onElementsChange={updateElements}
+            onSampleDataChange={(key, value) => {
+              const partKeys = new Set(['sku', 'part', 'Part#'])
+              if (partKeys.has(key) && value.trim()) {
+                const master = lookupCachedPart(value)
+                if (master) {
+                  applyPartToLabel(master, [
+                    'part',
+                    'description',
+                    'customer',
+                  ])
+                  return
+                }
               }
-              setPreviewData((prev) => ({ ...prev, [key]: value }))
-              return next
-            })
-          }}
-          onSampleDataRemove={(key) => {
-            setDoc((d) => {
-              const sampleData = { ...d.sampleData }
-              delete sampleData[key]
-              return { ...d, sampleData }
-            })
-            setPreviewData((prev) => {
-              const next = { ...prev }
-              delete next[key]
-              return next
-            })
-            setStatus(`Removed sample field "${key}"`)
-          }}
-          onDeleteSelected={deleteSelected}
-          onOpenBarcodePicker={openBarcodePickerEdit}
-        />
+              setDoc((d) => {
+                const next = {
+                  ...d,
+                  sampleData: { ...d.sampleData, [key]: value },
+                }
+                setPreviewData((prev) => ({ ...prev, [key]: value }))
+                return next
+              })
+            }}
+            onApplyPart={applyPartToLabel}
+            onSampleDataRemove={(key) => {
+              setDoc((d) => {
+                const sampleData = { ...d.sampleData }
+                delete sampleData[key]
+                return { ...d, sampleData }
+              })
+              setPreviewData((prev) => {
+                const next = { ...prev }
+                delete next[key]
+                return next
+              })
+              setStatus(`Removed sample field "${key}"`)
+            }}
+            onDeleteSelected={deleteSelected}
+            onOpenBarcodePicker={openBarcodePickerEdit}
+            onCropImage={(id) => startPhotoCrop('crop', id)}
+          />
+        )}
       </main>
 
       <footer className="statusbar">
         <span>{status}</span>
         <span>Ramko UI · local-first · no printer lock</span>
       </footer>
+
+      <SaveTemplateDialog
+        open={saveDialogOpen}
+        mode={saveDialogMode}
+        doc={doc}
+        previewData={previewData}
+        busy={busy}
+        onClose={() => setSaveDialogOpen(false)}
+        onConfirm={handleSaveJsonConfirm}
+      />
 
       <BarcodePicker
         open={barcodePickerOpen}
@@ -2083,6 +3232,10 @@ export default function App() {
             </div>
             <div className="template-modal-body">
               <TemplateGallery
+                variant="full"
+                activeName={doc.name}
+                activeTemplateId={activeSource?.templateId ?? null}
+                activeThumbDoc={doc}
                 onPick={applyTemplate}
                 onCreateCustom={(d) =>
                   applyCustomDocument(
@@ -2090,11 +3243,13 @@ export default function App() {
                     `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
                   )
                 }
-                onPickLibrary={(_d, entry) => pickLibraryEntry(entry)}
+                onPickLibrary={(d, entry) => pickLibraryEntry(entry, d)}
+                onNewLabelInFolder={createBlankLabelInFolder}
                 onImportBartenderZip={(file, folder) =>
                   void handleImportBartenderZipAsTemplates(file, folder)
                 }
                 onReloadDefaultPack={handleReloadDefaultPack}
+                onSyncFs01={handleSyncFs01}
                 importBusy={busy}
                 libraryEpoch={libraryEpoch}
               />
@@ -2122,6 +3277,16 @@ export default function App() {
                 type="button"
                 className="cm-item cm-item-strong"
                 onClick={() => {
+                  startPhotoCrop('crop', canvasMenu.elementId!)
+                  setCanvasMenu(null)
+                }}
+              >
+                Crop image
+              </button>
+              <button
+                type="button"
+                className="cm-item cm-item-strong"
+                onClick={() => {
                   startPhotoCrop('cut', canvasMenu.elementId!)
                   setCanvasMenu(null)
                 }}
@@ -2141,6 +3306,99 @@ export default function App() {
               <div className="cm-note">
                 Drag a box on the photo · Esc cancels
               </div>
+            </>
+          )}
+          {!canvasMenu.elementId && (
+            <>
+              <button
+                type="button"
+                className="cm-item cm-item-strong"
+                onClick={() => {
+                  addPartFieldSet(
+                    { x: canvasMenu.xMm, y: canvasMenu.yMm },
+                    { x: canvasMenu.clientX, y: canvasMenu.clientY },
+                  )
+                  setCanvasMenu(null)
+                }}
+              >
+                Add part set
+              </button>
+              <button
+                type="button"
+                className="cm-item cm-item-strong"
+                onClick={() => {
+                  addJulianDate({
+                    x: canvasMenu.xMm,
+                    y: canvasMenu.yMm,
+                  })
+                  setCanvasMenu(null)
+                }}
+              >
+                Add Julian date (YYDDD)
+              </button>
+              <button
+                type="button"
+                className="cm-item cm-item-strong"
+                onClick={() => {
+                  addRunningSerial({
+                    x: canvasMenu.xMm,
+                    y: canvasMenu.yMm,
+                  })
+                  setCanvasMenu(null)
+                }}
+              >
+                Add running #…
+              </button>
+              <div className="cm-note">More</div>
+              <button
+                type="button"
+                className="cm-item cm-item-strong"
+                onClick={() => {
+                  setBarcodePickerMode('add')
+                  setBarcodePickerOpen(true)
+                  setCanvasMenu(null)
+                }}
+              >
+                Add barcode…
+              </button>
+              {(
+                [
+                  ['text', 'Add text'],
+                  ['rect', 'Add box'],
+                  ['line', 'Add line'],
+                  ['image', 'Add image'],
+                  ['table', 'Add table'],
+                  ['rfid', 'Add RFID'],
+                  ['datetime', 'Add date/time'],
+                ] as const
+              ).map(([type, label]) => (
+                <button
+                  key={type}
+                  type="button"
+                  className="cm-item"
+                  onClick={() => {
+                    addElement(type, {
+                      x: canvasMenu.xMm,
+                      y: canvasMenu.yMm,
+                    })
+                    setCanvasMenu(null)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="cm-item"
+                onClick={() => {
+                  setScanInitialImage(undefined)
+                  setScanPlacement({ x: canvasMenu.xMm, y: canvasMenu.yMm })
+                  setScanOpen(true)
+                  setCanvasMenu(null)
+                }}
+              >
+                Scan / OCR…
+              </button>
             </>
           )}
           <button
@@ -2163,37 +3421,117 @@ export default function App() {
           >
             Convert image (OCR)…
           </button>
-          {!canvasMenu.elementId && (
-            <>
-              {(
-                [
-                  ['barcode', 'Add barcode here'],
-                  ['text', 'Add text here'],
-                  ['rect', 'Add box here'],
-                  ['line', 'Add line here'],
-                  ['image', 'Add image here'],
-                  ['datetime', 'Add date/time here'],
-                ] as const
-              ).map(([type, label]) => (
-                <button
-                  key={type}
-                  type="button"
-                  className="cm-item"
-                  onClick={() => {
-                    addElement(type, {
-                      x: canvasMenu.xMm,
-                      y: canvasMenu.yMm,
-                    })
-                    setCanvasMenu(null)
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </>
-          )}
           {canvasMenu.elementId && (
             <>
+              {(() => {
+                const clicked = doc.elements.find(
+                  (e) => e.id === canvasMenu.elementId,
+                )
+                const canLoadPart =
+                  clicked &&
+                  (clicked.type === 'text' || clicked.type === 'barcode')
+                const canName =
+                  clicked &&
+                  (clicked.type === 'text' ||
+                    clicked.type === 'datetime' ||
+                    clicked.type === 'barcode')
+                const qrTarget =
+                  doc.elements.find(
+                    (e) =>
+                      selectedIds.includes(e.id) &&
+                      e.type === 'barcode' &&
+                      (e.symbology === 'qrcode' ||
+                        e.symbology === 'datamatrix' ||
+                        e.symbology === 'gs1qrcode'),
+                  ) ??
+                  doc.elements.find(
+                    (e) =>
+                      e.type === 'barcode' &&
+                      (e.symbology === 'qrcode' ||
+                        e.symbology === 'datamatrix' ||
+                        e.symbology === 'gs1qrcode'),
+                  )
+                if (!clicked || (!canName && !canLoadPart)) return null
+                const ref =
+                  clicked.refName ||
+                  nextTextRefName({
+                    ...doc,
+                    elements: doc.elements.filter(
+                      (e) => e.id !== clicked.id,
+                    ),
+                  })
+                return (
+                  <>
+                    {canLoadPart && (
+                      <button
+                        type="button"
+                        className="cm-item cm-item-strong"
+                        onClick={() => {
+                          setCanvasPartPick({
+                            x: canvasMenu.clientX,
+                            y: canvasMenu.clientY,
+                          })
+                          setCanvasMenu(null)
+                        }}
+                      >
+                        Load sheet / Part #…
+                      </button>
+                    )}
+                    {canName && (
+                    <button
+                      type="button"
+                      className="cm-item"
+                      onClick={() => {
+                        const name =
+                          window.prompt(
+                            'Object name (for QR formula)',
+                            clicked.refName || ref,
+                          )?.trim() || ''
+                        if (!name) {
+                          setCanvasMenu(null)
+                          return
+                        }
+                        updateElement(clicked.id, {
+                          refName: normalizeRefName(name),
+                        })
+                        setStatus(`Named [${normalizeRefName(name)}]`)
+                        setCanvasMenu(null)
+                      }}
+                    >
+                      Object name…
+                      {clicked.refName
+                        ? ` ([${normalizeRefName(clicked.refName)}])`
+                        : ''}
+                    </button>
+                    )}
+                    {qrTarget && qrTarget.id !== clicked.id && (
+                      <>
+                        <button
+                          type="button"
+                          className="cm-item cm-item-strong"
+                          onClick={() => {
+                            const name = normalizeRefName(
+                              clicked.refName || ref,
+                            )
+                            if (!clicked.refName) {
+                              updateElement(clicked.id, { refName: name })
+                            }
+                            updateElement(qrTarget.id, {
+                              value: `${qrTarget.value}[${name}]`,
+                            })
+                            setSelectedIds([qrTarget.id])
+                            setStatus(`QR ← [${name}]`)
+                            setCanvasMenu(null)
+                          }}
+                        >
+                          Add [{normalizeRefName(clicked.refName || ref)}] to
+                          QR
+                        </button>
+                      </>
+                    )}
+                  </>
+                )
+              })()}
               {doc.elements.find((e) => e.id === canvasMenu.elementId)
                 ?.type === 'barcode' && (
                 <button
@@ -2266,7 +3604,98 @@ export default function App() {
           >
             Paste
           </button>
+          {selectedIds.length >= 2 && (
+            <>
+              <div className="cm-note">Align selection</div>
+              {(
+                [
+                  ['left', 'Align left'],
+                  ['center-h', 'Align centers'],
+                  ['right', 'Align right'],
+                  ['top', 'Align top'],
+                  ['middle', 'Align middle'],
+                  ['bottom', 'Align bottom'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className="cm-item"
+                  onClick={() => {
+                    alignSelection(mode)
+                    setCanvasMenu(null)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </>
+          )}
+          <div className="cm-note">View</div>
+          <button
+            type="button"
+            className="cm-item"
+            onClick={() => {
+              setSnapOn((v) => !v)
+              setCanvasMenu(null)
+            }}
+          >
+            Snap {snapOn ? 'On' : 'Off'}
+          </button>
+          <button
+            type="button"
+            className="cm-item"
+            onClick={() => {
+              setGridOn((v) => !v)
+              setCanvasMenu(null)
+            }}
+          >
+            Grid {gridOn ? 'On' : 'Off'}
+          </button>
+          <div className="cm-note">Panels</div>
+          <button
+            type="button"
+            className="cm-item"
+            onClick={() => {
+              setBuildFloat((v) => (v === 'layers' ? null : 'layers'))
+              setCanvasMenu(null)
+            }}
+          >
+            {buildFloat === 'layers' ? 'Hide layers' : 'Show layers'}
+          </button>
+          <button
+            type="button"
+            className="cm-item"
+            onClick={() => {
+              setBuildFloat((v) => (v === 'photos' ? null : 'photos'))
+              setCanvasMenu(null)
+            }}
+          >
+            {buildFloat === 'photos' ? 'Hide photos' : 'Show photos'}
+          </button>
+          <button
+            type="button"
+            className="cm-item"
+            onClick={() => {
+              setDocSettingsOpen(true)
+              setCanvasMenu(null)
+            }}
+          >
+            Label size &amp; settings…
+          </button>
         </ContextMenu>
+      )}
+      {canvasPartPick && (
+        <PartsQuickPickMenu
+          x={canvasPartPick.x}
+          y={canvasPartPick.y}
+          activePart={doc.sampleData.sku || doc.sampleData.part || undefined}
+          onClose={() => setCanvasPartPick(null)}
+          onPick={(part) => {
+            applyPartToLabel(part, ['part', 'description', 'customer'])
+            setCanvasPartPick(null)
+          }}
+        />
       )}
     </div>
   )

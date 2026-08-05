@@ -18,6 +18,18 @@ type Props = {
   onLoggedIn: (session: AccessSession) => void
 }
 
+/** Show seed-password tip on this PC and on shop-floor LAN IPs (not public hosts). */
+function isLocalDevHost(): boolean {
+  if (typeof window === 'undefined') return false
+  const h = window.location.hostname
+  if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]') return true
+  // Private LAN — colleagues sharing npm run dev:lan
+  if (/^10\.\d+\.\d+\.\d+$/.test(h)) return true
+  if (/^192\.168\.\d+\.\d+$/.test(h)) return true
+  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(h)) return true
+  return false
+}
+
 export function LoginGate({ onLoggedIn }: Props) {
   const [name, setName] = useState('admin')
   const [pin, setPin] = useState('')
@@ -29,11 +41,13 @@ export function LoginGate({ onLoggedIn }: Props) {
   const [confirmReset, setConfirmReset] = useState(false)
   const [notice, setNotice] = useState('')
   const sso = loadSsoConfig()
+  const localDev = isLocalDevHost()
+  const adminSeed = SEED_USERS.find((u) => u.name === 'admin')
 
   useEffect(() => {
     void ensureSeedUsers().then((list) => {
       setUsers(list.map((u) => u.name))
-      setName(list[0]?.name ?? 'admin')
+      setName('admin')
     })
     const existing = getSession()
     if (existing?.mustChangePin) {
@@ -45,27 +59,31 @@ export function LoginGate({ onLoggedIn }: Props) {
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     setError('')
-    const session = await loginWithPin(name, pin)
-    if (!session) {
-      const entries = appendAudit({
-        user: name.trim() || 'unknown',
-        role: '',
-        action: 'login_failed',
-        detail: `failed password login · station ${stationName()}`,
-        station: stationName(),
-        meta: { hostname: stationName(), success: false },
-      })
-      pushAuditEntryOptional(entries[0]!)
-      setError('Wrong user or password')
-      return
+    try {
+      const session = await loginWithPin(name, pin)
+      if (!session) {
+        const entries = appendAudit({
+          user: name.trim() || 'unknown',
+          role: '',
+          action: 'login_failed',
+          detail: `failed password login · station ${stationName()}`,
+          station: stationName(),
+          meta: { hostname: stationName(), success: false },
+        })
+        pushAuditEntryOptional(entries[0]!)
+        setError('Wrong user or password')
+        return
+      }
+      if (session.mustChangePin) {
+        setPending(session)
+        setNewPin('')
+        setConfirmPin('')
+        return
+      }
+      onLoggedIn(session)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign-in failed')
     }
-    if (session.mustChangePin) {
-      setPending(session)
-      setNewPin('')
-      setConfirmPin('')
-      return
-    }
-    onLoggedIn(session)
   }
 
   async function submitNewPin(e: React.FormEvent) {
@@ -181,6 +199,26 @@ export function LoginGate({ onLoggedIn }: Props) {
           first sign-in. Locked out? Use{' '}
           <strong>Forgot password</strong> below to restore defaults.
         </p>
+        {localDev && adminSeed && (
+          <p className="login-lead" style={{ marginTop: 0 }}>
+            <strong>Local dev:</strong> user <code>admin</code> · password{' '}
+            <code>{adminSeed.pin}</code>
+            {' · '}
+            <button
+              type="button"
+              className="btn btn-subtle"
+              style={{ display: 'inline', padding: '0 6px', verticalAlign: 'baseline' }}
+              onClick={() => {
+                setName('admin')
+                setPin(adminSeed.pin)
+                setError('')
+                setNotice('Filled admin seed — click Continue')
+              }}
+            >
+              Fill &amp; use seed
+            </button>
+          </p>
+        )}
         <label className="field-stack">
           User
           <select
@@ -230,12 +268,15 @@ export function LoginGate({ onLoggedIn }: Props) {
                   void resetUsersToDefaults()
                     .then((list) => {
                       setUsers(list.map((u) => u.name))
-                      setName(list[0]?.name ?? 'admin')
-                      setPin('')
+                      setName('admin')
+                      const seed = SEED_USERS.find((u) => u.name === 'admin')
+                      setPin(localDev && seed ? seed.pin : '')
                       setError('')
                       setConfirmReset(false)
                       setNotice(
-                        'Default accounts restored — sign in with your team password.',
+                        localDev && seed
+                          ? `Default accounts restored — admin password filled (${seed.pin}). Click Continue.`
+                          : 'Default accounts restored — sign in as admin with the team seed password.',
                       )
                     })
                     .catch((err: unknown) =>

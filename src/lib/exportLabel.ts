@@ -3,10 +3,12 @@ import type { DataRow, LabelDocument, LabelElement } from '../types/label'
 import { renderBarcodeDataUrl } from './barcode'
 import { resolveDateTime } from './datetime'
 import { documentForRow } from './intelligent'
+import { isFullBleedBorder } from './reflowLabel'
 import { normalizeFontFamily } from './textMetrics'
 import { mmToDots } from './units'
-import { resolveTemplate } from './resolve'
+import { resolveBarcodePayload, resolveTemplate } from './resolve'
 import { buildRowData } from './serial'
+import { wrapCanvasText } from './wrapText'
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -22,11 +24,15 @@ async function drawElement(
   el: LabelElement,
   data: DataRow,
   dpi: number,
+  doc: LabelDocument,
+  scale = 1,
 ) {
-  const x = mmToDots(el.x, dpi)
-  const y = mmToDots(el.y, dpi)
-  const w = mmToDots(el.w, dpi)
-  const h = mmToDots(el.h, dpi)
+  if (el.type === 'rect' && isFullBleedBorder(el, doc.size)) return
+
+  const x = mmToDots(el.x * scale, dpi)
+  const y = mmToDots(el.y * scale, dpi)
+  const w = mmToDots(el.w * scale, dpi)
+  const h = mmToDots(el.h * scale, dpi)
 
   ctx.save()
   if (el.rotation) {
@@ -40,31 +46,47 @@ async function drawElement(
       el.type === 'datetime'
         ? resolveDateTime(el, data)
         : resolveTemplate(el.value, data)
-    const fontPx = mmToDots(el.fontSize, dpi)
+    const fontPx = mmToDots(el.fontSize * scale, dpi)
     const weight = el.bold ? '700' : '400'
     const style = el.italic ? 'italic' : 'normal'
     ctx.fillStyle = el.color || '#000'
     ctx.font = `${style} ${weight} ${fontPx}px ${normalizeFontFamily(el.fontFamily)}`
     ctx.textBaseline = 'top'
     ctx.textAlign = el.align || 'left'
+    // Shop rule: always wrap inside the label stock — never paint past the edge.
+    const labelMax = mmToDots((doc.size.w - el.x - 1) * scale, dpi)
+    const wrapW = Math.max(1, Math.min(w, labelMax))
     const tx =
-      el.align === 'center' ? x + w / 2 : el.align === 'right' ? x + w : x
-    ctx.fillText(text, tx, y, w)
-    if (el.underline) {
-      const metrics = ctx.measureText(text)
-      const textW = Math.min(metrics.width, w)
-      const left =
-        el.align === 'center'
-          ? tx - textW / 2
-          : el.align === 'right'
-            ? tx - textW
-            : tx
-      ctx.strokeStyle = el.color || '#000'
-      ctx.lineWidth = Math.max(1, fontPx / 12)
-      ctx.beginPath()
-      ctx.moveTo(left, y + fontPx + 1)
-      ctx.lineTo(left + textW, y + fontPx + 1)
-      ctx.stroke()
+      el.align === 'center'
+        ? x + wrapW / 2
+        : el.align === 'right'
+          ? x + wrapW
+          : x
+    const lines = wrapCanvasText(
+      (line) => ctx.measureText(line).width,
+      text,
+      wrapW,
+    )
+    const lineH = fontPx
+    for (let i = 0; i < lines.length; i++) {
+      const ly = y + i * lineH
+      const line = lines[i]!
+      ctx.fillText(line, tx, ly)
+      if (el.underline) {
+        const textW = Math.min(ctx.measureText(line).width, w)
+        const left =
+          el.align === 'center'
+            ? tx - textW / 2
+            : el.align === 'right'
+              ? tx - textW
+              : tx
+        ctx.strokeStyle = el.color || '#000'
+        ctx.lineWidth = Math.max(1, fontPx / 12)
+        ctx.beginPath()
+        ctx.moveTo(left, ly + fontPx + 1)
+        ctx.lineTo(left + textW, ly + fontPx + 1)
+        ctx.stroke()
+      }
     }
   } else if (el.type === 'rect') {
     if (el.fill && el.fill !== 'transparent') {
@@ -73,26 +95,29 @@ async function drawElement(
     }
     if (el.stroke) {
       ctx.strokeStyle = el.stroke
-      ctx.lineWidth = mmToDots(el.strokeWidth ?? 0.3, dpi)
+      ctx.lineWidth = mmToDots((el.strokeWidth ?? 0.3) * scale, dpi)
       ctx.strokeRect(x, y, w, h)
     }
   } else if (el.type === 'line') {
     ctx.strokeStyle = el.stroke || '#000'
-    ctx.lineWidth = mmToDots(el.strokeWidth ?? 0.4, dpi)
+    ctx.lineWidth = mmToDots((el.strokeWidth ?? 0.4) * scale, dpi)
     ctx.beginPath()
     ctx.moveTo(x, y)
     ctx.lineTo(x + w, y)
     ctx.stroke()
   } else if (el.type === 'barcode') {
-    const text = resolveTemplate(el.value, data)
+    const text = resolveBarcodePayload(el.value, data, doc, el.symbology)
     const url = await renderBarcodeDataUrl({
       symbology: el.symbology,
       text,
       widthPx: w,
       heightPx: h,
+      pxPerMm: dpi / 25.4,
       humanReadable: el.humanReadable,
+      fontFamily: el.fontFamily,
     })
     const img = await loadImage(url)
+    ctx.imageSmoothingEnabled = false
     ctx.drawImage(img, x, y, w, h)
   } else if (el.type === 'image' && el.src) {
     try {
@@ -111,6 +136,7 @@ export async function renderLabelCanvas(
   doc: LabelDocument,
   data?: DataRow,
   dpi = doc.dpi,
+  scale = 1,
 ): Promise<HTMLCanvasElement> {
   const row = data ?? buildRowData(doc, undefined, 0)
   const filtered = documentForRow(doc, row)
@@ -123,9 +149,85 @@ export async function renderLabelCanvas(
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
 
+  const s = Math.max(0.8, Math.min(2, scale))
   for (const el of filtered.elements) {
-    await drawElement(ctx, el, row, dpi)
+    await drawElement(ctx, el, row, dpi, filtered, s)
   }
+  return canvas
+}
+
+export type PrintPreviewLayout = {
+  labelsAcross?: number
+  columnGapMm?: number
+  printScale?: number
+  dpi?: number
+}
+
+/**
+ * One printer frame: 1–N labels across, matching print settings
+ * (scale, column gap, no full-bleed design border).
+ */
+export async function renderPrintPreviewCanvas(
+  doc: LabelDocument,
+  rows: DataRow[],
+  layout: PrintPreviewLayout = {},
+): Promise<HTMLCanvasElement> {
+  const across = Math.max(1, Math.min(4, Math.round(layout.labelsAcross ?? 1)))
+  const gap = Math.max(0, layout.columnGapMm ?? 2)
+  const scale = Math.max(0.8, Math.min(2, layout.printScale ?? 1))
+  const dpi =
+    layout.dpi === 600 || layout.dpi === 300 || layout.dpi === 203
+      ? layout.dpi
+      : doc.dpi === 600
+        ? 600
+        : doc.dpi === 300
+          ? 300
+          : 203
+
+  let chunk = rows.slice(0, across)
+  if (chunk.length === 0) {
+    chunk = [buildRowData(doc, undefined, 0)]
+  }
+  while (chunk.length < across) {
+    chunk.push(chunk[chunk.length - 1]!)
+  }
+
+  const frameWmm = across * doc.size.w + (across - 1) * gap
+  const frameHmm = doc.size.h
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(mmToDots(frameWmm, dpi))
+  canvas.height = Math.round(mmToDots(frameHmm, dpi))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Could not get canvas context')
+
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+  // Light guides so dual-column cells are obvious
+  if (across > 1) {
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)'
+    ctx.lineWidth = 1
+    for (let col = 1; col < across; col++) {
+      const gx = Math.round(mmToDots(col * doc.size.w + (col - 1) * gap + gap / 2, dpi))
+      ctx.beginPath()
+      ctx.moveTo(gx, 0)
+      ctx.lineTo(gx, canvas.height)
+      ctx.stroke()
+    }
+  }
+
+  for (let col = 0; col < across; col++) {
+    const row = chunk[col]!
+    const filtered = documentForRow(doc, row)
+    const x0 = mmToDots(col * (doc.size.w + gap), dpi)
+    ctx.save()
+    ctx.translate(x0, 0)
+    for (const el of filtered.elements) {
+      await drawElement(ctx, el, row, dpi, filtered, scale)
+    }
+    ctx.restore()
+  }
+
   return canvas
 }
 
@@ -213,4 +315,44 @@ export function downloadBlob(blob: Blob, filename: string) {
 
 export function downloadText(text: string, filename: string) {
   downloadBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), filename)
+}
+
+export type SaveFileOptions = {
+  /** e.g. label size folder `4x2` under templates\ */
+  subfolder?: string
+  category?: import('./fileArchive').FileCategory
+}
+
+/**
+ * Prefer writing to \\FS01\production\RamkoPrintServer via the local bridge.
+ * Falls back to the browser Downloads folder if the share/bridge is unavailable.
+ */
+export async function saveBlob(
+  blob: Blob,
+  filename: string,
+  opts?: SaveFileOptions,
+): Promise<{ path: string; via: 'share' | 'download' }> {
+  try {
+    const { persistBlobToShare } = await import('./fileArchive')
+    const path = await persistBlobToShare(blob, filename, {
+      category: opts?.category,
+      subfolder: opts?.subfolder,
+    })
+    return { path, via: 'share' }
+  } catch {
+    downloadBlob(blob, filename)
+    return { path: filename, via: 'download' }
+  }
+}
+
+export async function saveText(
+  text: string,
+  filename: string,
+  opts?: SaveFileOptions,
+): Promise<{ path: string; via: 'share' | 'download' }> {
+  return saveBlob(
+    new Blob([text], { type: 'text/plain;charset=utf-8' }),
+    filename,
+    opts,
+  )
 }

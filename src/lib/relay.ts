@@ -19,8 +19,33 @@ import type { LabelDocument } from '../types/label'
 const CONFIG_KEY = 'ramko-relay-config-v1'
 const DEFAULT_TIMEOUT_MS = 6000
 
-/** Same-machine default from `npm run relay` (see server/README.md). */
-export const LOCAL_RELAY_URL = 'http://localhost:17777'
+/**
+ * Same-machine default from `npm run relay` (see server/README.md).
+ * Prefer 127.0.0.1 over "localhost" — on Windows the relay often binds IPv4
+ * only, while Chromium may resolve localhost to ::1 and fail the health check.
+ */
+export const LOCAL_RELAY_DIRECT_URL = 'http://127.0.0.1:17777'
+
+/** Vite same-origin proxy (see vite.config.ts) — avoids Chrome local-network blocks. */
+export const LOCAL_RELAY_PROXY_PATH = '/__ramko/relay'
+
+/**
+ * Best local relay URL for this page: Vite proxy on :1420 (works for LAN share
+ * links like http://10.x.x.x:1420 too), else direct :17777 on this machine.
+ */
+export function localRelayUrl(): string {
+  if (typeof window !== 'undefined') {
+    const { protocol, port, origin } = window.location
+    // Dev server proxies /__ramko/relay → the host's relay (LAN-safe).
+    if (port === '1420' && (protocol === 'http:' || protocol === 'https:')) {
+      return `${origin}${LOCAL_RELAY_PROXY_PATH}`
+    }
+  }
+  return LOCAL_RELAY_DIRECT_URL
+}
+
+/** @deprecated Prefer localRelayUrl() — kept for existing imports/messages. */
+export const LOCAL_RELAY_URL = LOCAL_RELAY_DIRECT_URL
 
 /**
  * Optional build-time default (`VITE_MASTER_URL`) for hosted frontends
@@ -37,9 +62,11 @@ export function builtInMasterUrl(): string {
 
 /** Probe order when localStorage has no master URL yet. */
 export function masterProbeCandidates(): string[] {
-  const urls = [LOCAL_RELAY_URL]
+  const local = localRelayUrl()
+  const urls = [local]
+  if (local !== LOCAL_RELAY_DIRECT_URL) urls.push(LOCAL_RELAY_DIRECT_URL)
   const builtIn = builtInMasterUrl()
-  if (builtIn && builtIn !== LOCAL_RELAY_URL) urls.push(builtIn)
+  if (builtIn && !urls.includes(builtIn)) urls.push(builtIn)
   return urls
 }
 
@@ -102,7 +129,18 @@ export type RelayPrinter = {
   host: string
   port: number
   language?: string
+  /** Printhead DPI from relay config (auto-applied when this printer is picked). */
+  dpi?: 203 | 300 | 600
   default?: boolean
+}
+
+/** Normalize relay/catalog DPI onto values the label document accepts. */
+export function normalizeRelayPrinterDpi(
+  dpi: unknown,
+): 203 | 300 | 600 | null {
+  const n = Number(dpi)
+  if (n === 300 || n === 600 || n === 203) return n
+  return null
 }
 
 export type CentralAllocation = {
@@ -227,7 +265,18 @@ export function saveRelayConfig(cfg: RelayConfig): RelayConfig {
 function normalizeUrl(url: string): string {
   const trimmed = url.trim().replace(/\/+$/, '')
   if (!trimmed) return ''
-  return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  // Rewrite loopback hostname → IPv4 so browser health checks match the relay bind.
+  try {
+    const u = new URL(withScheme)
+    if (u.hostname === 'localhost') {
+      u.hostname = '127.0.0.1'
+      return u.toString().replace(/\/$/, '')
+    }
+  } catch {
+    /* keep withScheme */
+  }
+  return withScheme
 }
 
 function normalizeConfig(cfg: RelayConfig): RelayConfig {

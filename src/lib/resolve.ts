@@ -1,3 +1,6 @@
+import type { DataRow, LabelDocument, LabelElement } from '../types/label'
+import { resolveDateTime } from './datetime'
+
 /** Replace {{field}} tokens with values from a data row. */
 export function resolveTemplate(
   template: string,
@@ -6,4 +9,156 @@ export function resolveTemplate(
   return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) => {
     return data[key] ?? ''
   })
+}
+
+/**
+ * Ramko 5-part QR payload (legacy quick-fill):
+ * 1 part  2 prefix  3 julian  4 serial  5 lot
+ * Prefer named objects `[TEXT1]:[TEXT2]…` for flexible layouts.
+ */
+export const RAMKO_QR_FIVE_FIELD =
+  '(P){{sku}}:(1T)RMK{{julian}}{{serial}}{{lot}}' as const
+
+/** Object names for compose formulas — match case-insensitively. */
+export function normalizeRefName(name: string): string {
+  return name.trim().replace(/\s+/g, '_').toUpperCase()
+}
+
+export function findElementByRefName(
+  doc: LabelDocument,
+  name: string,
+): LabelElement | null {
+  const key = normalizeRefName(name)
+  if (!key) return null
+  return (
+    doc.elements.find(
+      (el) => el.refName && normalizeRefName(el.refName) === key,
+    ) ?? null
+  )
+}
+
+/** Next free TEXT1, TEXT2, … name on this label. */
+export function nextTextRefName(doc: LabelDocument): string {
+  const used = new Set(
+    doc.elements
+      .map((el) => (el.refName ? normalizeRefName(el.refName) : ''))
+      .filter(Boolean),
+  )
+  let n = 1
+  while (used.has(`TEXT${n}`)) n++
+  return `TEXT${n}`
+}
+
+/**
+ * Resolved printable content of one object (no nested [refs] — avoids QR loops).
+ * Only text / datetime feed QR formulas — never another barcode (that dumps
+ * the formula itself when the QR is named and included as `[QR]`).
+ */
+export function resolveElementPlainContent(
+  el: LabelElement,
+  data: DataRow,
+): string {
+  switch (el.type) {
+    case 'text':
+      return resolveTemplate(el.value, data)
+    case 'datetime':
+      return resolveDateTime(el, data)
+    default:
+      return ''
+  }
+}
+
+const REF_TOKEN = /\[([^\]]+)\]/g
+
+/**
+ * Expand `[TEXT1]:[TEXT2]…` using named objects, then `{{fields}}`.
+ * Example: `[PT_NUMBER]:[CODE1][JULIANDATE][RUNNINGNO]-[LOTNUMBER]`
+ * Pass `stripWhitespace` for QR / 2D codes only — linear barcodes may need spaces.
+ */
+export function resolvePayload(
+  template: string,
+  data: DataRow,
+  doc?: LabelDocument | null,
+  opts?: { stripWhitespace?: boolean },
+): string {
+  let s = template
+  if (doc && s.includes('[')) {
+    s = s.replace(REF_TOKEN, (_m, name: string) => {
+      const el = findElementByRefName(doc, name)
+      return el ? resolveElementPlainContent(el, data) : ''
+    })
+  }
+  const out = resolveTemplate(s, data)
+  return opts?.stripWhitespace ? out.replace(/\s+/g, '') : out
+}
+
+const STRIP_WS_SYMBOLOGIES = new Set([
+  'qrcode',
+  'gs1qrcode',
+  'datamatrix',
+  'gs1datamatrix',
+  'hibcdatamatrix',
+  'azteccode',
+])
+
+/** Resolve barcode/QR data — strip spaces for QR/2D only (shop rule). */
+export function resolveBarcodePayload(
+  template: string,
+  data: DataRow,
+  doc: LabelDocument | null | undefined,
+  symbology: string,
+): string {
+  return resolvePayload(template, data, doc, {
+    stripWhitespace: STRIP_WS_SYMBOLOGIES.has(symbology),
+  })
+}
+
+/**
+ * Build `[TEXT1][TEXT2]…` from named text/datetime objects (not barcodes).
+ * No separators — type spaces/`:`/`-` between tokens in the QR formula.
+ */
+export function suggestComposeFormula(
+  doc: LabelDocument,
+  excludeId?: string,
+): string {
+  const named = doc.elements
+    .filter(
+      (el) =>
+        el.id !== excludeId &&
+        el.refName &&
+        (el.type === 'text' || el.type === 'datetime'),
+    )
+    .sort((a, b) => a.y - b.y || a.x - b.x)
+  if (!named.length) return ''
+  return named.map((el) => `[${normalizeRefName(el.refName!)}]`).join('')
+}
+
+/**
+ * Shop QR: `(P)part:(1T)RMK{julian}{serial}-{lot}` — no spaces.
+ * Uses named objects when present:
+ * `[PT_NUMBER]:[CODE1][JULIANDATE][RUNNINGNO]-[LOTNUMBER]`
+ */
+export function suggestRamkoComposeFormula(
+  doc: LabelDocument,
+  excludeId?: string,
+): string | null {
+  const names = new Set(
+    doc.elements
+      .filter(
+        (el) =>
+          el.id !== excludeId &&
+          el.refName &&
+          (el.type === 'text' || el.type === 'datetime'),
+      )
+      .map((el) => normalizeRefName(el.refName!)),
+  )
+  const need = [
+    'PT_NUMBER',
+    'CODE1',
+    'JULIANDATE',
+    'RUNNINGNO',
+    'LOTNUMBER',
+  ] as const
+  if (!need.every((n) => names.has(n))) return null
+  return '[PT_NUMBER]:[CODE1][JULIANDATE][RUNNINGNO]-[LOTNUMBER]'
 }
