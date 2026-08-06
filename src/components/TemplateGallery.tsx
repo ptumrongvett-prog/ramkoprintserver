@@ -11,8 +11,11 @@ import {
 } from '../lib/customSizePresets'
 import { formatSizeInches } from '../lib/import/btw'
 import { thumbDataUri, thumbDataUriAsync } from '../lib/renderThumb'
-import { CLOUD_SERIAL_PEEK_EVENT } from '../lib/cloudSerials'
-import { counterIdForDoc, peekCloudNext } from '../lib/serial'
+import {
+  CLOUD_SERIAL_PEEK_EVENT,
+  peekCloudNext,
+} from '../lib/cloudSerials'
+import { counterIdForDoc } from '../lib/serial'
 import { LABEL_TEMPLATES, buildBlankCustomSize, type LabelTemplate } from '../lib/templates'
 import { ContextMenu } from './ContextMenu'
 import {

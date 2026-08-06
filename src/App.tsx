@@ -140,7 +140,7 @@ import {
   nextTextRefName,
   normalizeRefName,
 } from './lib/resolve'
-import { clampElementToLabel, isFullBleedBorder } from './lib/reflowLabel'
+import { isFullBleedBorder } from './lib/reflowLabel'
 import {
   can,
   effectiveSession,
@@ -537,8 +537,8 @@ export default function App() {
   /**
    * After each successful print — save .ramko.json with the next serial,
    * update the open document, and mirror Controlled to the master when applicable.
-   * Controlled cloud save pads +10 past lastPrinted so another station cannot
-   * collide on a stale local number.
+   * Controlled cloud save pads +1 past lastPrinted so the next station gets
+   * the following number (A→000001, B→000002, C→000003).
    */
   async function handleAutoSaveAfterPrint(
     printedDoc: LabelDocument,
@@ -551,7 +551,7 @@ export default function App() {
         ? info.lastPrinted + step
         : printedDoc.serial?.start)
 
-    // Cloud: pad next = lastPrinted + 10 (never rewind / never local).
+    // Cloud: pad next = lastPrinted + 1 (never rewind / never local).
     if (printedDoc.serial) {
       try {
         const {
@@ -1211,7 +1211,7 @@ export default function App() {
     })
   }
 
-  /** Arrow-key nudge — tiny step; Shift = 1 mm. Holding key repeats (browser). */
+  /** Arrow-key nudge — 1 mm; Shift = 0.1 mm. Holding key repeats (browser). */
   function nudgeSelected(
     dx: number,
     dy: number,
@@ -1224,13 +1224,17 @@ export default function App() {
         ...d,
         elements: d.elements.map((el) => {
           if (!ids.has(el.id) || isFullBleedBorder(el, d.size)) return el
+          // Position only. Cap the reserved footprint so a wide text wrap-box
+          // on a 1×1″ label cannot pin x/y (felt like arrows “did nothing”).
+          const reserveW = Math.min(1, Math.max(0.2, Number(el.w) || 0.2))
+          const reserveH = Math.min(1, Math.max(0.2, Number(el.h) || 0.2))
           const x = Math.round((el.x + dx) * 1000) / 1000
           const y = Math.round((el.y + dy) * 1000) / 1000
-          return clampElementToLabel(
-            { ...el, x, y } as LabelElement,
-            d.size,
-            0,
-          )
+          return {
+            ...el,
+            x: Math.min(Math.max(0, x), Math.max(0, d.size.w - reserveW)),
+            y: Math.min(Math.max(0, y), Math.max(0, d.size.h - reserveH)),
+          } as LabelElement
         }),
       }
     }, opts)
@@ -2176,7 +2180,14 @@ export default function App() {
           return
         }
       }
-      if (typing) return
+      const isArrow =
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown'
+      // Inspector/form focus used to swallow arrows. With a canvas selection,
+      // arrows always nudge (inline canvas text edit still keeps caret keys).
+      if (typing && !(isArrow && selectedIds.length && !canvasEdit)) return
       if (mod && e.key === 'z' && !e.shiftKey) {
         e.preventDefault()
         handleUndo()
@@ -2225,16 +2236,10 @@ export default function App() {
         e.preventDefault()
         deleteSelected()
       }
-      if (
-        selectedIds.length &&
-        (e.key === 'ArrowLeft' ||
-          e.key === 'ArrowRight' ||
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown')
-      ) {
+      if (selectedIds.length && isArrow) {
         e.preventDefault()
-        // 0.1 mm nudge; Shift = 1 mm. Hold key → browser key-repeat keeps moving.
-        const step = e.shiftKey ? 1 : 0.1
+        // 1 mm nudge; Shift = 0.1 mm fine. Hold key → browser key-repeat keeps moving.
+        const step = e.shiftKey ? 0.1 : 1
         const dx =
           e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
         const dy =

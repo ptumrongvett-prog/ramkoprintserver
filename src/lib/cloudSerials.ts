@@ -150,10 +150,11 @@ export async function allocateCloudSerials(
 }
 
 /**
- * Gap reserved on cloud after a station prints + saves, so another PC that
- * still holds a stale local "next" cannot collide on the same barcode.
+ * Advance cloud “next” past the last printed number after a station saves.
+ * Pad 1 → A prints 000001, B gets 000002, C gets 000003 (no skipped block).
+ * Concurrent stations still rely on Firestore allocate transactions for uniqueness.
  */
-export const CLOUD_STATION_SAVE_PAD = 10
+export const CLOUD_STATION_SAVE_PAD = 1
 
 /** Admin seed / force-set the next number (cloud). Prefer bumpCloudSerialAtLeast from stations. */
 export async function setCloudSerial(
