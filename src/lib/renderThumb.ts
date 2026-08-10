@@ -28,14 +28,14 @@ import { resolveDateTime } from './datetime'
 import { documentForRow } from './intelligent'
 import { resolveBarcodePayload, resolveTemplate } from './resolve'
 import { buildRowData } from './serial'
-import { autoFitFontSize, measureTextWidthApprox } from './textAutoFit'
+import { layoutLabelText } from './elementGeometry'
 
 /** exportLabel's default ink. */
 const INK = '#000'
 const PLACEHOLDER_FILL = '#f2f2f2'
 const PLACEHOLDER_STROKE = '#999'
-/** Matches autoFitFontSize's default line height. */
-const LINE_HEIGHT = 1.15
+/** Match exportLabel / Konva top-baseline line step (1 × fontSize). */
+const LINE_HEIGHT = 1
 /** Alphabetic baseline offset that lands the glyphs where canvas 'top' does. */
 const ASCENT = 0.8
 const MAX_TEXT_LINES = 6
@@ -102,24 +102,6 @@ function seededBits(seed: number): () => number {
   }
 }
 
-/** Average glyph advance from the shared approximation (no canvas needed). */
-function glyphAdvanceMm(fontSize: number, bold?: boolean): number {
-  return measureTextWidthApprox('0'.repeat(64), fontSize, bold) / 64
-}
-
-function fitLine(
-  line: string,
-  fontSize: number,
-  maxW: number,
-  bold?: boolean,
-): string {
-  const advance = glyphAdvanceMm(fontSize, bold)
-  if (advance <= 0) return line
-  const chars = Math.floor(maxW / advance)
-  if (line.length <= chars) return line
-  return chars <= 1 ? '…' : `${line.slice(0, chars - 1)}…`
-}
-
 function rect(
   x: number,
   y: number,
@@ -150,7 +132,11 @@ function drawLine(el: LineElement): string {
   return `<line x1="${num(el.x)}" y1="${num(el.y)}" x2="${num(el.x + el.w)}" y2="${num(el.y)}" stroke="${esc(el.stroke || INK)}" stroke-width="${num(width)}"/>`
 }
 
-function drawText(el: TextElement | DateTimeElement, data: DataRow): string {
+function drawText(
+  el: TextElement | DateTimeElement,
+  data: DataRow,
+  labelWidthMm?: number,
+): string {
   const raw =
     el.type === 'datetime'
       ? resolveDateTime(el, data, THUMB_NOW)
@@ -158,38 +144,26 @@ function drawText(el: TextElement | DateTimeElement, data: DataRow): string {
   const text = raw.replace(/\r/g, '')
   if (!text.trim()) return ''
 
-  const preferred = positive(el.fontSize, 2)
-  const boxW = positive(el.w, 1)
-  const boxH = positive(el.h, preferred)
-  const size = el.autoFit
-    ? autoFitFontSize({
-        text,
-        maxW: boxW,
-        maxH: boxH,
-        preferred,
-        minSize: el.minFontSize ?? 1.2,
-        bold: el.bold,
-      })
-    : preferred
-
-  const maxLines = clamp(
-    Math.floor(boxH / (size * LINE_HEIGHT)) || 1,
-    1,
-    MAX_TEXT_LINES,
-  )
-  const lines = text
-    .split('\n')
-    .slice(0, maxLines)
-    .map((line) => fitLine(line, size, boxW, el.bold))
-
+  // Same layout as canvas + Save preview (layoutLabelText / textGlyphBox).
+  const layout = layoutLabelText(el, text, {
+    labelWidthMm: labelWidthMm ?? undefined,
+  })
+  const size = layout.fontSize
+  const lines = layout.lines.slice(0, MAX_TEXT_LINES)
   const anchor =
-    el.align === 'center' ? 'middle' : el.align === 'right' ? 'end' : 'start'
-  const x =
-    el.align === 'center'
-      ? el.x + boxW / 2
-      : el.align === 'right'
-        ? el.x + boxW
+    layout.align === 'center'
+      ? 'middle'
+      : layout.align === 'right'
+        ? 'end'
+        : 'start'
+  const x = layout.tight
+    ? el.x + layout.glyphX
+    : layout.align === 'center'
+      ? el.x + layout.wrapW / 2
+      : layout.align === 'right'
+        ? el.x + layout.wrapW
         : el.x
+  const y0 = el.y + layout.glyphY + size * ASCENT
   const spans = lines
     .map(
       (line, i) =>
@@ -200,7 +174,7 @@ function drawText(el: TextElement | DateTimeElement, data: DataRow): string {
   const weight = el.bold ? ' font-weight="700"' : ''
   const style = el.italic ? ' font-style="italic"' : ''
   const underline = el.underline ? ' text-decoration="underline"' : ''
-  return `<text x="${num(x)}" y="${num(el.y + size * ASCENT)}" font-family="${esc(el.fontFamily || 'Arial')}" font-size="${num(size)}"${weight}${style}${underline} fill="${esc(el.color || INK)}" text-anchor="${anchor}" dominant-baseline="alphabetic">${spans}</text>`
+  return `<text x="${num(x)}" y="${num(y0)}" font-family="${esc(el.fontFamily || 'Arial')}" font-size="${num(size)}"${weight}${style}${underline} fill="${esc(el.color || INK)}" text-anchor="${anchor}" dominant-baseline="alphabetic">${spans}</text>`
 }
 
 /** Module grids for the 2D symbologies, sized for a thumbnail not a scanner. */
@@ -402,7 +376,7 @@ function drawBody(
   switch (el.type) {
     case 'text':
     case 'datetime':
-      return drawText(el, data)
+      return drawText(el, data, doc?.size.w)
     case 'rect':
       return drawRect(el)
     case 'line':

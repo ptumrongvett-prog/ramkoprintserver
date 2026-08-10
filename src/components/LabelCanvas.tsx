@@ -472,7 +472,7 @@ function DraggableTextNode({
         fontStyle={textFontStyle(el.bold, el.italic)}
         textDecoration={el.underline ? 'underline' : ''}
         fill={el.color || '#0B1F1A'}
-        align={box.tight ? 'left' : el.align || 'left'}
+        align={el.align || 'left'}
         listening={false}
       />
     </Group>
@@ -1365,7 +1365,9 @@ export function LabelCanvas({
    */
   function positionFootprint(el: LabelElement): { w: number; h: number } {
     if (el.type === 'text' || el.type === 'datetime') {
-      const box = textGlyphBox(el, displayText(el))
+      const box = textGlyphBox(el, displayText(el), {
+        labelWidthMm: doc.size.w,
+      })
       return {
         w: Math.max(2, box.frameW),
         h: Math.max(2, box.frameH),

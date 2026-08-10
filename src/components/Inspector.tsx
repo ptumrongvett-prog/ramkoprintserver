@@ -770,9 +770,19 @@ export function Inspector({
                 Italic
               </label>
             </div>
+            <TextAlignControl
+              value={
+                (shared<string>('align').mixed
+                  ? 'left'
+                  : (selected as TextElement).align) || 'left'
+              }
+              mixed={shared<string>('align').mixed}
+              onChange={(align) => patchSelected({ align })}
+            />
             <p className="hint">
-              Text always wraps inside the label — nothing can run off the
-              canvas. Resize the box width to control where lines break.
+              Long text wraps automatically at the box width or the label
+              edge — whichever is narrower. Resize the box to break lines
+              earlier.
             </p>
             <label className="check">
               <TriCheckbox
@@ -970,6 +980,15 @@ export function Inspector({
                 }
               />
             </label>
+            <TextAlignControl
+              value={
+                (shared<string>('align').mixed
+                  ? 'left'
+                  : (selected as DateTimeElement).align) || 'left'
+              }
+              mixed={shared<string>('align').mixed}
+              onChange={(align) => patchSelected({ align })}
+            />
           </div>
         )}
 
@@ -1430,6 +1449,50 @@ export function Inspector({
         />
       )}
     </aside>
+  )
+}
+
+function TextAlignControl({
+  value,
+  mixed,
+  onChange,
+}: {
+  value: 'left' | 'center' | 'right'
+  mixed?: boolean
+  onChange: (next: 'left' | 'center' | 'right') => void
+}) {
+  const current = value === 'center' || value === 'right' ? value : 'left'
+  return (
+    <div className="field-stack">
+      <span>
+        Align
+        {mixed ? <span className="mixed-tag"> · Mixed</span> : null}
+      </span>
+      <div className="text-align-group" role="group" aria-label="Text align">
+        {(
+          [
+            ['left', 'Left'],
+            ['center', 'Center'],
+            ['right', 'Right'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={`btn btn-sm btn-outline${
+              !mixed && current === id ? ' is-active' : ''
+            }`}
+            aria-pressed={!mixed && current === id}
+            onClick={() => onChange(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <span className="hint">
+        Positions lines inside the text box (left / center / right).
+      </span>
+    </div>
   )
 }
 

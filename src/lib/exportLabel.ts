@@ -2,13 +2,13 @@ import { PDFDocument } from 'pdf-lib'
 import type { DataRow, LabelDocument, LabelElement } from '../types/label'
 import { renderBarcodeDataUrl } from './barcode'
 import { resolveDateTime } from './datetime'
+import { layoutLabelText } from './elementGeometry'
 import { documentForRow } from './intelligent'
 import { isFullBleedBorder } from './reflowLabel'
-import { normalizeFontFamily } from './textMetrics'
+import { measureTextBox, normalizeFontFamily } from './textMetrics'
 import { mmToDots } from './units'
 import { resolveBarcodePayload, resolveTemplate } from './resolve'
 import { buildRowData } from './serial'
-import { wrapCanvasText } from './wrapText'
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -46,40 +46,50 @@ async function drawElement(
       el.type === 'datetime'
         ? resolveDateTime(el, data)
         : resolveTemplate(el.value, data)
-    const fontPx = mmToDots(el.fontSize * scale, dpi)
+    const layout = layoutLabelText(el, text, { labelWidthMm: doc.size.w })
+    const fontPx = mmToDots(layout.fontSize * scale, dpi)
     const weight = el.bold ? '700' : '400'
     const style = el.italic ? 'italic' : 'normal'
+    const family = normalizeFontFamily(el.fontFamily)
+    const metricsStyle = {
+      fontFamily: el.fontFamily,
+      bold: el.bold,
+      italic: el.italic,
+    }
     ctx.fillStyle = el.color || '#000'
-    ctx.font = `${style} ${weight} ${fontPx}px ${normalizeFontFamily(el.fontFamily)}`
+    ctx.font = `${style} ${weight} ${fontPx}px ${family}`
     ctx.textBaseline = 'top'
-    ctx.textAlign = el.align || 'left'
-    // Shop rule: always wrap inside the label stock — never paint past the edge.
-    const labelMax = mmToDots((doc.size.w - el.x - 1) * scale, dpi)
-    const wrapW = Math.max(1, Math.min(w, labelMax))
-    const tx =
-      el.align === 'center'
+    ctx.textAlign = layout.align
+    const wrapW = Math.max(1, mmToDots(layout.wrapW * scale, dpi))
+    const originX = layout.tight
+      ? mmToDots((el.x + layout.glyphX) * scale, dpi)
+      : layout.align === 'center'
         ? x + wrapW / 2
-        : el.align === 'right'
+        : layout.align === 'right'
           ? x + wrapW
           : x
-    const lines = wrapCanvasText(
-      (line) => ctx.measureText(line).width,
-      text,
-      wrapW,
-    )
+    const originY = layout.tight
+      ? mmToDots((el.y + layout.glyphY) * scale, dpi)
+      : y
     const lineH = fontPx
-    for (let i = 0; i < lines.length; i++) {
-      const ly = y + i * lineH
-      const line = lines[i]!
-      ctx.fillText(line, tx, ly)
+    for (let i = 0; i < layout.lines.length; i++) {
+      const ly = originY + i * lineH
+      const line = layout.lines[i]!
+      ctx.fillText(line, originX, ly)
       if (el.underline) {
-        const textW = Math.min(ctx.measureText(line).width, w)
+        const textW = Math.min(
+          mmToDots(
+            measureTextBox(line, layout.fontSize, metricsStyle).w * scale,
+            dpi,
+          ),
+          wrapW,
+        )
         const left =
-          el.align === 'center'
-            ? tx - textW / 2
-            : el.align === 'right'
-              ? tx - textW
-              : tx
+          layout.align === 'center'
+            ? originX - textW / 2
+            : layout.align === 'right'
+              ? originX - textW
+              : originX
         ctx.strokeStyle = el.color || '#000'
         ctx.lineWidth = Math.max(1, fontPx / 12)
         ctx.beginPath()

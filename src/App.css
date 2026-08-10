@@ -442,6 +442,22 @@
   margin-bottom: var(--space-2);
 }
 
+.panel .text-align-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 0.25rem;
+}
+
+.panel .text-align-group .btn.is-active {
+  border-color: var(--color-accent, #0b6e4f);
+  background: color-mix(
+    in srgb,
+    var(--color-accent-subtle, #d8f3e7) 80%,
+    var(--color-surface, #fff)
+  );
+  font-weight: 600;
+}
+
 .panel .check {
   display: flex;
   align-items: center;

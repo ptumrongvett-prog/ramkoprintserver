@@ -6,10 +6,10 @@ import type {
   LabelElement,
 } from '../types/label'
 import { resolveDateTime } from './datetime'
+import { layoutLabelText } from './elementGeometry'
 import { documentForRow } from './intelligent'
 import { isFullBleedBorder } from './reflowLabel'
 import { resolveBarcodePayload, resolveTemplate } from './resolve'
-import { autoFitFontSize } from './textAutoFit'
 import { mmToDots } from './units'
 import { isSquareBarcodeSymbology, renderBarcodeDataUrl } from './barcode'
 import { collapseIdenticalRowRuns } from './printQty'
@@ -93,32 +93,25 @@ async function zplForElement(
       el.type === 'datetime'
         ? resolveDateTime(el, data)
         : resolveTemplate(el.value, data)
-    const sizeMm = el.autoFit
-      ? autoFitFontSize({
-          text,
-          maxW: el.w,
-          maxH: el.h,
-          preferred: el.fontSize,
-          minSize: el.minFontSize ?? 1.2,
-          bold: el.bold,
-        })
-      : el.fontSize
+    const layout = layoutLabelText(el, text, { labelWidthMm: doc.size.w })
+    const sizeMm = layout.fontSize
     const fontDots = Math.max(8, dots(sizeMm * scale, dpi))
-    // Shop rule: always wrap inside the label stock.
-    const labelRemain = dots((doc.size.w - el.x - 1) * scale, dpi)
-    const wrapW = Math.max(fontDots, Math.min(w, labelRemain))
+    const wrapW = Math.max(fontDots, dots(layout.wrapW * scale, dpi))
     const graphic = textBoxToZplGfa({
-      x,
-      y,
+      x: layout.tight ? x + dots(layout.glyphX * scale, dpi) : x,
+      y: layout.tight ? y + dots(layout.glyphY * scale, dpi) : y,
       w: wrapW,
-      h: Math.max(Math.round(fontDots * 1.25), h),
-      text,
+      h: Math.max(
+        Math.round(fontDots * 1.25 * Math.max(1, layout.lines.length)),
+        h,
+      ),
+      text: layout.lines.join('\n'),
       fontSizeDots: fontDots,
       fontFamily: el.fontFamily,
       bold: el.bold,
       italic: el.italic,
       underline: el.underline,
-      align: el.align,
+      align: layout.align,
       color: el.color,
     })
     if (graphic) return graphic

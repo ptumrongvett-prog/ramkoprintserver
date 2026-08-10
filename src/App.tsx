@@ -2707,7 +2707,7 @@ export default function App() {
             {doc.name}
           </span>
           <span className="doc-chip muted">
-            {doc.size.w.toFixed(0)}×{doc.size.h.toFixed(0)} mm · {doc.dpi} DPI
+            {doc.size.w.toFixed(1)}×{doc.size.h.toFixed(1)} mm · {doc.dpi} DPI
           </span>
         </div>
 

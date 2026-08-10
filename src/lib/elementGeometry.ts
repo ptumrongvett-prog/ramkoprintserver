@@ -25,6 +25,8 @@ export function textWrapEnabled(_el: TextLikeElement): boolean {
 export const TEXT_BOX_PAD_MM = 0.5
 /** Snapping rounds stored widths, so allow that much slack before wrapping. */
 const TIGHT_SLOP_MM = 1
+/** Keep wrapped lines inside the white stock (mm from right edge). */
+const LABEL_EDGE_PAD_MM = 1
 
 /** Floors (mm) so a resize can never collapse an element out of existence. */
 export const MIN_TEXT_MM = 0.8
@@ -80,8 +82,70 @@ export type TextGlyphBox = {
 }
 
 export type TextGlyphBoxOpts = {
-  /** @deprecated Unused — wrap uses the element box width, not the label edge. */
+  /**
+   * Label stock width (mm). Caps wrap width so long text breaks before the
+   * right edge of the canvas instead of running off the stock.
+   */
   labelWidthMm?: number
+}
+
+/**
+ * One text-layout contract for canvas, Build thumbs, Save preview, and ZPL.
+ * Changing label size does not need a per-size fix — everything calls this.
+ */
+export type LabelTextLayout = {
+  fontSize: number
+  tight: boolean
+  /** Offset of the first glyph from element origin (mm). */
+  glyphX: number
+  glyphY: number
+  /** Lines to paint (single entry when tight). */
+  lines: string[]
+  /** Wrap / align box width (mm). */
+  wrapW: number
+  align: 'left' | 'center' | 'right'
+}
+
+/** Shared text layout — Build rail, Save preview, print, and canvas agree here. */
+export function layoutLabelText(
+  el: TextLikeElement,
+  display: string,
+  opts?: TextGlyphBoxOpts,
+): LabelTextLayout {
+  const box = textGlyphBox(el, display, opts)
+  const align = (el.align || 'left') as 'left' | 'center' | 'right'
+  if (box.tight) {
+    // Tight is left-only — hard newlines still paint as separate lines.
+    return {
+      fontSize: box.fontSize,
+      tight: true,
+      glyphX: box.glyphX,
+      glyphY: box.glyphY,
+      lines: String(display).split(/\r?\n/),
+      wrapW: Math.max(MIN_TEXT_MM, box.glyphW),
+      align: 'left',
+    }
+  }
+  const style = {
+    fontFamily: el.fontFamily,
+    bold: el.bold,
+    italic: el.italic,
+  }
+  const wrapW = Math.max(MIN_TEXT_MM, box.textW ?? el.w)
+  const lines = wrapCanvasText(
+    (s) => measureTextBox(s, box.fontSize, style).w,
+    display,
+    wrapW,
+  )
+  return {
+    fontSize: box.fontSize,
+    tight: false,
+    glyphX: 0,
+    glyphY: 0,
+    lines: lines.length ? lines : [''],
+    wrapW,
+    align,
+  }
 }
 
 /**
@@ -92,21 +156,29 @@ export type TextGlyphBoxOpts = {
  * Auto-fit text keeps its stored box: there the box is the layout contract
  * that decides the font size, so shrinking it would fight the fitter.
  *
- * With wrap on (default), long text breaks inside the element’s box width.
+ * Long text wraps at the narrower of the element box and the remaining
+ * space to the label’s right edge (when `labelWidthMm` is provided).
  */
 export function textGlyphBox(
   el: TextLikeElement,
   display: string,
-  _opts?: TextGlyphBoxOpts,
+  opts?: TextGlyphBoxOpts,
 ): TextGlyphBox {
   const style = {
     fontFamily: el.fontFamily,
     bold: el.bold,
     italic: el.italic,
   }
-  // Wrap against the element's own box width (not the label edge).
-  // Objects may sit past the stock; text still wraps inside its frame.
-  const boxW = Math.max(MIN_TEXT_MM, el.w)
+  const storedW = Math.max(MIN_TEXT_MM, el.w)
+  // Prefer the designed box; never let lines run past the stock edge.
+  let boxW = storedW
+  const labelW = opts?.labelWidthMm
+  if (typeof labelW === 'number' && labelW > 0 && Number.isFinite(el.x)) {
+    const room = labelW - el.x - LABEL_EDGE_PAD_MM
+    if (Number.isFinite(room)) {
+      boxW = Math.max(MIN_TEXT_MM, Math.min(storedW, room))
+    }
+  }
 
   const fontSize = el.autoFit
     ? autoFitFontSize({
@@ -123,9 +195,12 @@ export function textGlyphBox(
       })
     : el.fontSize
   const natural = measureTextBox(display, fontSize, style)
-  // Hug glyphs when the run fits the box; longer text auto-wraps.
+  const align = (el.align || 'left') as 'left' | 'center' | 'right'
+  // Hug glyphs only for left-aligned runs that fit. Center / right need the
+  // full box width so each line can sit in the middle (or on the right).
   const tight =
     !el.autoFit &&
+    align === 'left' &&
     natural.w > 0 &&
     natural.w <= boxW + TIGHT_SLOP_MM
 
@@ -157,19 +232,15 @@ export function textGlyphBox(
     }
   }
 
-  // Konva paints the run at the alignment offset inside the stored box, so
-  // anchor the glyph rect there and leave the text exactly where it prints.
-  const slack = Math.max(0, el.w - natural.w)
-  const glyphX =
-    el.align === 'center' ? slack / 2 : el.align === 'right' ? slack : 0
+  // Left + fits: hug glyphs (selection chrome, no dead width).
   const pad = TEXT_BOX_PAD_MM
   return {
     fontSize,
-    glyphX,
+    glyphX: 0,
     glyphY: 0,
     glyphW: natural.w,
     glyphH: natural.h,
-    frameX: glyphX - pad,
+    frameX: -pad,
     frameY: -pad,
     frameW: natural.w + pad * 2,
     frameH: natural.h + pad * 2,
