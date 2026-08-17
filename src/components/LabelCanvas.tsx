@@ -33,7 +33,7 @@ import {
 } from '../lib/elementGeometry'
 import { clampElementToLabel } from '../lib/reflowLabel'
 import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
-import { resolveBarcodePayload, resolveTemplate } from '../lib/resolve'
+import { resolveBarcodePayload, resolveElementPlainContent, resolveTemplate } from '../lib/resolve'
 import { tokenColor } from '../lib/theme'
 import { isSquareBarcodeSymbology } from '../lib/barcode'
 import { MIN_CROP_MM } from '../lib/cropImage'
@@ -214,7 +214,7 @@ function InlineEditor({
         doc,
         (element as { symbology: string }).symbology,
       )
-    : resolveTemplate(element.value, previewData)
+    : resolveElementPlainContent(element, previewData)
   const hasTokens =
     element.value.includes('{{') || element.value.includes('[')
 
@@ -1475,7 +1475,7 @@ export function LabelCanvas({
   function displayText(el: TextLikeElement): string {
     return el.type === 'datetime'
       ? resolveDateTime(el, previewData)
-      : resolveTemplate(el.value, previewData)
+      : resolveElementPlainContent(el, previewData)
   }
 
   /** Marquee catches what the user can see, not a text box full of dead width. */

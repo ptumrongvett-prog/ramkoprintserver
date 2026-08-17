@@ -3,8 +3,9 @@ import type { DataRow, LabelDocument } from '../types/label'
 import {
   GHS_HAZARD_PRESETS,
   GHS_PICTOGRAMS,
-  ghsPictogramSvgDataUrl,
+  ghsPictogramPublicUrl,
   ghsToSampleData,
+  resolveGhsPictogramDataUrl,
   type GhsPictogramId,
   type GhsSignal,
 } from '../lib/ghs'
@@ -87,7 +88,7 @@ export function ComplianceTrackPanel({
     )
   }
 
-  function applyGhsPreset() {
+  async function applyGhsPreset() {
     const preset = GHS_HAZARD_PRESETS.find((p) => p.id === presetId)
     if (!preset) return
     const sample = ghsToSampleData({
@@ -100,11 +101,19 @@ export function ComplianceTrackPanel({
       cas: doc.sampleData.cas || '',
     })
     const pic = preset.pictograms[0] as GhsPictogramId | undefined
+    let picSrc: string | undefined
+    if (pic) {
+      try {
+        picSrc = await resolveGhsPictogramDataUrl(pic)
+      } catch {
+        picSrc = ghsPictogramPublicUrl(pic)
+      }
+    }
     const elements = doc.elements.map((el) => {
       if (el.type === 'image' && (el.name === 'GHS pictogram' || !el.src)) {
         return {
           ...el,
-          src: pic ? ghsPictogramSvgDataUrl(pic) : el.src,
+          src: picSrc || el.src,
           name: 'GHS pictogram',
         }
       }
@@ -299,8 +308,8 @@ export function ComplianceTrackPanel({
       <section>
         <h2>GHS pack</h2>
         <p className="hint">
-          Hazard presets + simplified pictogram SVGs (not official UN artwork).
-          Use the GHS Chemical template for best layout.
+          Hazard presets + official GHS diamond artwork. Use the GHS Chemical
+          template for best layout.
         </p>
         <label className="field-stack">
           Hazard preset
@@ -320,7 +329,7 @@ export function ComplianceTrackPanel({
           {GHS_PICTOGRAMS.map((p) => (
             <img
               key={p.id}
-              src={ghsPictogramSvgDataUrl(p.id)}
+              src={ghsPictogramPublicUrl(p.id)}
               alt={p.name}
               title={`${p.id} ${p.name}`}
               width={40}
@@ -328,7 +337,11 @@ export function ComplianceTrackPanel({
             />
           ))}
         </div>
-        <button type="button" className="btn btn-primary" onClick={applyGhsPreset}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => void applyGhsPreset()}
+        >
           Apply GHS preset to label
         </button>
       </section>

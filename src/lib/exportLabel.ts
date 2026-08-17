@@ -7,7 +7,7 @@ import { documentForRow } from './intelligent'
 import { isFullBleedBorder } from './reflowLabel'
 import { measureTextBox, normalizeFontFamily } from './textMetrics'
 import { mmToDots } from './units'
-import { resolveBarcodePayload, resolveTemplate } from './resolve'
+import { resolveBarcodePayload, resolveElementPlainContent, resolveTemplate } from './resolve'
 import { buildRowData } from './serial'
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -45,7 +45,7 @@ async function drawElement(
     const text =
       el.type === 'datetime'
         ? resolveDateTime(el, data)
-        : resolveTemplate(el.value, data)
+        : resolveElementPlainContent(el, data)
     const layout = layoutLabelText(el, text, { labelWidthMm: doc.size.w })
     const fontPx = mmToDots(layout.fontSize * scale, dpi)
     const weight = el.bold ? '700' : '400'

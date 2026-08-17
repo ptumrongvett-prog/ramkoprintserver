@@ -169,7 +169,7 @@ async function refreshLibrarySerialPeeks(entries: LibraryEntry[]) {
   if (jobs.length) await Promise.all(jobs)
 }
 
-function LibraryThumbImg({
+export function LibraryThumbImg({
   entry,
   sizeFallback,
   peekEpoch = 0,
@@ -832,7 +832,8 @@ export function TemplateGallery({
           )}
           {foldersOnly && (
             <p className="hint library-lead library-lead-quiet">
-              From \\FS01\…\templates · Sync FS01 to refresh
+              Only \\FS01\production\RamkoPrintServer\templates · Sync FS01 to
+              refresh
             </p>
           )}
           {showImportCta && !foldersOnly && (

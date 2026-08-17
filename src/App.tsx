@@ -58,10 +58,17 @@ import { BatchPrintPanel } from './components/BatchPrintPanel'
 import { BarcodePicker } from './components/BarcodePicker'
 import { ScanDialog } from './components/ScanDialog'
 import { TemplateGallery } from './components/TemplateGallery'
+import { FileGallery } from './components/FileGallery'
 import { CanvasToolbar } from './components/CanvasToolbar'
 import { LayersPanel } from './components/LayersPanel'
 import { ContextMenu } from './components/ContextMenu'
 import { PartsQuickPickMenu } from './components/PartsQuickPickMenu'
+import { SymbolPickerMenu } from './components/SymbolPickerMenu'
+import {
+  LABEL_SYMBOLS,
+  resolveLabelSymbolDataUrl,
+  type LabelSymbolId,
+} from './lib/labelSymbols'
 import { TemplatePhotos } from './components/TemplatePhotos'
 import { labelForSymbology } from './lib/barcodeCatalog'
 import {
@@ -75,7 +82,6 @@ import {
   type ImportResult,
 } from './lib/import'
 import {
-  ensureDefaultLabelPack,
   reloadDefaultLabelPack,
 } from './lib/seedDefaultPack'
 import { syncTemplatesFromFs01 } from './lib/fs01TemplateSync'
@@ -202,9 +208,16 @@ export default function App() {
   /** `null` = zoom to fit the canvas column. */
   const [zoom, setZoom] = useState<number | null>(null)
   const [effectiveZoom, setEffectiveZoom] = useState(1)
-  const [leftTab, setLeftTab] = useState<LeftTab>(
-    () => restored.meta.leftTab ?? 'design',
-  )
+  const [leftTab, setLeftTab] = useState<LeftTab>(() => {
+    const s = getSession()
+    // Floor users always start on Labels / Home gallery — not a leftover Print tab.
+    if (s && !can(s, 'design') && can(s, 'print')) return 'design'
+    return restored.meta.leftTab ?? 'design'
+  })
+  /** Designer: File Gallery browse vs canvas editor. Print portal always browses on Labels. */
+  const [libraryBrowse, setLibraryBrowse] = useState(true)
+  /** Bumped on floor-user login so File Gallery resets to Home. */
+  const [galleryHomeKey, setGalleryHomeKey] = useState(0)
   const [clipboard, setClipboard] = useState<LabelElement[]>([])
   /** Last canvas pointer (right-click / paste target) for ⌘V. */
   const pasteAtRef = useRef<{ x: number; y: number } | null>(null)
@@ -224,6 +237,13 @@ export default function App() {
   const [canvasPartPick, setCanvasPartPick] = useState<{
     x: number
     y: number
+  } | null>(null)
+  /** Right-click canvas → Add symbol… (GHS / warning pictograms). */
+  const [symbolPick, setSymbolPick] = useState<{
+    x: number
+    y: number
+    xMm: number
+    yMm: number
   } | null>(null)
   /** Floating Build panels opened from the canvas context menu. */
   const [buildFloat, setBuildFloat] = useState<'layers' | 'photos' | null>(null)
@@ -259,6 +279,14 @@ export default function App() {
   const sessionRaw = getSession()
   const needsLogin =
     isLockEnabled() && (!sessionRaw || Boolean(sessionRaw.mustChangePin))
+  /** Viewer (and operators): browse FS01 + fill prompts + print — no design. */
+  const printOnlyUser = !can(session, 'design') && can(session, 'print')
+  const openMode: 'edit' | 'readonly' = can(session, 'design')
+    ? 'edit'
+    : 'readonly'
+  /** Full-width BarTender-style gallery on Labels / Build browse. */
+  const showFileGallery =
+    leftTab === 'design' && (printOnlyUser || libraryBrowse)
   const [erpRows, setErpRows] = useState<DataRow[] | null>(null)
   const [activeSource, setActiveSource] = useState<ActiveLibrarySource | null>(
     () => restored.meta.activeSource ?? null,
@@ -280,28 +308,9 @@ export default function App() {
     void ensureSeedUsers()
   }, [])
 
-  // Bundle shop pack into the library on first launch (no manual zip import).
-  useEffect(() => {
-    if (needsLogin) return
-    let cancelled = false
-    void (async () => {
-      const author = getSession()?.name ?? session.name
-      const result = await ensureDefaultLabelPack(author)
-      if (cancelled) return
-      // Always nudge the gallery — seed may finish before its listener is attached.
-      setLibraryEpoch((n) => n + 1)
-      if (result.status === 'seeded') {
-        setStatus(
-          `Loaded default label pack (${result.saved + result.updated} templates) — ${result.folderNames.join(', ')}`,
-        )
-      } else if (result.status === 'failed') {
-        setStatus(result.error)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [needsLogin, session.name])
+  // Label sizes left rail is FS01-only (\\FS01\…\templates). Do not auto-seed
+  // the bundled Bartender1.zip — that would re-pollute the rail after prune.
+  // Escape hatch: Govern / full library → "Reload shop pack".
 
   // Auto-pull Shared / Controlled labels from the master relay — no manual
   // "Pull shared labels" click. Runs app-wide (not only while Govern is open).
@@ -1074,6 +1083,17 @@ export default function App() {
   function handleLoggedIn(s: AccessSession) {
     setSession(s)
     setAuthTick((t) => t + 1)
+    // Floor users (viewer/operator): always land on Labels → Home gallery.
+    if (!can(s, 'design') && can(s, 'print')) {
+      setLeftTab('design')
+      setLibraryBrowse(true)
+      setGalleryHomeKey((k) => k + 1)
+      saveWorkingMeta({
+        leftTab: 'design',
+        selectedIds: [],
+        activeSource: null,
+      })
+    }
     const entries = appendAudit({
       user: s.name,
       role: s.role,
@@ -1286,6 +1306,7 @@ export default function App() {
   function loadLibraryDoc(
     next: LabelDocument,
     source: ActiveLibrarySource | null = null,
+    opts?: { leftTab?: LeftTab },
   ) {
     // Show the canvas immediately — never wait on checkout/checkin network.
     const prev = activeSource
@@ -1324,7 +1345,11 @@ export default function App() {
         controlled: Boolean(lockedSource?.controlled),
       }),
     )
-    setLeftTab(lockedSource?.mode === 'readonly' ? 'data' : 'design')
+    // Gallery → print form uses leftTab: 'data'. Default: edit → Build, readonly → Data.
+    setLeftTab(
+      opts?.leftTab ??
+        (lockedSource?.mode === 'readonly' ? 'data' : 'design'),
+    )
   }
 
   /** Blank label in a size folder — match siblings’ real size when present. */
@@ -1378,16 +1403,28 @@ export default function App() {
     localDoc?: LabelDocument,
   ) {
     const gen = ++libraryPickGenRef.current
+    const mode = openMode
+    if (!printOnlyUser) setLibraryBrowse(false)
 
     // Instant preview from the card — do not wait for master/FS01.
     if (localDoc) {
-      loadLibraryDoc(structuredClone(localDoc), {
-        templateId: entry.id,
-        controlled: false,
-        mode: 'edit',
-        checkedOutBy: session.name,
-      })
-      setStatus(`Opened “${entry.name}”`)
+      loadLibraryDoc(
+        structuredClone(localDoc),
+        {
+          templateId: entry.id,
+          controlled: false,
+          mode,
+          checkedOutBy: mode === 'edit' ? session.name : undefined,
+        },
+        { leftTab: 'data' },
+      )
+      setStatus(
+        printOnlyUser
+          ? `Print “${entry.name}” — fill the form, then Print`
+          : `Opened “${entry.name}” — fill values and Print`,
+      )
+    } else {
+      setLeftTab('data')
     }
 
     // Prefer the FS01 file the shop just saved — library/Controlled copies
@@ -1405,20 +1442,32 @@ export default function App() {
         if (gen !== libraryPickGenRef.current) return
         if (fromShare) {
           loadedFromShare = true
-          loadLibraryDoc(fromShare, {
-            templateId: entry.id,
-            controlled: false,
-            mode: 'edit',
-            checkedOutBy: session.name,
-          })
-          setStatus(`Opened “${entry.name}” from file server`)
+          loadLibraryDoc(
+            fromShare,
+            {
+              templateId: entry.id,
+              controlled: false,
+              mode,
+              checkedOutBy: mode === 'edit' ? session.name : undefined,
+            },
+            { leftTab: 'data' },
+          )
+          setStatus(
+            printOnlyUser
+              ? `Print “${entry.name}” — fill the form, then Print`
+              : `Opened “${entry.name}” — fill values and Print`,
+          )
         }
       } catch {
         /* optional — library / relay still tried below */
       }
 
       try {
-        const result = await openLibraryTemplate(entry.id, session.name)
+        const result = await openLibraryTemplate(
+          entry.id,
+          session.name,
+          mode === 'readonly' ? { preferReadonly: true } : {},
+        )
         if (gen !== libraryPickGenRef.current) return
         if (!result.ok && result.conflict) {
           // Keep FS01/local layout; only mark read-only Controlled source.
@@ -1431,19 +1480,29 @@ export default function App() {
         if (!result.ok) return
         if (loadedFromShare) {
           // Layout already correct from FS01 — attach Controlled metadata only.
-          setActiveSource(result.source)
+          setActiveSource({
+            ...result.source,
+            mode: mode === 'readonly' ? 'readonly' : result.source.mode,
+          })
           setStatus(
-            result.source.controlled
-              ? `Opened “${entry.name}” from file server (Controlled)`
-              : `Opened “${entry.name}” from file server`,
+            printOnlyUser
+              ? `Print “${entry.name}” — fill the form, then Print`
+              : `Opened “${entry.name}” — fill values and Print`,
           )
           return
         }
-        loadLibraryDoc(result.doc, result.source)
+        loadLibraryDoc(
+          result.doc,
+          {
+            ...result.source,
+            mode: mode === 'readonly' ? 'readonly' : result.source.mode,
+          },
+          { leftTab: 'data' },
+        )
         setStatus(
-          result.source.controlled
-            ? `Opened Controlled “${entry.name}” from server`
-            : `Opened “${entry.name}” · ${formatSizeInches(result.doc.size.w, result.doc.size.h)}`,
+          printOnlyUser
+            ? `Print “${entry.name}” — fill the form, then Print`
+            : `Opened “${entry.name}” — fill values and Print`,
         )
       } catch (err: unknown) {
         if (gen !== libraryPickGenRef.current) return
@@ -1486,6 +1545,39 @@ export default function App() {
     setDoc((d) => ({ ...d, elements: [...d.elements, el] }))
     setSelectedIds([el.id])
     setStatus('Added Julian date (YYDDD) — auto at print · day starts 6:00 AM')
+  }
+
+  /** Right-click → Add symbol… — place a GHS / lab-safety pictogram as an image. */
+  async function addSymbol(id: LabelSymbolId, at: { x: number; y: number }) {
+    const el = createElementAt('image', doc.size, at)
+    if (el.type !== 'image') return
+    const side = Math.max(
+      8,
+      Math.min(16, doc.size.w * 0.22, doc.size.h * 0.5),
+    )
+    const name =
+      LABEL_SYMBOLS.find((s) => s.id === id)?.name ?? String(id)
+    try {
+      const src = await resolveLabelSymbolDataUrl(id)
+      const next = {
+        ...el,
+        w: side,
+        h: side,
+        x: at.x - side / 2,
+        y: at.y - side / 2,
+        src,
+        name,
+      }
+      setDoc((d) =>
+        withPhotoAssets({ ...d, elements: [...d.elements, next] }, [next]),
+      )
+      setSelectedIds([next.id])
+      setStatus(`Added symbol “${name}” — drag to position`)
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : `Could not load symbol ${id}`,
+      )
+    }
   }
 
   /**
@@ -2740,45 +2832,54 @@ export default function App() {
               Open print log Sheet
             </a>
           )}
-          <button
-            type="button"
-            className="btn btn-outline btn-sm"
-            onClick={() => setTemplateModal(true)}
-          >
-            New
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline btn-sm"
-            onClick={() => openSaveDialog('save')}
-            title="Overwrite this template on the share"
-          >
-            Save
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline btn-sm"
-            onClick={() => openSaveDialog('saveAs')}
-            title="Copy this layout as a new template (keeps the original)"
-          >
-            Save as
-          </button>
-          <label
-            className="btn btn-outline btn-sm file-btn"
-            title="Ramko JSON, BarTender .btw / BTXML .xml, ZPL, or .zip of labels"
-          >
-            Import
-            <input
-              type="file"
-              accept={IMPORT_ACCEPT}
-              hidden
-              onChange={(e) => {
-                const f = e.target.files?.[0]
-                if (f) void handleImportFile(f)
-                e.target.value = ''
-              }}
-            />
-          </label>
+          {can(session, 'design') && (
+            <>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setTemplateModal(true)}
+              >
+                New
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => openSaveDialog('save')}
+                title="Overwrite this template on the share"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => openSaveDialog('saveAs')}
+                title="Copy this layout as a new template (keeps the original)"
+              >
+                Save as
+              </button>
+              <label
+                className="btn btn-outline btn-sm file-btn"
+                title="Ramko JSON, BarTender .btw / BTXML .xml, ZPL, or .zip of labels"
+              >
+                Import
+                <input
+                  type="file"
+                  accept={IMPORT_ACCEPT}
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) void handleImportFile(f)
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+            </>
+          )}
+          {printOnlyUser && (
+            <span className="doc-chip muted" title="Print portal">
+              Print only
+            </span>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -2814,7 +2915,7 @@ export default function App() {
       <main
         className={`workspace three${
           leftTab === 'data' || leftTab === 'govern' ? ' rail-wide' : ''
-        }`}
+        }${showFileGallery ? ' file-browser-mode' : ''}`}
       >
         <aside className="panel left-rail">
           <div
@@ -2827,9 +2928,12 @@ export default function App() {
               role="tab"
               aria-selected={leftTab === 'design'}
               aria-pressed={leftTab === 'design'}
-              onClick={() => setLeftTab('design')}
+              onClick={() => {
+                setLeftTab('design')
+                setLibraryBrowse(true)
+              }}
             >
-              Build
+              {printOnlyUser ? 'Labels' : 'Build'}
             </button>
             <button
               type="button"
@@ -2840,41 +2944,75 @@ export default function App() {
             >
               Data &amp; Print
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={leftTab === 'govern'}
-              aria-pressed={leftTab === 'govern'}
-              onClick={() => setLeftTab('govern')}
-            >
-              Govern
-            </button>
+            {can(session, 'govern') && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={leftTab === 'govern'}
+                aria-pressed={leftTab === 'govern'}
+                onClick={() => setLeftTab('govern')}
+              >
+                Govern
+              </button>
+            )}
           </div>
 
           {leftTab === 'design' ? (
             <div className="left-tab-body left-tab-body-build">
+              {showFileGallery ? (
+                <FileGallery
+                  activeName={doc.name}
+                  activeTemplateId={activeSource?.templateId ?? null}
+                  activeThumbDoc={doc}
+                  onPickLibrary={(d, entry) => pickLibraryEntry(entry, d)}
+                  onSyncFs01={handleSyncFs01}
+                  libraryEpoch={libraryEpoch}
+                  homeKey={galleryHomeKey}
+                  startAtHome={printOnlyUser}
+                  onOpenEditor={
+                    printOnlyUser
+                      ? undefined
+                      : () => setLibraryBrowse(false)
+                  }
+                />
+              ) : (
               <TemplateGallery
                 variant="folders"
                 activeName={doc.name}
                 activeTemplateId={activeSource?.templateId ?? null}
                 activeThumbDoc={doc}
-                onPick={applyTemplate}
-                onCreateCustom={(d) =>
-                  applyCustomDocument(
-                    d,
-                    `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
-                  )
+                onPick={
+                  printOnlyUser
+                    ? () => undefined
+                    : applyTemplate
+                }
+                onCreateCustom={
+                  printOnlyUser
+                    ? () => undefined
+                    : (d) =>
+                        applyCustomDocument(
+                          d,
+                          `Custom ${d.size.w}×${d.size.h} mm — add barcodes, text, and boxes`,
+                        )
                 }
                 onPickLibrary={(d, entry) => pickLibraryEntry(entry, d)}
-                onNewLabelInFolder={createBlankLabelInFolder}
-                onImportBartenderZip={(file, folder) =>
-                  void handleImportBartenderZipAsTemplates(file, folder)
+                onNewLabelInFolder={
+                  printOnlyUser ? undefined : createBlankLabelInFolder
                 }
-                onReloadDefaultPack={handleReloadDefaultPack}
+                onImportBartenderZip={
+                  printOnlyUser
+                    ? undefined
+                    : (file, folder) =>
+                        void handleImportBartenderZipAsTemplates(file, folder)
+                }
+                onReloadDefaultPack={
+                  printOnlyUser ? undefined : handleReloadDefaultPack
+                }
                 onSyncFs01={handleSyncFs01}
                 importBusy={busy}
                 libraryEpoch={libraryEpoch}
               />
+              )}
             </div>
           ) : leftTab === 'data' ? (
             <div className="left-tab-body">
@@ -2977,7 +3115,30 @@ export default function App() {
           )}
         </aside>
 
-        <section className="canvas-column" aria-label="Label canvas">
+        <section
+          className={`canvas-column${
+            leftTab === 'data' && !can(session, 'design')
+              ? ' is-print-preview'
+              : ''
+          }`}
+          aria-label={
+            leftTab === 'data' && !can(session, 'design')
+              ? 'Label preview'
+              : 'Label canvas'
+          }
+        >
+          {leftTab === 'data' && !can(session, 'design') && (
+            <div className="print-preview-banner" role="status">
+              Preview only — change values in the left panel, then Print
+            </div>
+          )}
+          {leftTab === 'data' && can(session, 'design') && (
+            <div className="print-preview-banner is-admin" role="status">
+              Admin — you can still edit the label here. Operators see preview
+              only.
+            </div>
+          )}
+          {(leftTab !== 'data' || can(session, 'design')) && (
           <CanvasToolbar
             compact
             history={history}
@@ -3020,17 +3181,54 @@ export default function App() {
             onToggleSnap={() => setSnapOn((v) => !v)}
             onToggleGrid={() => setGridOn((v) => !v)}
           />
+          )}
+          {leftTab === 'data' && !can(session, 'design') && (
+            <div className="print-preview-zoom" role="group" aria-label="Zoom">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={(zoom ?? effectiveZoom) <= ZOOM_MIN}
+                onClick={() => bumpZoom(-ZOOM_STEP)}
+              >
+                −
+              </button>
+              <span>{zoomPct}%</span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={(zoom ?? effectiveZoom) >= ZOOM_MAX}
+                onClick={() => bumpZoom(ZOOM_STEP)}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setZoom(null)}
+              >
+                Fit
+              </button>
+            </div>
+          )}
           <div className="canvas-stage">
             <LabelCanvas
               doc={doc}
               previewData={previewData}
-              selectedIds={selectedIds}
+              selectedIds={
+                leftTab === 'data' && !can(session, 'design')
+                  ? []
+                  : selectedIds
+              }
               snapMm={snapOn ? 1 : 0}
               showGrid={gridOn}
-              showRulers={rulersOn}
+              showRulers={
+                rulersOn && !(leftTab === 'data' && !can(session, 'design'))
+              }
               zoom={zoom}
               onEffectiveZoom={setEffectiveZoom}
-              editable={activeSource?.mode !== 'readonly'}
+              editable={
+                can(session, 'design') && activeSource?.mode !== 'readonly'
+              }
               onSelect={selectElement}
               onMarqueeSelect={selectElementsInBox}
               onEditFocus={requestEditFocus}
@@ -3098,7 +3296,8 @@ export default function App() {
           </div>
         </section>
 
-        {(selected || docSettingsOpen) && (
+        {(selected || docSettingsOpen) &&
+          !(leftTab === 'data' && !can(session, 'design')) && (
           <Inspector
             doc={doc}
             selected={selected}
@@ -3365,6 +3564,21 @@ export default function App() {
                 }}
               >
                 Add barcode…
+              </button>
+              <button
+                type="button"
+                className="cm-item cm-item-strong"
+                onClick={() => {
+                  setSymbolPick({
+                    x: canvasMenu.clientX,
+                    y: canvasMenu.clientY,
+                    xMm: canvasMenu.xMm,
+                    yMm: canvasMenu.yMm,
+                  })
+                  setCanvasMenu(null)
+                }}
+              >
+                Add symbol…
               </button>
               {(
                 [
@@ -3699,6 +3913,17 @@ export default function App() {
           onPick={(part) => {
             applyPartToLabel(part, ['part', 'description', 'customer'])
             setCanvasPartPick(null)
+          }}
+        />
+      )}
+      {symbolPick && (
+        <SymbolPickerMenu
+          x={symbolPick.x}
+          y={symbolPick.y}
+          onClose={() => setSymbolPick(null)}
+          onPick={(id) => {
+            void addSymbol(id, { x: symbolPick.xMm, y: symbolPick.yMm })
+            setSymbolPick(null)
           }}
         />
       )}

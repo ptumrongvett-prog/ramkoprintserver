@@ -1,5 +1,6 @@
 import type { DataRow, LabelDocument, LabelElement } from '../types/label'
 import { resolveDateTime } from './datetime'
+import { promptKeySlug } from './printForms'
 
 /** Replace {{field}} tokens with values from a data row. */
 export function resolveTemplate(
@@ -7,8 +8,28 @@ export function resolveTemplate(
   data: Record<string, string>,
 ): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) => {
-    return data[key] ?? ''
+    return data[key] ?? data[key.toLowerCase()] ?? ''
   })
+}
+
+function dataLookup(data: DataRow, key: string): string | undefined {
+  if (!key) return undefined
+  if (data[key] != null && String(data[key]).trim() !== '') return String(data[key])
+  const lower = key.toLowerCase()
+  for (const [k, v] of Object.entries(data)) {
+    if (k.toLowerCase() === lower && String(v).trim() !== '') return String(v)
+  }
+  return undefined
+}
+
+function isQuantityRefKey(key: string): boolean {
+  const k = key.toLowerCase()
+  return (
+    k === 'qty' ||
+    k === 'quantity' ||
+    k === 'qty_on_label' ||
+    k === 'label_qty'
+  )
 }
 
 /**
@@ -59,8 +80,23 @@ export function resolveElementPlainContent(
   data: DataRow,
 ): string {
   switch (el.type) {
-    case 'text':
+    case 'text': {
+      // Named Req / quantity objects: prefer live print-form values even if
+      // the canvas still shows a static sample like "1".
+      if (el.refName) {
+        const slug = promptKeySlug(el.refName)
+        if (el.promptReq || isQuantityRefKey(slug)) {
+          const live =
+            dataLookup(data, slug) ||
+            dataLookup(data, el.refName) ||
+            (isQuantityRefKey(slug)
+              ? dataLookup(data, 'quantity') || dataLookup(data, 'QUANTITY')
+              : undefined)
+          if (live != null) return live
+        }
+      }
       return resolveTemplate(el.value, data)
+    }
     case 'datetime':
       return resolveDateTime(el, data)
     default:

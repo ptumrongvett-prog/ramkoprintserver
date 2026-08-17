@@ -51,7 +51,11 @@ import {
   type RelayPrinter,
 } from '../lib/relay'
 import { can, effectiveSession } from '../lib/accessControl'
-import { verifyPrintCode, type VerifiedOperator } from '../lib/operators'
+import { type VerifiedOperator } from '../lib/operators'
+import {
+  lookupEmployee,
+  prefetchEmployeeRoster,
+} from '../lib/employeesRoster'
 import {
   getColumnGapMm,
   getLabelsAcross,
@@ -112,6 +116,7 @@ import {
 } from '../lib/automation'
 import { Gs1Helper } from './Gs1Helper'
 import { ScanDialog } from './ScanDialog'
+import { PartsQuickPickMenu } from './PartsQuickPickMenu'
 import {
   recordPrintEvent,
   setTemplatePrintLockStatus,
@@ -121,18 +126,36 @@ import {
 import { fetchShareLabelDocument } from '../lib/fs01TemplateSync'
 import {
   initialFormValues,
-  loadPrintForm,
   newFormField,
+  printFormForDoc,
   savePrintForm,
   validateFormValues,
   type PrintFormField,
 } from '../lib/printForms'
 import { PartPickerPanel } from './PartPickerPanel'
 import {
+  DEFAULT_PART_APPLY_COLUMNS,
   partToSampleFields,
   type MasterPart,
   type PartApplyColumn,
 } from '../lib/partsMaster'
+
+/** Print-form keys that should offer right-click Part # picker. */
+function isPartNumberFieldKey(key: string): boolean {
+  const k = key
+    .trim()
+    .toLowerCase()
+    .replace(/[#]+/g, '')
+    .replace(/[\s-]+/g, '_')
+  return (
+    k === 'pt_number' ||
+    k === 'part' ||
+    k === 'part_number' ||
+    k === 'partno' ||
+    k === 'part_no' ||
+    k === 'sku'
+  )
+}
 
 type Props = {
   doc: LabelDocument
@@ -239,14 +262,44 @@ export function BatchPrintPanel({
   const keepInPlaceRef = useRef(keepInPlace)
   const [apiPort, setApiPort] = useState(17890)
   const [apiOn, setApiOn] = useState(false)
+  const canDesign = can(effectiveSession(), 'design')
+  const canPrint = can(effectiveSession(), 'print')
   const [formFields, setFormFields] = useState<PrintFormField[]>(() =>
-    loadPrintForm(),
+    printFormForDoc(doc),
   )
   const [scanFieldKey, setScanFieldKey] = useState<string | null>(null)
+  /** Right-click Part # picker for print-form fields (e.g. pt_number). */
+  const [partPickMenu, setPartPickMenu] = useState<{
+    x: number
+    y: number
+    fieldKey: string
+  } | null>(null)
   const [operatorFields, setOperatorFields] = useState<Record<string, string>>(
-    () => initialFormValues(loadPrintForm()),
+    () => initialFormValues(printFormForDoc(doc)),
   )
-  const [editForm, setEditForm] = useState(false)
+  /** Designers see the prompt builder open so “Edit form fields” is not buried. */
+  const [editForm, setEditForm] = useState(() =>
+    can(effectiveSession(), 'design'),
+  )
+
+  /** Keep prompts in sync when opening another template. */
+  useEffect(() => {
+    const next = printFormForDoc(doc)
+    setFormFields(next)
+    const initial = initialFormValues(next)
+    // Print count is `copies` only — never reuse on-label qty/quantity.
+    if (!initial.copies) initial.copies = '1'
+    setOperatorFields(initial)
+    setEditForm(false)
+    // Only when the open template identity / saved form changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.name, doc.size.w, doc.size.h, JSON.stringify(doc.printForm ?? null)])
+
+  function commitFormFields(next: PrintFormField[]) {
+    setFormFields(next)
+    savePrintForm(next)
+    onDocChange({ printForm: next })
+  }
   const [printerId, setPrinterId] = useState(() => getSelectedPrinterId())
   const [osPrinters, setOsPrinters] = useState<string[]>([])
   const [osPrintersLoaded, setOsPrintersLoaded] = useState(false)
@@ -277,7 +330,7 @@ export function BatchPrintPanel({
   /** Draft for "currently at" so multi-digit typing isn't clobbered. */
   const [currentlyAtDraft, setCurrentlyAtDraft] = useState<string | null>(null)
   const [confirmCentralReset, setConfirmCentralReset] = useState(false)
-  /** Active print-code modal — resolve/reject when the operator confirms or cancels. */
+  /** Employee ID modal — resolve/reject when confirmed or cancelled. */
   const [codeGate, setCodeGate] = useState<{
     code: string
     error: string | null
@@ -288,20 +341,23 @@ export function BatchPrintPanel({
     reject: (err: Error) => void
   } | null>(null)
   const printOperatorRef = useRef<VerifiedOperator | null>(null)
+
+  useEffect(() => {
+    prefetchEmployeeRoster()
+  }, [])
   /** Label state after the latest allocate (serial advanced) — used for auto-save. */
   const jobDocRef = useRef<LabelDocument>(doc)
   const jobSerialRef = useRef<{ lastPrinted?: number; nextSerial?: number }>({})
-  const opQty = operatorFields.qty ?? '1'
+  const opQty = operatorFields.copies ?? '1'
   const selectedPrinter = findPrinter(printerId)
 
   /**
-   * Require a verified print operator before every real print job (no cache —
-   * shop wants a code entered each time). Blocks when the master relay is
-   * unreachable (accountability needs the central DB).
+   * Require employee ID before every real print job (no cache — shop wants
+   * ID entered each time). Looks up name from Ramko Emp Active sheet.
    */
   function requirePrintOperator(): Promise<VerifiedOperator> {
     if (codeGateWaiter.current) {
-      return Promise.reject(new Error('Print code prompt already open'))
+      return Promise.reject(new Error('Employee ID prompt already open'))
     }
     printOperatorRef.current = null
     return new Promise<VerifiedOperator>((resolve, reject) => {
@@ -314,20 +370,25 @@ export function BatchPrintPanel({
     const waiter = codeGateWaiter.current
     codeGateWaiter.current = null
     setCodeGate(null)
-    waiter?.reject(new Error('Print cancelled — no print code'))
+    waiter?.reject(new Error('Print cancelled — no employee ID'))
   }
 
   async function submitCodeGate() {
     if (!codeGate || codeGate.busy) return
     const code = codeGate.code.trim()
     if (!code) {
-      setCodeGate((g) => (g ? { ...g, error: 'Enter your print code' } : g))
+      setCodeGate((g) =>
+        g ? { ...g, error: 'Enter your employee ID' } : g,
+      )
       return
     }
     setCodeGate((g) => (g ? { ...g, busy: true, error: null } : g))
     try {
-      const cfg = loadRelayConfig()
-      const op = await verifyPrintCode(code, cfg)
+      const emp = await lookupEmployee(code)
+      const op: VerifiedOperator = {
+        id: emp.employeeNumber,
+        name: `${emp.displayName} (#${emp.employeeNumber})`,
+      }
       printOperatorRef.current = op
       const waiter = codeGateWaiter.current
       codeGateWaiter.current = null
@@ -339,7 +400,7 @@ export function BatchPrintPanel({
           ? {
               ...g,
               busy: false,
-              error: err instanceof Error ? err.message : 'Verify failed',
+              error: err instanceof Error ? err.message : 'Lookup failed',
             }
           : g,
       )
@@ -731,6 +792,10 @@ export function BatchPrintPanel({
   }
 
   async function printEasy() {
+    if (!canPrint) {
+      onStatus('Your role cannot print')
+      return
+    }
     const formErr = validateFormValues(formFields, operatorFields)
     if (formErr) {
       onStatus(formErr)
@@ -1185,6 +1250,7 @@ export function BatchPrintPanel({
   ) {
     const operatorName =
       printOperatorRef.current?.name || effectiveSession().name
+    const employeeId = printOperatorRef.current?.id
     setLog(
       appendPrintLog({
         labelName: doc.name,
@@ -1210,6 +1276,7 @@ export function BatchPrintPanel({
         printer: target,
         success,
         operator: operatorName,
+        ...(employeeId ? { employeeId } : {}),
         ...rowMeta,
       },
     )
@@ -1629,6 +1696,9 @@ export function BatchPrintPanel({
             printer: target,
             success: true,
             operator: operatorName,
+            ...(printOperatorRef.current?.id
+              ? { employeeId: printOperatorRef.current.id }
+              : {}),
             rowsSummary: `reprint of ${entry.id}`,
           },
         )
@@ -1763,14 +1833,221 @@ export function BatchPrintPanel({
     onStatus(`Part ${part.part} → canvas`)
   }
 
-  return (
-    <div className="batch-embed">
-      <PartPickerPanel
-        onPickPart={handlePickPart}
-        onStatus={onStatus}
-        activePart={doc.sampleData.part || doc.sampleData.sku}
-      />
+  /** Fill print-form fields from a master part (and update canvas preview). */
+  function applyPartToPrintForm(part: MasterPart, targetKey: string) {
+    const mapped = partToSampleFields(part, DEFAULT_PART_APPLY_COLUMNS)
+    setOperatorFields((prev) => {
+      const next = { ...prev, ...mapped, [targetKey]: part.part }
+      for (const f of formFields) {
+        const k = f.key
+        const lower = k.toLowerCase()
+        if (isPartNumberFieldKey(k)) next[k] = part.part
+        if (
+          (lower === 'description' ||
+            lower === 'desc' ||
+            lower === 'product_name' ||
+            lower === 'desc_number') &&
+          mapped.description
+        ) {
+          next[k] = mapped.description
+        }
+        if (
+          (lower === 'customer' || lower === 'cust') &&
+          mapped.customer
+        ) {
+          next[k] = mapped.customer
+        }
+      }
+      return next
+    })
+    onPickPart?.(part, DEFAULT_PART_APPLY_COLUMNS)
+    onStatus(`Part ${part.part}`)
+  }
 
+  /** Floor operators always; designers default to the same easy panel. */
+  const [fullPrintPanel, setFullPrintPanel] = useState(false)
+  const simplePrint = !canDesign || !fullPrintPanel
+
+  useEffect(() => {
+    if (simplePrint) setEasyMode('network')
+  }, [simplePrint])
+
+  // Floor print UI: always refresh the shared printer list when this panel is shown.
+  useEffect(() => {
+    if (!simplePrint) return
+    void testRelay(relayCfg, false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when panel opens / master URL changes
+  }, [simplePrint, relayCfg.url])
+
+  // If the saved IP matches a shared printer, prefer the named list (not a raw IP box).
+  useEffect(() => {
+    if (!simplePrint || !relayPrinters.length || forceCustomNetwork) return
+    if (relayCfg.printerId) return
+    const match = relayPrinters.find(
+      (p) => p.host.trim() === host.trim() && Number(p.port) === Number(port),
+    )
+    if (match) applySharedPrinter(match, { announce: false })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [simplePrint, relayPrinters, host, port, forceCustomNetwork, relayCfg.printerId])
+
+  const promptFields = formFields.filter((f) => {
+    const k = f.key.toLowerCase()
+    // Print count has its own control — never bind it to on-label QUANTITY.
+    return k !== 'copies' && k !== 'labels' && k !== 'labels_to_print'
+  })
+
+  function partsInBoxLabel(f: PrintFormField): string {
+    const k = f.key.toLowerCase()
+    if (
+      k === 'quantity' ||
+      k === 'qty' ||
+      k === 'qty_on_label' ||
+      k === 'label_qty'
+    ) {
+      return 'Parts in box'
+    }
+    return f.label
+  }
+
+  function renderFormField(f: PrintFormField) {
+    const value = operatorFields[f.key] ?? ''
+    const title = partsInBoxLabel(f)
+    const isPartsInBox = title === 'Parts in box'
+
+    function setFieldValue(raw: string) {
+      setOperatorFields((prev) => {
+        const next = { ...prev, [f.key]: raw }
+        if (isPartsInBox) {
+          next.quantity = raw
+          next.QUANTITY = raw
+          next.qty = raw
+        }
+        return next
+      })
+    }
+
+    if (f.type === 'checkbox') {
+      return (
+        <label className="check" key={f.id}>
+          <input
+            type="checkbox"
+            checked={value === 'true'}
+            onChange={(e) =>
+              setFieldValue(e.target.checked ? 'true' : 'false')
+            }
+          />
+          {title}
+          {f.required ? ' *' : ''}
+        </label>
+      )
+    }
+    if (f.type === 'select') {
+      const opts = (f.options ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+      return (
+        <label className="field-stack" key={f.id}>
+          {title}
+          {f.required ? ' *' : ''}
+          <select
+            className="input input-lg"
+            value={value}
+            onChange={(e) => setFieldValue(e.target.value)}
+          >
+            <option value="">—</option>
+            {opts.map((o) => (
+              <option key={o} value={o}>
+                {o}
+              </option>
+            ))}
+          </select>
+        </label>
+      )
+    }
+    if (f.type === 'textarea') {
+      return (
+        <label className="field-stack" key={f.id}>
+          {title}
+          {f.required ? ' *' : ''}
+          <textarea
+            className="input"
+            rows={3}
+            value={value}
+            placeholder={f.placeholder}
+            onChange={(e) => setFieldValue(e.target.value)}
+          />
+        </label>
+      )
+    }
+    return (
+      <label className="field-stack" key={f.id}>
+        {title}
+        {f.required ? ' *' : ''}
+        {isPartNumberFieldKey(f.key) && (
+          <span className="hint">Right-click → pick Part # from database</span>
+        )}
+        {isPartsInBox && (
+          <span className="hint">
+            Pieces in this box — shows as QUANTITY on the label
+          </span>
+        )}
+        <div className="field-with-scan">
+          <input
+            className="input input-lg"
+            type={
+              f.type === 'number' || isPartsInBox
+                ? 'number'
+                : f.type === 'date'
+                  ? 'date'
+                  : 'text'
+            }
+            value={value}
+            placeholder={
+              isPartNumberFieldKey(f.key)
+                ? 'Right-click to pick Part #'
+                : isPartsInBox
+                  ? 'e.g. 50'
+                  : f.placeholder
+            }
+            onChange={(e) => setFieldValue(e.target.value)}
+            onContextMenu={
+              isPartNumberFieldKey(f.key)
+                ? (e) => {
+                    e.preventDefault()
+                    setPartPickMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      fieldKey: f.key,
+                    })
+                  }
+                : undefined
+            }
+          />
+          {isPartNumberFieldKey(f.key) && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              title="Pick Part # from database"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                setPartPickMenu({
+                  x: r.left,
+                  y: r.bottom + 4,
+                  fieldKey: f.key,
+                })
+              }}
+            >
+              Part…
+            </button>
+          )}
+        </div>
+      </label>
+    )
+  }
+
+  const lockAlerts = (
+    <>
       {PRINT_LOCK_ENABLED && sourceTemplateId ? (
         <div
           className={`alert ${printLockOk ? 'alert-success' : 'alert-danger'}`}
@@ -1844,6 +2121,589 @@ export function BatchPrintPanel({
           </div>
         </div>
       ) : null}
+    </>
+  )
+
+  const codeGateModal = codeGate ? (
+    <div
+      className="modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !codeGate.busy) cancelCodeGate()
+      }}
+    >
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="print-code-title"
+      >
+        <header className="modal-header">
+          <h2 id="print-code-title">Employee ID</h2>
+          <button
+            type="button"
+            className="btn btn-subtle"
+            disabled={codeGate.busy}
+            onClick={cancelCodeGate}
+          >
+            Cancel
+          </button>
+        </header>
+        <p className="section-lead">
+          Enter your employee ID. We look up your name from the Ramko employee
+          list and record who printed on the shared log.
+        </p>
+        <label className="field-stack">
+          Employee ID
+          <input
+            className="input"
+            type="text"
+            inputMode="numeric"
+            autoFocus
+            autoComplete="off"
+            placeholder="e.g. 361"
+            value={codeGate.code}
+            disabled={codeGate.busy}
+            onChange={(e) =>
+              setCodeGate((g) =>
+                g ? { ...g, code: e.target.value, error: null } : g,
+              )
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void submitCodeGate()
+              }
+              if (e.key === 'Escape' && !codeGate.busy) cancelCodeGate()
+            }}
+          />
+        </label>
+        {codeGate.error ? (
+          <p className="govern-note is-blocked" role="alert">
+            {codeGate.error}
+          </p>
+        ) : null}
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={codeGate.busy}
+            onClick={cancelCodeGate}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={codeGate.busy || !codeGate.code.trim()}
+            onClick={() => void submitCodeGate()}
+          >
+            {codeGate.busy ? 'Looking up…' : 'Continue'}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null
+
+  if (simplePrint) {
+    return (
+      <div className="batch-embed is-simple">
+        {lockAlerts}
+        <section className="print-simple" aria-label="Print">
+          <header className="print-simple-head">
+            <p className="print-simple-eyebrow">
+              {canDesign ? 'Admin print' : 'Ready to print'}
+            </p>
+            <h2>{doc.name}</h2>
+            <p className="print-simple-lead">
+              {canDesign
+                ? 'Fill values here to print. You can also edit the label on the canvas (operators cannot).'
+                : 'Edit values on the left. The label on the right is preview only.'}
+            </p>
+          </header>
+
+          {!canPrint && (
+            <p className="hint" style={{ color: 'var(--danger, #c44)' }}>
+              Your role cannot print.
+            </p>
+          )}
+
+          <div className="print-entry-card">
+            <header className="print-entry-card-head">
+              <h3>Enter values</h3>
+              <p>Required fields for this label — change before printing</p>
+            </header>
+            {promptFields.length > 0 ? (
+              <div className="print-simple-fields">
+                {promptFields.map((f) => renderFormField(f))}
+              </div>
+            ) : (
+              <p className="print-entry-empty">
+                No fill-in fields on this template. Choose printer and print
+                count below.
+              </p>
+            )}
+          </div>
+
+          <ScanDialog
+            open={scanFieldKey !== null}
+            target={
+              formFields.find((f) => f.key === scanFieldKey)?.label ?? undefined
+            }
+            allowPlace={false}
+            onClose={() => setScanFieldKey(null)}
+            onUse={(scanValue) => {
+              if (scanFieldKey) {
+                const key = scanFieldKey
+                setOperatorFields((prev) => ({ ...prev, [key]: scanValue }))
+              }
+            }}
+          />
+
+          <div className="print-entry-card print-entry-card-setup">
+            <header className="print-entry-card-head">
+              <h3>Print setup</h3>
+              <p>Printer and how many labels to send</p>
+            </header>
+
+          <label className="field-stack print-field">
+            Printer
+            <div className="print-printer-pick">
+              <select
+                className="input input-lg"
+                value={
+                  relayPrinters.length
+                    ? networkPrinterSelectValue
+                    : ''
+                }
+                disabled={!relayPrinters.length}
+                onChange={(e) => {
+                  const id = e.target.value
+                  if (id === '__custom__') {
+                    setForceCustomNetwork(true)
+                    updateRelay({ printerId: '' })
+                    onStatus('Type a printer IP below')
+                    return
+                  }
+                  const picked = relayPrinters.find((p) => p.id === id)
+                  if (picked) applySharedPrinter(picked)
+                }}
+              >
+                {!relayPrinters.length ? (
+                  <option value="">
+                    {relayState.kind === 'checking'
+                      ? 'Loading printers…'
+                      : 'No printers yet — tap Refresh'}
+                  </option>
+                ) : (
+                  <>
+                    {relayPrinters.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.host}:{p.port})
+                      </option>
+                    ))}
+                    <option value="__custom__">Other — type IP…</option>
+                  </>
+                )}
+              </select>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                disabled={relayState.kind === 'checking'}
+                onClick={() => void testRelay(relayCfg, true)}
+                title="Reload printers from the print server"
+              >
+                {relayState.kind === 'checking' ? '…' : 'Refresh'}
+              </button>
+            </div>
+          </label>
+
+          {(forceCustomNetwork ||
+            networkPrinterSelectValue === '__custom__' ||
+            !relayPrinters.length) && (
+            <label className="field-stack print-field">
+              Printer IP
+              <input
+                className="input input-lg"
+                value={host}
+                placeholder="10.6.0.22"
+                onChange={(e) => {
+                  setForceCustomNetwork(true)
+                  setHost(e.target.value)
+                  if (relayCfg.printerId) updateRelay({ printerId: '' })
+                }}
+              />
+              <span className="hint">
+                Prefer picking a named printer above when the list is loaded
+              </span>
+            </label>
+          )}
+
+          {activeNetworkPrinter && !forceCustomNetwork ? (
+            <p className="hint print-printer-dest" role="status">
+              Sends to {activeNetworkPrinter.name} · {activeNetworkPrinter.host}:
+              {activeNetworkPrinter.port}
+            </p>
+          ) : null}
+
+          <label className="field-stack print-field">
+            Labels to print
+            <input
+              className="input input-lg"
+              type="number"
+              min={1}
+              max={MAX_PRINT_COPIES}
+              value={opQty}
+              onChange={(e) =>
+                setOperatorFields((prev) => ({
+                  ...prev,
+                  copies: e.target.value,
+                }))
+              }
+            />
+            <span className="hint">How many physical labels to send</span>
+          </label>
+          </div>
+
+          <p
+            className={`print-ready${ready.ok ? ' is-ok' : ' is-blocked'}`}
+            role="status"
+          >
+            {ready.detail}
+          </p>
+
+          {easyMode === 'network' &&
+          !isTauri() &&
+          !isRelayPrintEnabled(relayCfg) ? (
+            <button
+              type="button"
+              className="btn btn-outline print-go-btn"
+              disabled={busy || relayState.kind === 'checking'}
+              onClick={() => void connectLocalRelay(true)}
+            >
+              {relayState.kind === 'checking'
+                ? 'Connecting…'
+                : 'Connect print relay'}
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            className="btn btn-primary print-go-btn print-simple-go"
+            disabled={
+              busy ||
+              !canPrint ||
+              !ready.ok ||
+              Boolean(printLockBlocked())
+            }
+            onClick={() => void printEasy()}
+          >
+            {busy
+              ? 'Printing…'
+              : !canPrint
+                ? 'No print access'
+                : printLockBlocked()
+                  ? 'Print locked'
+                  : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
+          </button>
+
+          {canDesign && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setFullPrintPanel(true)}
+            >
+              More print options…
+            </button>
+          )}
+        </section>
+        {codeGateModal}
+        {partPickMenu && (
+          <PartsQuickPickMenu
+            x={partPickMenu.x}
+            y={partPickMenu.y}
+            activePart={
+              operatorFields[partPickMenu.fieldKey] ||
+              operatorFields.pt_number ||
+              operatorFields.part ||
+              operatorFields.sku ||
+              undefined
+            }
+            onClose={() => setPartPickMenu(null)}
+            onPick={(part) => {
+              applyPartToPrintForm(part, partPickMenu.fieldKey)
+              setPartPickMenu(null)
+            }}
+          />
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="batch-embed">
+      {canDesign && fullPrintPanel && (
+        <div className="print-inline-actions" style={{ marginBottom: 8 }}>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => setFullPrintPanel(false)}
+          >
+            ← Simple print
+          </button>
+        </div>
+      )}
+      <PartPickerPanel
+        onPickPart={handlePickPart}
+        onStatus={onStatus}
+        activePart={doc.sampleData.part || doc.sampleData.sku}
+      />
+
+      {lockAlerts}
+      <section className="data-section" id="print-form">
+        <h2>Print form</h2>
+        <p className="section-lead">
+          {canDesign
+            ? 'Prompts before print. Easiest: on Build, select text → Object name (e.g. lot) → tick Req, then Save.'
+            : 'Fill these before printing — values merge into every label row.'}
+        </p>
+        {!canPrint && (
+          <p className="hint" style={{ color: 'var(--danger, #c44)' }}>
+            Your role cannot print.
+          </p>
+        )}
+        {formFields.map((f) => {
+          const value = operatorFields[f.key] ?? ''
+          if (f.type === 'checkbox') {
+            return (
+              <label className="check" key={f.id}>
+                <input
+                  type="checkbox"
+                  checked={value === 'true'}
+                  onChange={(e) =>
+                    setOperatorFields((prev) => ({
+                      ...prev,
+                      [f.key]: e.target.checked ? 'true' : 'false',
+                    }))
+                  }
+                />
+                {f.label}
+                {f.required ? ' *' : ''}
+              </label>
+            )
+          }
+          if (f.type === 'select') {
+            const opts = (f.options ?? '')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+            return (
+              <label className="field-stack" key={f.id}>
+                {f.label}
+                {f.required ? ' *' : ''}
+                <select
+                  className="input"
+                  value={value}
+                  onChange={(e) =>
+                    setOperatorFields((prev) => ({
+                      ...prev,
+                      [f.key]: e.target.value,
+                    }))
+                  }
+                >
+                  <option value="">—</option>
+                  {opts.map((o) => (
+                    <option key={o} value={o}>
+                      {o}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )
+          }
+          if (f.type === 'textarea') {
+            return (
+              <label className="field-stack" key={f.id}>
+                {f.label}
+                {f.required ? ' *' : ''}
+                <textarea
+                  className="input"
+                  rows={3}
+                  value={value}
+                  placeholder={f.placeholder}
+                  onChange={(e) =>
+                    setOperatorFields((prev) => ({
+                      ...prev,
+                      [f.key]: e.target.value,
+                    }))
+                  }
+                />
+              </label>
+            )
+          }
+          return (
+            <label className="field-stack" key={f.id}>
+              {f.label}
+              {f.required ? ' *' : ''}
+              <div className="field-with-scan">
+                <input
+                  className="input"
+                  type={
+                    f.type === 'number'
+                      ? 'number'
+                      : f.type === 'date'
+                        ? 'date'
+                        : 'text'
+                  }
+                  value={value}
+                  placeholder={f.placeholder}
+                  onChange={(e) =>
+                    setOperatorFields((prev) => ({
+                      ...prev,
+                      [f.key]: e.target.value,
+                    }))
+                  }
+                />
+                {(f.type === 'text' || f.type === 'number') && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    title="Scan a barcode into this field"
+                    onClick={() => setScanFieldKey(f.key)}
+                  >
+                    Scan
+                  </button>
+                )}
+              </div>
+            </label>
+          )
+        })}
+        <ScanDialog
+          open={scanFieldKey !== null}
+          target={
+            formFields.find((f) => f.key === scanFieldKey)?.label ?? undefined
+          }
+          allowPlace={false}
+          onClose={() => setScanFieldKey(null)}
+          onUse={(scanValue) => {
+            if (scanFieldKey) {
+              const key = scanFieldKey
+              setOperatorFields((prev) => ({ ...prev, [key]: scanValue }))
+            }
+          }}
+        />
+        {canDesign && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setEditForm((v) => !v)}
+          >
+            {editForm ? 'Hide prompt editor' : 'Set print prompts…'}
+          </button>
+        )}
+        {canDesign && editForm && (
+          <div className="form-builder">
+            <p className="hint">
+              Key must match {'{{field}}'} on the label (e.g. qty → {'{{qty}}'}).
+              Save the template after editing.
+            </p>
+            {formFields.map((f, i) => (
+              <div key={f.id} className="form-builder-row">
+                <input
+                  className="input"
+                  value={f.label}
+                  onChange={(e) => {
+                    const next = [...formFields]
+                    next[i] = { ...f, label: e.target.value }
+                    commitFormFields(next)
+                  }}
+                  placeholder="Label"
+                />
+                <input
+                  className="input"
+                  value={f.key}
+                  onChange={(e) => {
+                    const next = [...formFields]
+                    next[i] = {
+                      ...f,
+                      key: e.target.value.replace(/\s+/g, '_'),
+                    }
+                    commitFormFields(next)
+                  }}
+                  placeholder="field_key"
+                />
+                <select
+                  className="input"
+                  value={f.type}
+                  onChange={(e) => {
+                    const next = [...formFields]
+                    next[i] = {
+                      ...f,
+                      type: e.target.value as PrintFormField['type'],
+                    }
+                    commitFormFields(next)
+                  }}
+                >
+                  <option value="text">Text</option>
+                  <option value="number">Number</option>
+                  <option value="select">Select</option>
+                  <option value="checkbox">Checkbox</option>
+                  <option value="date">Date</option>
+                  <option value="textarea">Text area</option>
+                </select>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(f.required)}
+                    onChange={(e) => {
+                      const next = [...formFields]
+                      next[i] = { ...f, required: e.target.checked }
+                      commitFormFields(next)
+                    }}
+                  />
+                  Req
+                </label>
+                {f.type === 'select' && (
+                  <input
+                    className="input"
+                    value={f.options ?? ''}
+                    placeholder="opt1,opt2"
+                    onChange={(e) => {
+                      const next = [...formFields]
+                      next[i] = { ...f, options: e.target.value }
+                      commitFormFields(next)
+                    }}
+                  />
+                )}
+                <button
+                  type="button"
+                  className="btn btn-subtle btn-sm"
+                  onClick={() => {
+                    commitFormFields(formFields.filter((x) => x.id !== f.id))
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                const added = newFormField()
+                const next = [...formFields, added]
+                commitFormFields(next)
+                setOperatorFields((prev) => ({
+                  ...prev,
+                  ...initialFormValues([added]),
+                }))
+              }}
+            >
+              + Add field
+            </button>
+          </div>
+        )}
+      </section>
+
       <section className="print-control">
         <header className="print-control-head">
           <h2 className="print-control-title">Print</h2>
@@ -2066,7 +2926,7 @@ export function BatchPrintPanel({
 
         <div className="print-field-stack print-field-stack-2">
           <label className="field-stack print-field">
-            Copies
+            Labels to print
             <input
               className="input input-lg"
               type="number"
@@ -2076,13 +2936,13 @@ export function BatchPrintPanel({
               onChange={(e) =>
                 setOperatorFields((prev) => ({
                   ...prev,
-                  qty: e.target.value,
+                  copies: e.target.value,
                 }))
               }
             />
             <span className="hint">
-              Max {MAX_PRINT_COPIES.toLocaleString()} — same label uses printer
-              quantity (fast). Serial numbers still build each label.
+              Max {MAX_PRINT_COPIES.toLocaleString()} — physical labels only (not
+              QUANTITY on the label).
             </span>
           </label>
           <label className="field-stack print-field">
@@ -2238,14 +3098,21 @@ export function BatchPrintPanel({
         <button
           type="button"
           className="btn btn-primary print-go-btn"
-          disabled={busy || !ready.ok || Boolean(printLockBlocked())}
+          disabled={
+            busy ||
+            !canPrint ||
+            !ready.ok ||
+            Boolean(printLockBlocked())
+          }
           onClick={() => void printEasy()}
         >
           {busy
             ? 'Printing…'
-            : printLockBlocked()
-              ? 'Print locked'
-              : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
+            : !canPrint
+              ? 'No print access'
+              : printLockBlocked()
+                ? 'Print locked'
+                : `Print ${jobCount} label${jobCount === 1 ? '' : 's'}`}
         </button>
       </section>
 
@@ -2263,7 +3130,7 @@ export function BatchPrintPanel({
             aria-labelledby="print-code-title"
           >
             <header className="modal-header">
-              <h2 id="print-code-title">Print code</h2>
+              <h2 id="print-code-title">Employee ID</h2>
               <button
                 type="button"
                 className="btn btn-subtle"
@@ -2274,17 +3141,18 @@ export function BatchPrintPanel({
               </button>
             </header>
             <p className="section-lead">
-              Enter your short print code from the shop operators list. This is
-              not your Sign-in password — it identifies who printed on the
-              shared log.
+              Enter your employee ID. We look up your name from the Ramko
+              employee list and record who printed.
             </p>
             <label className="field-stack">
-              Code
+              Employee ID
               <input
                 className="input"
-                type="password"
+                type="text"
+                inputMode="numeric"
                 autoFocus
                 autoComplete="off"
+                placeholder="e.g. 361"
                 value={codeGate.code}
                 disabled={codeGate.busy}
                 onChange={(e) =>
@@ -2321,7 +3189,7 @@ export function BatchPrintPanel({
                 disabled={codeGate.busy || !codeGate.code.trim()}
                 onClick={() => void submitCodeGate()}
               >
-                {codeGate.busy ? 'Checking…' : 'Continue'}
+                {codeGate.busy ? 'Looking up…' : 'Continue'}
               </button>
             </div>
           </div>
@@ -2864,245 +3732,6 @@ export function BatchPrintPanel({
         </div>
       </section>
 
-      <section className="data-section">
-        <h2>Print form</h2>
-        <p className="section-lead">
-          Fill these before printing — values merge into every label row.
-        </p>
-        {formFields.map((f) => {
-          const value = operatorFields[f.key] ?? ''
-          if (f.type === 'checkbox') {
-            return (
-              <label className="check" key={f.id}>
-                <input
-                  type="checkbox"
-                  checked={value === 'true'}
-                  onChange={(e) =>
-                    setOperatorFields((prev) => ({
-                      ...prev,
-                      [f.key]: e.target.checked ? 'true' : 'false',
-                    }))
-                  }
-                />
-                {f.label}
-                {f.required ? ' *' : ''}
-              </label>
-            )
-          }
-          if (f.type === 'select') {
-            const opts = (f.options ?? '')
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
-            return (
-              <label className="field-stack" key={f.id}>
-                {f.label}
-                {f.required ? ' *' : ''}
-                <select
-                  className="input"
-                  value={value}
-                  onChange={(e) =>
-                    setOperatorFields((prev) => ({
-                      ...prev,
-                      [f.key]: e.target.value,
-                    }))
-                  }
-                >
-                  <option value="">—</option>
-                  {opts.map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )
-          }
-          if (f.type === 'textarea') {
-            return (
-              <label className="field-stack" key={f.id}>
-                {f.label}
-                {f.required ? ' *' : ''}
-                <textarea
-                  className="input"
-                  rows={3}
-                  value={value}
-                  placeholder={f.placeholder}
-                  onChange={(e) =>
-                    setOperatorFields((prev) => ({
-                      ...prev,
-                      [f.key]: e.target.value,
-                    }))
-                  }
-                />
-              </label>
-            )
-          }
-          return (
-            <label className="field-stack" key={f.id}>
-              {f.label}
-              {f.required ? ' *' : ''}
-              <div className="field-with-scan">
-                <input
-                  className="input"
-                  type={
-                    f.type === 'number'
-                      ? 'number'
-                      : f.type === 'date'
-                        ? 'date'
-                        : 'text'
-                  }
-                  value={value}
-                  placeholder={f.placeholder}
-                  onChange={(e) =>
-                    setOperatorFields((prev) => ({
-                      ...prev,
-                      [f.key]: e.target.value,
-                    }))
-                  }
-                />
-                {(f.type === 'text' || f.type === 'number') && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    title="Scan a barcode into this field"
-                    onClick={() => setScanFieldKey(f.key)}
-                  >
-                    Scan
-                  </button>
-                )}
-              </div>
-            </label>
-          )
-        })}
-        <ScanDialog
-          open={scanFieldKey !== null}
-          target={
-            formFields.find((f) => f.key === scanFieldKey)?.label ?? undefined
-          }
-          allowPlace={false}
-          onClose={() => setScanFieldKey(null)}
-          onUse={(scanValue) => {
-            if (scanFieldKey) {
-              const key = scanFieldKey
-              setOperatorFields((prev) => ({ ...prev, [key]: scanValue }))
-            }
-          }}
-        />
-        <button
-          type="button"
-          className="btn btn-subtle btn-sm"
-          onClick={() => setEditForm((v) => !v)}
-        >
-          {editForm ? 'Done editing form' : 'Edit form fields…'}
-        </button>
-        {editForm && (
-          <div className="form-builder">
-            {formFields.map((f, i) => (
-              <div key={f.id} className="form-builder-row">
-                <input
-                  className="input"
-                  value={f.label}
-                  onChange={(e) => {
-                    const next = [...formFields]
-                    next[i] = { ...f, label: e.target.value }
-                    setFormFields(next)
-                    savePrintForm(next)
-                  }}
-                  placeholder="Label"
-                />
-                <input
-                  className="input"
-                  value={f.key}
-                  onChange={(e) => {
-                    const next = [...formFields]
-                    next[i] = {
-                      ...f,
-                      key: e.target.value.replace(/\s+/g, '_'),
-                    }
-                    setFormFields(next)
-                    savePrintForm(next)
-                  }}
-                  placeholder="field_key"
-                />
-                <select
-                  className="input"
-                  value={f.type}
-                  onChange={(e) => {
-                    const next = [...formFields]
-                    next[i] = {
-                      ...f,
-                      type: e.target.value as PrintFormField['type'],
-                    }
-                    setFormFields(next)
-                    savePrintForm(next)
-                  }}
-                >
-                  <option value="text">Text</option>
-                  <option value="number">Number</option>
-                  <option value="select">Select</option>
-                  <option value="checkbox">Checkbox</option>
-                  <option value="date">Date</option>
-                  <option value="textarea">Text area</option>
-                </select>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(f.required)}
-                    onChange={(e) => {
-                      const next = [...formFields]
-                      next[i] = { ...f, required: e.target.checked }
-                      setFormFields(next)
-                      savePrintForm(next)
-                    }}
-                  />
-                  Req
-                </label>
-                {f.type === 'select' && (
-                  <input
-                    className="input"
-                    value={f.options ?? ''}
-                    placeholder="opt1,opt2"
-                    onChange={(e) => {
-                      const next = [...formFields]
-                      next[i] = { ...f, options: e.target.value }
-                      setFormFields(next)
-                      savePrintForm(next)
-                    }}
-                  />
-                )}
-                <button
-                  type="button"
-                  className="btn btn-subtle btn-sm"
-                  onClick={() => {
-                    const next = formFields.filter((x) => x.id !== f.id)
-                    setFormFields(next)
-                    savePrintForm(next)
-                  }}
-                >
-                  Remove
-                </button>
-              </div>
-            ))}
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() => {
-                const next = [...formFields, newFormField()]
-                setFormFields(next)
-                savePrintForm(next)
-                setOperatorFields((prev) => ({
-                  ...prev,
-                  ...initialFormValues([next[next.length - 1]!]),
-                }))
-              }}
-            >
-              + Add field
-            </button>
-          </div>
-        )}
-      </section>
-
       <section>
         <h2>Printer model</h2>
         <p className="hint">
@@ -3392,7 +4021,17 @@ function applyOperator(
 ): DataRow {
   const next: DataRow = { ...row }
   for (const [key, value] of Object.entries(fields)) {
+    // `copies` is print count only — never draw it onto QUANTITY / {{qty}}.
+    if (key.toLowerCase() === 'copies') continue
     if (value.trim()) next[key] = value.trim()
+  }
+  // Parts-in-box aliases for the label (not labels-to-print).
+  const onLabel =
+    (next.quantity || next.QUANTITY || next.qty || next.qty_on_label || '').trim()
+  if (onLabel) {
+    next.quantity = onLabel
+    next.QUANTITY = onLabel
+    next.qty = onLabel
   }
   // Always live at print/preview — day boundary 06:00 (see datetime.ts).
   next.julian = currentJulianYyDdd()

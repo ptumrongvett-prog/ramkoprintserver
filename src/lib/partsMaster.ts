@@ -306,6 +306,8 @@ export function partToSampleFields(
   if (want.has('part')) {
     out.sku = part.part
     out.part = part.part
+    out.pt_number = part.part
+    out.part_number = part.part
     out['Part#'] = part.part
   }
   if (want.has('description')) {

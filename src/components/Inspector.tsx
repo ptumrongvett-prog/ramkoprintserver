@@ -54,6 +54,11 @@ import {
 } from '../lib/resolve'
 import { PartsQuickPickMenu } from './PartsQuickPickMenu'
 import type { MasterPart } from '../lib/partsMaster'
+import {
+  promptKeyForElement,
+  promptKeySlug,
+  withSyncedPrintForm,
+} from '../lib/printForms'
 
 type Props = {
   doc: LabelDocument
@@ -301,12 +306,34 @@ export function Inspector({
                 <input
                   className="input"
                   value={selected.refName ?? ''}
-                  placeholder="e.g. TEXT1"
-                  onChange={(e) =>
-                    patchSelected({
-                      refName: e.target.value.trim() || undefined,
+                  placeholder="e.g. lot or TEXT1"
+                  onChange={(e) => {
+                    const name = e.target.value.trim() || undefined
+                    if (!selected.promptReq) {
+                      patchSelected({ refName: name })
+                      return
+                    }
+                    // Keep {{key}} + print form in sync when renaming a Req field.
+                    const key = name ? promptKeySlug(name) : ''
+                    const nextEls = doc.elements.map((el) => {
+                      if (el.id !== selected.id) return el
+                      if (
+                        (el.type === 'text' || el.type === 'barcode') &&
+                        key
+                      ) {
+                        return {
+                          ...el,
+                          refName: name,
+                          promptReq: true,
+                          value: `{{${key}}}`,
+                        }
+                      }
+                      return { ...el, refName: name, promptReq: true }
                     })
-                  }
+                    onReplaceDoc(
+                      withSyncedPrintForm({ ...doc, elements: nextEls }),
+                    )
+                  }}
                 />
                 <button
                   type="button"
@@ -326,7 +353,64 @@ export function Inspector({
                   {normalizeRefName(selected.refName || 'TEXT1')}
                   ]
                 </code>
+                . For print prompts, name the field (e.g. <code>lot</code>) and
+                tick Req.
               </span>
+              <label className="check" style={{ marginTop: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(selected.promptReq)}
+                  onChange={(e) => {
+                    const on = e.target.checked
+                    const key =
+                      promptKeyForElement(selected) ||
+                      promptKeySlug(selected.refName || '')
+                    if (on && !key) {
+                      // Need a name before Req can bind a {{field}}.
+                      return
+                    }
+                    const nextEls = doc.elements.map((el) => {
+                      if (el.id !== selected.id) return el
+                      if (!on) {
+                        return { ...el, promptReq: undefined }
+                      }
+                      if (el.type === 'text' || el.type === 'barcode') {
+                        const hasToken = /\{\{\s*[\w.]+\s*\}\}/.test(
+                          el.value || '',
+                        )
+                        return {
+                          ...el,
+                          promptReq: true,
+                          refName: el.refName || key,
+                          value: hasToken ? el.value : `{{${key}}}`,
+                        }
+                      }
+                      return {
+                        ...el,
+                        promptReq: true,
+                        refName: el.refName || key,
+                      }
+                    })
+                    onReplaceDoc(
+                      withSyncedPrintForm({ ...doc, elements: nextEls }),
+                    )
+                  }}
+                />
+                Req — ask before print
+              </label>
+              {selected.promptReq && (
+                <span className="hint">
+                  Viewer fills{' '}
+                  <code>{`{{${promptKeyForElement(selected) || '…'}}}`}</code>{' '}
+                  then prints. Save the template when done.
+                </span>
+              )}
+              {!selected.promptReq && !selected.refName?.trim() && (
+                <span className="hint">
+                  Type an Object name first (e.g. <code>lot</code>), then tick
+                  Req.
+                </span>
+              )}
             </label>
           )}
 

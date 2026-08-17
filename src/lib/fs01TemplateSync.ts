@@ -239,36 +239,35 @@ function mergeDocForSync(
 }
 
 /**
- * Drop local left-rail folders / cards that no longer exist under
- * \\FS01\…\templates. Keeps "Imported packs". Share list is source of truth.
+ * Left rail = FS01 only.
+ * Drop every library card / size folder that is not under
+ * \\FS01\production\RamkoPrintServer\templates (including bundled shop pack,
+ * zip imports, and orphan Controlled copies). Share list is source of truth.
  */
-function pruneGoneFromShare(
+function pruneLibraryToFs01Share(
   shareFolderNames: string[],
   livePaths: Set<string>,
-  previousCachePaths: string[],
 ): { removedFolders: number; removedEntries: number } {
-  const keep = new Set(
+  const keepFolderNames = new Set(
     shareFolderNames.map((n) => n.trim().toLowerCase()).filter(Boolean),
   )
-  let removedFolders = 0
-  let removedEntries = 0
+  const keepIds = new Set(
+    [...livePaths].map((p) => libraryIdFromImportPath(p)),
+  )
 
-  for (const folder of loadTemplateFolders()) {
-    if (folder.id === DEFAULT_IMPORTED_FOLDER_ID) continue
-    if (keep.has(folder.name.trim().toLowerCase())) continue
-    const before = loadLibrary().length
-    deleteTemplateFolder(folder.id)
-    removedFolders++
-    removedEntries += Math.max(0, before - loadLibrary().length)
+  let removedEntries = 0
+  for (const entry of loadLibrary()) {
+    if (keepIds.has(entry.id)) continue
+    deleteLibraryEntry(entry.id)
+    removedEntries++
   }
 
-  // Files deleted inside a folder that still exists on the share.
-  for (const pathKey of previousCachePaths) {
-    if (livePaths.has(pathKey)) continue
-    const id = libraryIdFromImportPath(pathKey)
-    if (!loadLibrary().some((e) => e.id === id)) continue
-    deleteLibraryEntry(id)
-    removedEntries++
+  let removedFolders = 0
+  for (const folder of loadTemplateFolders()) {
+    if (folder.id === DEFAULT_IMPORTED_FOLDER_ID) continue
+    if (keepFolderNames.has(folder.name.trim().toLowerCase())) continue
+    deleteTemplateFolder(folder.id)
+    removedFolders++
   }
 
   return { removedFolders, removedEntries }
@@ -460,12 +459,8 @@ export async function syncTemplatesFromFs01(
     }
   }
 
-  // Drop local folders/cards that were deleted on FS01 (e.g. 0.98x0.5).
-  const pruned = pruneGoneFromShare(
-    result.shareFolders,
-    livePaths,
-    Object.keys(cache.mtimes),
-  )
+  // Drop everything that is not a live file under \\FS01\…\templates.
+  const pruned = pruneLibraryToFs01Share(result.shareFolders, livePaths)
   result.removedFolders = pruned.removedFolders
   result.removedEntries = pruned.removedEntries
 

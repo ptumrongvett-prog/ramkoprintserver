@@ -6,9 +6,11 @@
  * `pin`/`pinHash` identifiers predate word passwords and are kept for stored
  * records; user-facing copy says "password".
  *
- * Seeded team accounts (admin / peter / pear) live in SEED_USERS below.
- * Do not publish seed passwords in USER-GUIDE, STATUS, or README.
+ * Seeded team accounts (admin / peter / pear / matt / user1–user10) live in
+ * SEED_USERS below. Do not publish seed passwords in USER-GUIDE, STATUS, or README.
  */
+
+import { setLocalStorageItem } from './localStorageSafe'
 
 export type Role = 'admin' | 'designer' | 'operator' | 'viewer'
 
@@ -107,6 +109,18 @@ export const SEED_USERS: ReadonlyArray<{
     role: 'designer',
     mustChangePin: false,
   },
+  // Floor print users (viewer): browse + fill prompts + print; no canvas edit.
+  // Print accountability uses employee ID → name from Ramko Emp sheet.
+  ...Array.from({ length: 10 }, (_, i) => {
+    const n = i + 1
+    return {
+      id: `u_user${n}`,
+      name: `user${n}`,
+      pin: `user${n}`,
+      role: 'viewer' as const,
+      mustChangePin: false,
+    }
+  }),
 ]
 
 export const ROLE_PERMS: Record<
@@ -152,9 +166,10 @@ export const ROLE_PERMS: Record<
   },
   viewer: {
     design: false,
-    print: false,
+    /** Browse FS01 templates + fill print prompts + print (no canvas edit). */
+    print: true,
     automation: false,
-    govern: true,
+    govern: false,
     parts: false,
     research: false,
     manageUsers: false,
@@ -322,7 +337,7 @@ export function loadUsers(): AccessUser[] {
 }
 
 export function saveUsers(users: AccessUser[]) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users))
+  setLocalStorageItem(USERS_KEY, JSON.stringify(users))
 }
 
 function normalizeName(name: string): string {
@@ -533,7 +548,7 @@ export function getSession(): AccessSession | null {
 
 export function setSession(session: AccessSession | null) {
   if (!session) localStorage.removeItem(SESSION_KEY)
-  else localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+  else setLocalStorageItem(SESSION_KEY, JSON.stringify(session))
 }
 
 export async function loginWithPin(

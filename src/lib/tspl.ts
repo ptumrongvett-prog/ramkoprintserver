@@ -8,7 +8,7 @@ import type {
 import { resolveDateTime } from './datetime'
 import { documentForRow } from './intelligent'
 import { isFullBleedBorder } from './reflowLabel'
-import { resolveBarcodePayload, resolveTemplate } from './resolve'
+import { resolveBarcodePayload, resolveElementPlainContent, resolveTemplate } from './resolve'
 import { collapseIdenticalRowRuns } from './printQty'
 import { mmToDots } from './units'
 
@@ -83,7 +83,7 @@ function tsplForElement(
     const text =
       el.type === 'datetime'
         ? resolveDateTime(el, data)
-        : resolveTemplate(el.value, data)
+        : resolveElementPlainContent(el, data)
     // TEXT x,y,"font",rotation,x-mul,y-mul,"content"
     return `TEXT ${x},${y},"0",0,1,1,"${td(text)}"`
   }

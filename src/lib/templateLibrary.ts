@@ -702,7 +702,7 @@ export async function openLibraryTemplate(
       doc: structuredClone(live.doc),
       source: {
         templateId: openId,
-        controlled: true,
+        controlled: looksControlled,
         mode: 'readonly',
         checkedOutBy: live.checkedOutBy,
       },

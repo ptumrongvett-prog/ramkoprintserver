@@ -99,11 +99,18 @@ function normalizeState(raw) {
   }
 }
 
-/** Default shop operators (codes only used at seed time). */
+/** Default shop operators (codes only used at seed / merge time). */
 const SEED = [
-  { name: 'Line 1', code: '1001' },
-  { name: 'Line 2', code: '1002' },
-  { name: 'QC', code: '9001' },
+  { name: 'User 1', code: '2001' },
+  { name: 'User 2', code: '2002' },
+  { name: 'User 3', code: '2003' },
+  { name: 'User 4', code: '2004' },
+  { name: 'User 5', code: '2005' },
+  { name: 'User 6', code: '2006' },
+  { name: 'User 7', code: '2007' },
+  { name: 'User 8', code: '2008' },
+  { name: 'User 9', code: '2009' },
+  { name: 'User 10', code: '2010' },
 ]
 
 export class OperatorsStore {
@@ -132,24 +139,48 @@ export class OperatorsStore {
       this.state = emptyOperatorsState()
     }
 
-    if (this.state.operators.length === 0) {
-      const now = new Date().toISOString()
-      this.state.operators = SEED.map((s) => ({
+    const added = await this.#ensureSeedOperators()
+    if (added > 0) {
+      console.log(
+        `  operators seeded/merged ${added} floor user(s) (print codes 2001–2010)`,
+      )
+    }
+    return this.state
+  }
+
+  /** Add missing User 1–10 rows (never overwrites existing names/codes). */
+  async #ensureSeedOperators() {
+    const now = new Date().toISOString()
+    const names = new Set(
+      this.state.operators.map((o) => String(o.name || '').trim().toLowerCase()),
+    )
+    const hashes = new Set(
+      this.state.operators.map((o) => String(o.codeHash || '')),
+    )
+    let added = 0
+    for (const s of SEED) {
+      const key = s.name.trim().toLowerCase()
+      if (names.has(key)) continue
+      const codeHash = hashPrintCode(s.code)
+      if (hashes.has(codeHash)) continue
+      this.state.operators.push({
         id: opId(),
         name: s.name,
-        codeHash: hashPrintCode(s.code),
+        codeHash,
         active: true,
         createdAt: now,
         updatedAt: now,
         lastUsedAt: null,
-      }))
-      this.state.createdAt = now
-      await this.#persist()
-      console.log(
-        `  operators seeded ${this.state.operators.length} row(s) (default codes 1001/1002/9001)`,
-      )
+      })
+      names.add(key)
+      hashes.add(codeHash)
+      added++
     }
-    return this.state
+    if (added > 0) {
+      if (!this.state.createdAt) this.state.createdAt = now
+      await this.#persist()
+    }
+    return added
   }
 
   async #persist() {
@@ -184,6 +215,21 @@ export class OperatorsStore {
       count: this.state.operators.length,
       updatedAt: this.state.updatedAt,
     }))
+  }
+
+  /** Server-only — includes codeHash. Never send over HTTP. */
+  listPrivate() {
+    return withOpsLock(async () =>
+      this.state.operators.map((o) => ({ ...o })),
+    )
+  }
+
+  /** Server-only — includes codeHash. Never send over HTTP. */
+  getPrivate(id) {
+    return withOpsLock(async () => {
+      const row = this.state.operators.find((o) => o.id === id)
+      return row ? { ...row } : null
+    })
   }
 
   create(input, { by = '' } = {}) {

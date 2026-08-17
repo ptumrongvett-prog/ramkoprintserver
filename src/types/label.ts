@@ -55,8 +55,14 @@ export type LabelElementBase = {
   /**
    * Designer name for compose formulas (e.g. TEXT1).
    * QR/barcode values may reference it as `[TEXT1]`.
+   * With promptReq, also used as the print-form field key (e.g. lot → {{lot}}).
    */
   refName?: string
+  /**
+   * Ask viewer/operator to fill this before print (Inspector → Object name → Req).
+   * Field key = first {{token}} in value, else slug of Object name.
+   */
+  promptReq?: boolean
   /** When set, object is printed/exported only if the rule matches the data row. */
   visibleWhen?: VisibilityRule
 }
@@ -187,6 +193,27 @@ export type SerializationBinding = {
   labelTypeCode: string
 }
 
+/** Print-time prompt field — keys must match {{tokens}} on the label. */
+export type PrintFormFieldType =
+  | 'text'
+  | 'number'
+  | 'select'
+  | 'checkbox'
+  | 'date'
+  | 'textarea'
+
+export type PrintFormField = {
+  id: string
+  key: string
+  label: string
+  type: PrintFormFieldType
+  required?: boolean
+  placeholder?: string
+  /** Comma-separated options for select */
+  options?: string
+  defaultValue?: string
+}
+
 export type LabelDocument = {
   version: 1
   name: string
@@ -200,6 +227,11 @@ export type LabelDocument = {
   serial?: SerialConfig
   /** Configurable multi-segment codes (MSSQL serialization engine). */
   serialization?: SerializationBinding
+  /**
+   * Viewer/operator prompts before print (saved with the template).
+   * Keys match {{field}} tokens on elements.
+   */
+  printForm?: PrintFormField[]
   /** Photos cut/copied from the canvas, kept with this template for reuse. */
   photos?: TemplatePhoto[]
 }

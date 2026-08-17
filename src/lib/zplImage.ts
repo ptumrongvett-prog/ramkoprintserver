@@ -89,6 +89,11 @@ export type TextToZplOpts = {
   underline?: boolean
   align?: 'left' | 'center' | 'right'
   color?: string
+  /**
+   * When false, paint `text` line breaks as-is (tight / pre-wrapped layout).
+   * Default true re-wraps to `w` — can mid-split words if `w` is slightly short.
+   */
+  rewrap?: boolean
 }
 
 /**
@@ -112,11 +117,14 @@ export function textBoxToZplGfa(opts: TextToZplOpts): string {
   const style = opts.italic ? 'italic' : 'normal'
   const family = normalizeFontFamily(opts.fontFamily || 'Arial')
   measureCtx.font = `${style} ${weight} ${fontPx}px ${family}`
-  const lines = wrapCanvasText(
-    (line) => measureCtx.measureText(line).width,
-    text,
-    width,
-  )
+  const lines =
+    opts.rewrap === false
+      ? String(text).split(/\r?\n/)
+      : wrapCanvasText(
+          (line) => measureCtx.measureText(line).width,
+          text,
+          width,
+        )
   const lineH = fontPx
   const height = Math.max(
     fontPx + 4,

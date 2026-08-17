@@ -12,6 +12,8 @@
     "smoke": "tsx scripts/smoke-test.mts",
     "print-bridge": "tsx scripts/print-bridge.mts",
     "relay": "node server/relay.mjs",
+    "db:print-audit": "node server/serialization/provision-print-audit.mjs",
+    "db:users": "node server/serialization/provision-users.mjs",
     "test:relay": "tsx scripts/relay-test.mts",
     "test:serialization": "tsx scripts/test-serialization.mts",
     "test:api": "cargo test --manifest-path src-tauri/Cargo.toml print_api",

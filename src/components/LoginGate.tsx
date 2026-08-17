@@ -12,6 +12,7 @@ import {
 } from '../lib/accessControl'
 import { appendAudit } from '../lib/audit'
 import { beginSsoLogin, loadSsoConfig, pushAuditEntryOptional } from '../lib/auditSync'
+import { pruneDisposableLocalStorage } from '../lib/localStorageSafe'
 import { stationName } from '../lib/relay'
 
 type Props = {
@@ -201,8 +202,10 @@ export function LoginGate({ onLoggedIn }: Props) {
         </p>
         {localDev && adminSeed && (
           <p className="login-lead" style={{ marginTop: 0 }}>
-            <strong>Local dev:</strong> user <code>admin</code> · password{' '}
+            <strong>Local dev:</strong> <code>admin</code> /{' '}
             <code>{adminSeed.pin}</code>
+            {' · '}
+            floor <code>user1</code> / <code>user1</code> (… user10)
             {' · '}
             <button
               type="button"
@@ -215,7 +218,21 @@ export function LoginGate({ onLoggedIn }: Props) {
                 setNotice('Filled admin seed — click Continue')
               }}
             >
-              Fill &amp; use seed
+              Fill admin
+            </button>
+            {' · '}
+            <button
+              type="button"
+              className="btn btn-subtle"
+              style={{ display: 'inline', padding: '0 6px', verticalAlign: 'baseline' }}
+              onClick={() => {
+                setName('user1')
+                setPin('user1')
+                setError('')
+                setNotice('Filled user1 — click Continue')
+              }}
+            >
+              Fill user1
             </button>
           </p>
         )}
@@ -249,6 +266,24 @@ export function LoginGate({ onLoggedIn }: Props) {
         <button type="submit" className="btn btn-primary print-go-btn">
           Continue
         </button>
+        {/quota|storage is full/i.test(error) && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ marginTop: 8 }}
+            onClick={() => {
+              const n = pruneDisposableLocalStorage()
+              setError('')
+              setNotice(
+                n
+                  ? `Freed ${n} cache/log item(s). Click Continue to sign in.`
+                  : 'No disposable caches found — clear Site data for this page in the browser, then reload.',
+              )
+            }}
+          >
+            Free browser storage
+          </button>
+        )}
         {confirmReset ? (
           <div className="govern-note">
             <strong>Restore the default accounts?</strong>

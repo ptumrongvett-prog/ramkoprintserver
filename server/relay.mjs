@@ -20,8 +20,11 @@ import { fileURLToPath } from 'node:url'
 import { CentralStore, HttpError } from './store.mjs'
 import { PartsStore, parsePartsTable } from './parts-store.mjs'
 import { OperatorsStore } from './operators-store.mjs'
+import * as employeesRoster from './employees-roster.mjs'
 import { ResearchLog } from './research-log.mjs'
 import { createSheetsSync } from './sheets-sync.mjs'
+import { createMssqlAuditSync } from './mssql-audit.mjs'
+import { createMssqlUserSync } from './mssql-users.mjs'
 import { sendRawTcp } from './tcp.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -43,6 +46,8 @@ const store = new CentralStore(config.stateFile, { researchLog })
 const partsStore = new PartsStore(config.partsFile)
 const operatorsStore = new OperatorsStore(config.operatorsFile)
 const sheetsSync = createSheetsSync(config.sheetsSync || {})
+const mssqlAudit = createMssqlAuditSync(config.mssqlAudit || {})
+const mssqlUsers = createMssqlUserSync(config.mssqlAudit || {})
 
 await store.open({ force: argv.force }).catch((err) => {
   console.error(`\n  ✗ ${err.message}\n`)
@@ -56,6 +61,10 @@ await operatorsStore.open().catch((err) => {
   console.error(`\n  ✗ operators: ${err.message}\n`)
   process.exit(1)
 })
+if (mssqlUsers.enabled) {
+  const rows = await operatorsStore.listPrivate()
+  mssqlUsers.syncOperators(rows, { by: 'relay-start' })
+}
 
 if (!config.token) {
   console.warn(
@@ -106,6 +115,19 @@ server.listen(config.port, config.host, () => {
     )
   } else {
     console.log('  sheets   sync off — set sheetsSync.enabled in relay.config.json')
+  }
+  if (mssqlAudit.enabled || mssqlUsers.enabled) {
+    const m = (mssqlAudit.enabled ? mssqlAudit : mssqlUsers).summary()
+    const parts = []
+    if (mssqlAudit.enabled) parts.push('PrintAudit')
+    if (mssqlUsers.enabled) parts.push('Operators', 'AppUsers')
+    console.log(
+      `  mssql    ${parts.join('+')} on → ${m.server}/${m.database}`,
+    )
+  } else {
+    console.log(
+      '  mssql    off — set mssqlAudit.enabled (+ SQL creds) in relay.config.json',
+    )
   }
   if (!config.token) {
     console.log('  auth     off — LAN only; set token before any internet tunnel')
@@ -280,6 +302,8 @@ async function handle(req, res) {
       const entries = body.entries ?? body
       const result = await store.appendAudit(entries)
       sheetsSync.enqueue(entries)
+      mssqlAudit.enqueue(entries)
+      mssqlUsers.enqueueAppUsersFromAudit(entries)
       const research = await researchLog.status()
       return send(res, 200, {
         ok: true,
@@ -350,13 +374,34 @@ async function handle(req, res) {
       const row =
         body.operator && typeof body.operator === 'object' ? body.operator : body
       const result = await operatorsStore.create(row, { by: body.by })
+      const priv = await operatorsStore.getPrivate(result.operator.id)
+      mssqlUsers.upsertOperator(priv, { by: result.by })
       return send(res, 200, { ok: true, ...result })
     }
 
     case 'POST /operators/verify': {
       const body = await readJson(req)
       const result = await operatorsStore.verify(body.code)
+      const priv = await operatorsStore.getPrivate(result.id)
+      mssqlUsers.upsertOperator(priv)
       return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'GET /employees': {
+      const force = url.searchParams.get('force') === '1'
+      const result = await employeesRoster.listEmployees({ force })
+      return send(res, 200, { ok: true, ...result })
+    }
+
+    case 'POST /employees/lookup': {
+      const body = await readJson(req)
+      const emp = await employeesRoster.lookupEmployee(body.id ?? body.code ?? '')
+      return send(res, 200, {
+        ok: true,
+        id: emp.employeeNumber,
+        name: emp.displayName,
+        employee: emp,
+      })
     }
 
     case 'GET /parts': {
@@ -430,10 +475,14 @@ async function handle(req, res) {
           const result = await operatorsStore.update(id, patch, {
             by: body.by,
           })
+          const priv = await operatorsStore.getPrivate(id)
+          mssqlUsers.upsertOperator(priv, { by: result.by })
           return send(res, 200, { ok: true, ...result })
         }
         if (req.method === 'DELETE') {
           const result = await operatorsStore.remove(id)
+          const priv = await operatorsStore.getPrivate(id)
+          mssqlUsers.upsertOperator(priv)
           return send(res, 200, { ok: true, ...result })
         }
       }

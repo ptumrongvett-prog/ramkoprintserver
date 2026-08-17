@@ -184,3 +184,77 @@ GO
     -- insert if missing, then increment, render, insert GeneratedLabelCodes + PrintedLabels
   COMMIT;
 */
+
+/* ---------- PrintAudit (who / what / when — mirrors PrintTrace Sheet) ---------- */
+IF OBJECT_ID(N'dbo.PrintAudit', N'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.PrintAudit (
+    PrintAuditId   BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_PrintAudit PRIMARY KEY,
+    EventId        NVARCHAR(64)   NOT NULL,
+    PrintedAt      DATETIME2(3)   NOT NULL,
+    [User]         NVARCHAR(128)  NOT NULL,
+    Role           NVARCHAR(64)   NULL,
+    Station        NVARCHAR(128)  NULL,
+    Action         NVARCHAR(64)   NOT NULL,
+    LabelName      NVARCHAR(256)  NULL,
+    Sku            NVARCHAR(128)  NULL,
+    Part           NVARCHAR(128)  NULL,
+    Serials        NVARCHAR(MAX)  NULL,
+    Copies         INT            NULL,
+    Printer        NVARCHAR(256)  NULL,
+    Method         NVARCHAR(64)   NULL,
+    Host           NVARCHAR(128)  NULL,
+    Port           INT            NULL,
+    Success        BIT            NULL,
+    Detail         NVARCHAR(MAX)  NULL,
+    JobId          NVARCHAR(128)  NULL,
+    BatchId        NVARCHAR(128)  NULL,
+    Source         NVARCHAR(64)   NULL,
+    CreatedAt      DATETIME2(3)   NOT NULL CONSTRAINT DF_PrintAudit_CreatedAt DEFAULT (SYSUTCDATETIME()),
+    CONSTRAINT UQ_PrintAudit_EventId UNIQUE (EventId)
+  );
+  CREATE INDEX IX_PrintAudit_PrintedAt ON dbo.PrintAudit (PrintedAt DESC);
+  CREATE INDEX IX_PrintAudit_User ON dbo.PrintAudit ([User], PrintedAt DESC);
+  CREATE INDEX IX_PrintAudit_Action ON dbo.PrintAudit (Action, PrintedAt DESC);
+  CREATE INDEX IX_PrintAudit_Label ON dbo.PrintAudit (LabelName, PrintedAt DESC);
+END
+GO
+
+/* ---------- Operators (print codes) + AppUsers (sign-in roster) ---------- */
+IF OBJECT_ID(N'dbo.Operators', N'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.Operators (
+    OperatorId   NVARCHAR(80)  NOT NULL CONSTRAINT PK_Operators PRIMARY KEY,
+    Name         NVARCHAR(64)  NOT NULL,
+    CodeHash     CHAR(64)      NOT NULL,
+    Active       BIT           NOT NULL CONSTRAINT DF_Operators_Active DEFAULT (1),
+    CreatedAt    DATETIME2(3)  NOT NULL,
+    UpdatedAt    DATETIME2(3)  NOT NULL,
+    LastUsedAt   DATETIME2(3)  NULL,
+    CreatedBy    NVARCHAR(64)  NULL,
+    Source       NVARCHAR(64)  NULL,
+    SyncedAt     DATETIME2(3)  NOT NULL CONSTRAINT DF_Operators_SyncedAt DEFAULT (SYSUTCDATETIME())
+  );
+  CREATE UNIQUE INDEX UX_Operators_CodeHash_Active
+    ON dbo.Operators (CodeHash) WHERE Active = 1;
+  CREATE INDEX IX_Operators_Name ON dbo.Operators (Name);
+  CREATE INDEX IX_Operators_UpdatedAt ON dbo.Operators (UpdatedAt DESC);
+END
+GO
+
+IF OBJECT_ID(N'dbo.AppUsers', N'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.AppUsers (
+    Username     NVARCHAR(128) NOT NULL CONSTRAINT PK_AppUsers PRIMARY KEY,
+    Role         NVARCHAR(64)  NOT NULL,
+    Active       BIT           NOT NULL CONSTRAINT DF_AppUsers_Active DEFAULT (1),
+    CreatedAt    DATETIME2(3)  NOT NULL,
+    CreatedBy    NVARCHAR(128) NULL,
+    Source       NVARCHAR(64)  NULL,
+    EventId      NVARCHAR(64)  NULL,
+    SyncedAt     DATETIME2(3)  NOT NULL CONSTRAINT DF_AppUsers_SyncedAt DEFAULT (SYSUTCDATETIME())
+  );
+  CREATE INDEX IX_AppUsers_Role ON dbo.AppUsers (Role, Active);
+  CREATE INDEX IX_AppUsers_CreatedAt ON dbo.AppUsers (CreatedAt DESC);
+END
+GO

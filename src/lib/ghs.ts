@@ -1,6 +1,7 @@
 /**
  * GHS (Globally Harmonized System) chemical label pack.
- * Pictograms are simplified geometric SVG stand-ins (not official UN artwork).
+ * Pictogram artwork: Wikimedia Commons GHS SVGs (public domain),
+ * cached under `public/symbols/ghs/`.
  */
 
 export type GhsPictogramId =
@@ -25,15 +26,15 @@ export type GhsPictogram = {
 }
 
 export const GHS_PICTOGRAMS: GhsPictogram[] = [
-  { id: 'GHS01', name: 'Exploding bomb', mark: 'EXP', color: '#c9a227' },
-  { id: 'GHS02', name: 'Flame', mark: 'FL', color: '#c9a227' },
-  { id: 'GHS03', name: 'Flame over circle', mark: 'OX', color: '#c9a227' },
-  { id: 'GHS04', name: 'Gas cylinder', mark: 'GAS', color: '#c9a227' },
-  { id: 'GHS05', name: 'Corrosion', mark: 'COR', color: '#c9a227' },
-  { id: 'GHS06', name: 'Skull and crossbones', mark: 'TOX', color: '#c9a227' },
-  { id: 'GHS07', name: 'Exclamation mark', mark: '!', color: '#c9a227' },
-  { id: 'GHS08', name: 'Health hazard', mark: 'HH', color: '#c9a227' },
-  { id: 'GHS09', name: 'Environment', mark: 'ENV', color: '#c9a227' },
+  { id: 'GHS01', name: 'Explosive', mark: 'EXP', color: '#c8102e' },
+  { id: 'GHS02', name: 'Flammable', mark: 'FL', color: '#c8102e' },
+  { id: 'GHS03', name: 'Oxidizing', mark: 'OX', color: '#c8102e' },
+  { id: 'GHS04', name: 'Compressed Gas', mark: 'GAS', color: '#c8102e' },
+  { id: 'GHS05', name: 'Corrosive', mark: 'COR', color: '#c8102e' },
+  { id: 'GHS06', name: 'Toxic', mark: 'TOX', color: '#c8102e' },
+  { id: 'GHS07', name: 'Harmful', mark: '!', color: '#c8102e' },
+  { id: 'GHS08', name: 'Health Hazard', mark: 'HH', color: '#c8102e' },
+  { id: 'GHS09', name: 'Environmental Hazard', mark: 'ENV', color: '#c8102e' },
 ]
 
 /** Common hazard class → suggested pictograms + signal. */
@@ -95,35 +96,40 @@ export const GHS_HAZARD_PRESETS: {
   },
 ]
 
-/** Inner black icon paths (simplified UN GHS diamond style — not licensed art). */
-function ghsIconPath(id: GhsPictogramId): string {
-  switch (id) {
-    case 'GHS02': // flame
-      return '<path d="M64 28c8 14 4 24-2 32 10 2 18 12 18 24 0 14-12 24-26 24s-26-10-26-24c0-10 6-18 14-22-2-8 2-20 22-34z" fill="#111"/>'
-    case 'GHS05': // corrosion
-      return '<path d="M40 48h48v8H40zm8 12h32l-6 28H54zm-4 36h40v8H44z" fill="#111"/><circle cx="48" cy="40" r="6" fill="#111"/><circle cx="80" cy="40" r="6" fill="#111"/>'
-    case 'GHS06': // skull
-      return '<circle cx="64" cy="52" r="22" fill="#111"/><circle cx="56" cy="50" r="4" fill="#fff"/><circle cx="72" cy="50" r="4" fill="#fff"/><path d="M56 66h16l-4 10h-8z" fill="#fff"/>'
-    case 'GHS07': // exclamation
-      return '<rect x="58" y="36" width="12" height="36" rx="2" fill="#111"/><circle cx="64" cy="86" r="7" fill="#111"/>'
-    case 'GHS08': // health hazard
-      return '<path d="M64 30l22 38H42z" fill="none" stroke="#111" stroke-width="6"/><circle cx="64" cy="78" r="8" fill="#111"/>'
-    case 'GHS09': // environment
-      return '<path d="M40 70c8-20 24-28 40-20 4 12-2 28-16 34-12 4-22-2-24-14z" fill="#111"/><path d="M70 48c10 2 18 12 16 24" fill="none" stroke="#111" stroke-width="4"/>'
-    default:
-      return `<text x="64" y="72" text-anchor="middle" font-family="Arial,sans-serif" font-size="20" font-weight="700" fill="#111">${GHS_PICTOGRAMS.find((x) => x.id === id)?.mark ?? '!'}</text>`
-  }
+/** App-served official GHS diamond artwork (see `public/symbols/ghs/`). */
+export function ghsPictogramPublicUrl(id: GhsPictogramId): string {
+  return `/symbols/ghs/${id}.svg`
 }
 
+/**
+ * Sync preview URL for `<img>` / picker thumbs.
+ * Prefer `resolveGhsPictogramDataUrl` when writing into a saved label
+ * so templates stay portable without the web server path.
+ */
 export function ghsPictogramSvgDataUrl(id: GhsPictogramId): string {
-  const p = GHS_PICTOGRAMS.find((x) => x.id === id) ?? GHS_PICTOGRAMS[6]!
-  // Red-bordered white diamond (common workplace GHS presentation) + black icon.
+  return ghsPictogramPublicUrl(id)
+}
+
+/** Embed the GHS SVG as a data URL for print / FS01 / offline templates. */
+export async function resolveGhsPictogramDataUrl(
+  id: GhsPictogramId,
+): Promise<string> {
+  const res = await fetch(ghsPictogramPublicUrl(id))
+  if (!res.ok) {
+    throw new Error(`GHS symbol ${id} not found (HTTP ${res.status})`)
+  }
+  const svg = await res.text()
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+}
+
+/** Extra shop warning triangle (ISO-style) — not a GHS diamond. */
+export function warningTriangleSvgDataUrl(): string {
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <rect width="128" height="128" fill="white"/>
-  <polygon points="64,6 122,64 64,122 6,64" fill="#fff" stroke="#c8102e" stroke-width="6"/>
-  ${ghsIconPath(id)}
-  <text x="64" y="124" text-anchor="middle" font-family="Arial,sans-serif" font-size="9" fill="#444">${p.id}</text>
+  <path d="M64 14 L118 112 H10 Z" fill="#fff" stroke="#111" stroke-width="8" stroke-linejoin="round"/>
+  <rect x="58" y="48" width="12" height="36" rx="2" fill="#111"/>
+  <circle cx="64" cy="98" r="6" fill="#111"/>
 </svg>`
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 }

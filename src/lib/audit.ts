@@ -1,5 +1,7 @@
 /** Local recent audit trail + typed research events (full history lives on the relay). */
 
+import { setLocalStorageItem } from './localStorageSafe'
+
 export type AuditAction =
   | 'login'
   | 'login_failed'
@@ -40,8 +42,10 @@ export type AuditMeta = {
   createdUsername?: string
   createdRole?: string
   createdBy?: string
-  /** Verified print-operator display name (central codes DB). Overrides audit user for print rows. */
+  /** Who printed — display name from employee roster (or login fallback). */
   operator?: string
+  /** Employee number entered at print gate. */
+  employeeId?: string
 }
 
 export type AuditEntry = {
@@ -79,7 +83,11 @@ export function appendAudit(
     at: new Date().toISOString(),
   }
   const next = [full, ...loadAuditLog()].slice(0, MAX_LOCAL)
-  localStorage.setItem(KEY, JSON.stringify(next))
+  try {
+    setLocalStorageItem(KEY, JSON.stringify(next))
+  } catch {
+    // Local recent list is best-effort — relay research log is the durable copy.
+  }
   return next
 }
 

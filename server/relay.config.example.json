@@ -16,6 +16,17 @@
     "traceTab": "PrintTrace",
     "usersTab": "Users"
   },
+  "mssqlAudit": {
+    "enabled": true,
+    "server": "10.4.10.35",
+    "port": 1433,
+    "database": "RamkoPrintDB",
+    "user": "ramko_print_app",
+    "password": "SET_IN_LOCAL_CONFIG_OR_ENV",
+    "encrypt": false,
+    "trustServerCertificate": true,
+    "_comment": "Also syncs dbo.Operators (print codes) + dbo.AppUsers (sign-in roster)"
+  },
   "printers": [
     {
       "id": "inj-trainer-1",

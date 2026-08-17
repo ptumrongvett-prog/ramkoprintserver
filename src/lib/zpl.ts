@@ -9,7 +9,7 @@ import { resolveDateTime } from './datetime'
 import { layoutLabelText } from './elementGeometry'
 import { documentForRow } from './intelligent'
 import { isFullBleedBorder } from './reflowLabel'
-import { resolveBarcodePayload, resolveTemplate } from './resolve'
+import { resolveBarcodePayload, resolveElementPlainContent, resolveTemplate } from './resolve'
 import { mmToDots } from './units'
 import { isSquareBarcodeSymbology, renderBarcodeDataUrl } from './barcode'
 import { collapseIdenticalRowRuns } from './printQty'
@@ -92,11 +92,15 @@ async function zplForElement(
     const text =
       el.type === 'datetime'
         ? resolveDateTime(el, data)
-        : resolveTemplate(el.value, data)
+        : resolveElementPlainContent(el, data)
     const layout = layoutLabelText(el, text, { labelWidthMm: doc.size.w })
     const sizeMm = layout.fontSize
     const fontDots = Math.max(8, dots(sizeMm * scale, dpi))
-    const wrapW = Math.max(fontDots, dots(layout.wrapW * scale, dpi))
+    // Pad wrap width slightly — print glyph metrics can exceed screen mm→dots.
+    const wrapW = Math.max(
+      fontDots,
+      dots(layout.wrapW * scale, dpi) + (layout.tight ? Math.ceil(fontDots * 0.15) : 2),
+    )
     const graphic = textBoxToZplGfa({
       x: layout.tight ? x + dots(layout.glyphX * scale, dpi) : x,
       y: layout.tight ? y + dots(layout.glyphY * scale, dpi) : y,
@@ -113,6 +117,9 @@ async function zplForElement(
       underline: el.underline,
       align: layout.align,
       color: el.color,
+      // Tight (and already-wrapped lines) must not re-wrap — that mid-splits
+      // words like QUANTIT/Y and stacks RAMKO over INJECTION on the printer.
+      rewrap: !layout.tight,
     })
     if (graphic) return graphic
     // No Canvas (rare) — Zebra built-in font, will not match screen fonts.
