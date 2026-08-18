@@ -45,6 +45,7 @@ import {
   masterProbeCandidates,
   masterStatusLabel,
   normalizeRelayPrinterDpi,
+  resolveRelayUrlForPage,
   saveRelayConfig,
   stationName,
   type RelayConfig,
@@ -289,6 +290,7 @@ export function BatchPrintPanel({
     const initial = initialFormValues(next)
     // Print count is `copies` only — never reuse on-label qty/quantity.
     if (!initial.copies) initial.copies = '1'
+    if (!initial.copies_per_serial) initial.copies_per_serial = '1'
     setOperatorFields(initial)
     setEditForm(false)
     // Only when the open template identity / saved form changes.
@@ -324,6 +326,8 @@ export function BatchPrintPanel({
     detail: string
   }>({ kind: 'idle', detail: 'Not configured — this browser works on its own' })
   const [relayPrinters, setRelayPrinters] = useState<RelayPrinter[]>([])
+  /** Ignore stale relay responses when boot + Refresh overlap. */
+  const relayFetchGen = useRef(0)
   /** True when operator chose “Other — type IP…” instead of a shared printer. */
   const [forceCustomNetwork, setForceCustomNetwork] = useState(false)
   const [centralNext, setCentralNext] = useState<number | null>(null)
@@ -349,6 +353,7 @@ export function BatchPrintPanel({
   const jobDocRef = useRef<LabelDocument>(doc)
   const jobSerialRef = useRef<{ lastPrinted?: number; nextSerial?: number }>({})
   const opQty = operatorFields.copies ?? '1'
+  const opCopiesPerSerial = operatorFields.copies_per_serial ?? '1'
   const selectedPrinter = findPrinter(printerId)
 
   /**
@@ -420,20 +425,31 @@ export function BatchPrintPanel({
   /**
    * ZPL ^PW/^FO are in dots. Dots must match the printhead DPI or the label
    * shrinks to the top-left (203-dot math on a 300 DPI head ≈ ⅔ size).
+   * Always returns a concrete DPI — never leave print on a guessed mismatch.
    */
-  function resolvePrinterDpi(): 203 | 300 | 600 | null {
+  function resolvePrinterDpi(): 203 | 300 | 600 {
     const picked =
       relayPrinters.find((p) => p.id === relayCfg.printerId) ||
       relayPrinters.find(
         (p) =>
           p.host.trim() === host.trim() && Number(p.port) === Number(port),
-      )
-    return normalizeRelayPrinterDpi(picked?.dpi)
+      ) ||
+      relayPrinters.find((p) => p.default) ||
+      null
+    const fromPrinter = normalizeRelayPrinterDpi(picked?.dpi)
+    if (fromPrinter) return fromPrinter
+
+    // Known plant printers when the shared list has not loaded yet.
+    const h = host.trim()
+    if (h === '10.6.0.22') return 300 // INJTrainer2
+    if (h === '10.6.0.26' || h === '10.6.0.29' || h === '10.6.0.31') return 203
+
+    return normalizeRelayPrinterDpi(doc.dpi) ?? 300
   }
 
   function withPrinterDpi(d: LabelDocument): LabelDocument {
     const dpi = resolvePrinterDpi()
-    if (!dpi || d.dpi === dpi) return d
+    if (d.dpi === dpi) return d
     return { ...d, dpi }
   }
 
@@ -549,8 +565,19 @@ export function BatchPrintPanel({
       !can(effectiveSession(), 'manageUsers') &&
       ('url' in patch || 'token' in patch || 'masterLocked' in patch)
     ) {
-      onStatus('Master URL is locked — only admin can change it')
-      return relayCfg
+      // Always allow loopback → same-origin Vite proxy (not a host change).
+      const onlyProxyRewrite =
+        'url' in patch &&
+        typeof patch.url === 'string' &&
+        !('token' in patch) &&
+        !('masterLocked' in patch) &&
+        Boolean(relayCfg.url) &&
+        resolveRelayUrlForPage(relayCfg.url) === patch.url &&
+        patch.url !== relayCfg.url
+      if (!onlyProxyRewrite) {
+        onStatus('Master URL is locked — only admin can change it')
+        return relayCfg
+      }
     }
     const next = saveRelayConfig({ ...relayCfg, ...patch })
     setRelayCfg(next)
@@ -579,20 +606,27 @@ export function BatchPrintPanel({
 
   /** Ping the relay and refresh what it can offer this station. */
   async function testRelay(cfg: RelayConfig = relayCfg, announce = true) {
+    // Rewrite loopback :17777 → same-origin /__ramko/relay when on Vite :1420
+    // (Chrome Private Network Access blocks that).
+    const resolvedUrl = resolveRelayUrlForPage(cfg.url || localRelayUrl())
+    if (resolvedUrl && resolvedUrl !== cfg.url) {
+      cfg = updateRelay({ url: resolvedUrl, printViaRelay: true })
+    }
     if (!cfg.url) return
+    const gen = ++relayFetchGen.current
     setRelayState({
       kind: 'checking',
       detail: masterStatusLabel('checking', cfg),
     })
     try {
       const health = await checkRelayHealth(cfg)
+      if (gen !== relayFetchGen.current) return
       const detail = `${masterStatusLabel('linked', cfg)} · ${health.state.counters} counter(s), ${health.printers} printer(s)`
       setRelayState({ kind: 'ok', detail })
       const printers = await listRelayPrinters(cfg).catch(() => [] as RelayPrinter[])
-      setRelayPrinters(printers)
+      if (gen !== relayFetchGen.current) return
+      if (printers.length) setRelayPrinters(printers)
 
-      // Soft auto-select: prefer a ZT510 (or default) relay printer when unset.
-      // Skip host/printer adoption when the operator already typed a printer IP.
       const preferred = preferRelayPrinter(printers)
       let nextCfg = cfg
       const userHost = host.trim()
@@ -603,7 +637,6 @@ export function BatchPrintPanel({
         printers.find((p) => p.id === nextCfg.printerId) ??
         (userHost ? undefined : preferred)
       if (active) {
-        // Soft adopt on connect — host/port/DPI from the shared printer list.
         if (!userHost || relayCfg.printerId === active.id) {
           applySharedPrinter(active, { announce: false })
         } else {
@@ -618,16 +651,85 @@ export function BatchPrintPanel({
       if (doc.serial) {
         const { refreshCloudPeek } = await import('../lib/serial')
         await refreshCloudPeek(doc).catch(() => null)
+        if (gen !== relayFetchGen.current) return
         setCentralNext(peekDocCentralNext(doc))
       }
       if (announce) onStatus(`Master ready — ${health.state.file}`)
     } catch (err) {
+      if (gen !== relayFetchGen.current) return
       const why = err instanceof Error ? err.message : 'Master unreachable'
       setRelayState({
         kind: 'down',
         detail: `${masterStatusLabel('offline', cfg)} — ${why}`,
       })
+      // Keep any printers already loaded — a racing retry must not wipe the list.
       if (announce) onStatus(why)
+    }
+  }
+
+  /**
+   * Floor Print setup Refresh — always re-resolve the relay URL (proxy first)
+   * and reload the shared printer list.
+   */
+  async function refreshFloorPrinters(announce = true) {
+    const gen = ++relayFetchGen.current
+    let cfg = loadRelayConfig()
+    const preferred = resolveRelayUrlForPage(cfg.url || localRelayUrl())
+    if (preferred !== cfg.url) {
+      cfg = updateRelay({ url: preferred, printViaRelay: true })
+    } else if (!cfg.url) {
+      cfg = updateRelay({ url: localRelayUrl(), printViaRelay: true })
+    }
+
+    const candidates = [
+      cfg.url,
+      ...masterProbeCandidates().filter((u) => u !== cfg.url),
+    ].filter(Boolean)
+
+    setRelayState({
+      kind: 'checking',
+      detail: masterStatusLabel('checking', cfg),
+    })
+
+    for (const url of candidates) {
+      try {
+        const next =
+          url === cfg.url ? cfg : updateRelay({ url, printViaRelay: true })
+        await checkRelayHealth(next)
+        const printers = await listRelayPrinters(next)
+        if (gen !== relayFetchGen.current) return
+        if (!printers.length) continue
+        setRelayPrinters(printers)
+        setRelayState({
+          kind: 'ok',
+          detail: `${masterStatusLabel('linked', next)} · ${printers.length} printer(s)`,
+        })
+        const pick =
+          printers.find((p) => p.id === next.printerId) ||
+          preferRelayPrinter(printers)
+        if (pick && !host.trim()) {
+          applySharedPrinter(pick, { announce: false })
+        }
+        if (announce) {
+          onStatus(
+            `Printers ready — ${printers.map((p) => p.name).join(', ')}`,
+          )
+        }
+        return
+      } catch {
+        /* try next candidate */
+      }
+    }
+
+    if (gen !== relayFetchGen.current) return
+    setRelayState({
+      kind: 'down',
+      detail: `${masterStatusLabel('offline', cfg)} — no printers`,
+    })
+    if (announce) {
+      onStatus(
+        'No printers from the print server — open http://127.0.0.1:1420 and confirm the relay is running',
+      )
     }
   }
 
@@ -847,6 +949,10 @@ export function BatchPrintPanel({
     async function bootRelay() {
       // Re-normalize + persist (e.g. localhost → 127.0.0.1 for IPv4-only relay).
       let cfg = saveRelayConfig(loadRelayConfig())
+      const pageUrl = resolveRelayUrlForPage(cfg.url || localRelayUrl())
+      if (pageUrl && pageUrl !== cfg.url) {
+        cfg = saveRelayConfig({ ...cfg, url: pageUrl, printViaRelay: true })
+      }
       setRelayCfg(cfg)
       if (!cfg.url) {
         const probes = masterProbeCandidates()
@@ -873,7 +979,7 @@ export function BatchPrintPanel({
           return
         }
       }
-      await testRelay(cfg, false)
+      await refreshFloorPrinters(false)
     }
     void bootRelay()
 
@@ -1012,6 +1118,7 @@ export function BatchPrintPanel({
               serial: { ...printDoc.serial, start: allocated.nextAfter },
             })
           }
+          jobs = expandByQty(jobs, opCopiesPerSerial)
           const zpl = await batchToZpl(printDoc, jobs, acrossLayout())
           await sendRawTcp(host, port, zpl)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
@@ -1054,6 +1161,7 @@ export function BatchPrintPanel({
               serial: { ...printDoc.serial, start: allocated.nextAfter },
             })
           }
+          jobs = expandByQty(jobs, opCopiesPerSerial)
           const zpl = await batchToZpl(printDoc, jobs, acrossLayout())
           await sendRawTcp(host, port, zpl)
           if (!leaveInPlace) await finalizeWatchFile(payload.path)
@@ -1114,6 +1222,7 @@ export function BatchPrintPanel({
     onStatus,
     operatorFields,
     opQty,
+    opCopiesPerSerial,
     controlled,
     sourceTemplateId,
     printSessionId,
@@ -1349,12 +1458,16 @@ export function BatchPrintPanel({
 
   /** Preview/count only — does not advance the durable counter. */
   function previewPrintRows(): DataRow[] {
-    return expandByQty(mergedRows, opQty)
+    const unique = expandByQty(mergedRows, opQty)
+    return expandByQty(unique, opCopiesPerSerial)
   }
 
   /**
    * Build job rows and permanently allocate serials from the cloud master.
    * Layout always refreshes from FS01 first (every successful print auto-saves).
+   *
+   * Order: expand unique labels → allocate one serial each → expand identical
+   * copies per serial (same running number printed N times).
    */
   async function preparePrintJob(): Promise<DataRow[]> {
     await beginExclusivePrint()
@@ -1388,17 +1501,25 @@ export function BatchPrintPanel({
         : csvRows.map((row) =>
             applyOperator({ ...printDoc.sampleData, ...row }, operatorFields),
           )
-    const expanded = expandByQty(base, opQty)
+    const uniqueJobs = expandByQty(base, opQty)
+    const perSerial = parsePrintCopies(opCopiesPerSerial)
+    const totalPhysical = uniqueJobs.length * perSerial
+    if (totalPhysical > MAX_PRINT_COPIES) {
+      throw new Error(
+        `Too many labels (${totalPhysical}). Max ${MAX_PRINT_COPIES.toLocaleString()} — lower Labels to print or Copies per serial.`,
+      )
+    }
+
     if (!printDoc.serial) {
       jobDocRef.current = printDoc
       jobSerialRef.current = {}
-      return expanded
+      return expandByQty(uniqueJobs, opCopiesPerSerial)
     }
 
     try {
       const { rows, nextAfter, source, values } = await allocateJobSerials(
         printDoc,
-        expanded,
+        uniqueJobs,
         { controlled: true },
       )
       if (source !== 'cloud' && source !== 'central') {
@@ -1418,7 +1539,7 @@ export function BatchPrintPanel({
         await refreshCloudPeek(printDoc).catch(() => null)
         setCentralNext(peekDocCentralNext(printDoc) ?? nextAfter)
       }
-      return rows
+      return expandByQty(rows, opCopiesPerSerial)
     } catch (err) {
       const why =
         err instanceof Error ? err.message : 'Cloud serial master unreachable'
@@ -1875,7 +1996,7 @@ export function BatchPrintPanel({
   // Floor print UI: always refresh the shared printer list when this panel is shown.
   useEffect(() => {
     if (!simplePrint) return
-    void testRelay(relayCfg, false)
+    void refreshFloorPrinters(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when panel opens / master URL changes
   }, [simplePrint, relayCfg.url])
 
@@ -1892,8 +2013,13 @@ export function BatchPrintPanel({
 
   const promptFields = formFields.filter((f) => {
     const k = f.key.toLowerCase()
-    // Print count has its own control — never bind it to on-label QUANTITY.
-    return k !== 'copies' && k !== 'labels' && k !== 'labels_to_print'
+    // Print count controls have their own UI — never bind to on-label fields.
+    return (
+      k !== 'copies' &&
+      k !== 'labels' &&
+      k !== 'labels_to_print' &&
+      k !== 'copies_per_serial'
+    )
   })
 
   function partsInBoxLabel(f: PrintFormField): string {
@@ -2309,7 +2435,7 @@ export function BatchPrintPanel({
                 type="button"
                 className="btn btn-outline btn-sm"
                 disabled={relayState.kind === 'checking'}
-                onClick={() => void testRelay(relayCfg, true)}
+                onClick={() => void refreshFloorPrinters(true)}
                 title="Reload printers from the print server"
               >
                 {relayState.kind === 'checking' ? '…' : 'Refresh'}
@@ -2342,6 +2468,8 @@ export function BatchPrintPanel({
             <p className="hint print-printer-dest" role="status">
               Sends to {activeNetworkPrinter.name} · {activeNetworkPrinter.host}:
               {activeNetworkPrinter.port}
+              {' · '}
+              {resolvePrinterDpi()} DPI · {printScalePct}% scale
             </p>
           ) : null}
 
@@ -2360,8 +2488,35 @@ export function BatchPrintPanel({
                 }))
               }
             />
-            <span className="hint">How many physical labels to send</span>
+            <span className="hint">
+              {doc.serial
+                ? 'How many different running numbers'
+                : 'How many physical labels to send'}
+            </span>
           </label>
+
+          {doc.serial ? (
+            <label className="field-stack print-field">
+              Copies per serial
+              <input
+                className="input input-lg"
+                type="number"
+                min={1}
+                max={MAX_PRINT_COPIES}
+                value={opCopiesPerSerial}
+                onChange={(e) =>
+                  setOperatorFields((prev) => ({
+                    ...prev,
+                    copies_per_serial: e.target.value,
+                  }))
+                }
+              />
+              <span className="hint">
+                Same running number on each copy (e.g. 4 → print one serial four
+                times). Total: {jobCount} label{jobCount === 1 ? '' : 's'}
+              </span>
+            </label>
+          ) : null}
           </div>
 
           <p
@@ -2941,26 +3096,68 @@ export function BatchPrintPanel({
               }
             />
             <span className="hint">
-              Max {MAX_PRINT_COPIES.toLocaleString()} — physical labels only (not
-              QUANTITY on the label).
+              {doc.serial
+                ? 'Different running numbers (serials)'
+                : `Max ${MAX_PRINT_COPIES.toLocaleString()} — physical labels only (not QUANTITY on the label).`}
             </span>
           </label>
-          <label className="field-stack print-field">
-            Language
-            <select
-              className="input input-lg"
-              value={printerLang}
-              onChange={(e) => {
-                const v = e.target.value as PrinterLanguage
-                setPrinterLangState(v)
-                setPrinterLanguage(v)
-              }}
-            >
-              <option value="zpl">ZPL (Zebra)</option>
-              <option value="tspl">TSPL (TSC/Godex)</option>
-            </select>
-          </label>
+          {doc.serial ? (
+            <label className="field-stack print-field">
+              Copies per serial
+              <input
+                className="input input-lg"
+                type="number"
+                min={1}
+                max={MAX_PRINT_COPIES}
+                value={opCopiesPerSerial}
+                onChange={(e) =>
+                  setOperatorFields((prev) => ({
+                    ...prev,
+                    copies_per_serial: e.target.value,
+                  }))
+                }
+              />
+              <span className="hint">
+                Same running number × N. Total physical: {jobCount}
+              </span>
+            </label>
+          ) : (
+            <label className="field-stack print-field">
+              Language
+              <select
+                className="input input-lg"
+                value={printerLang}
+                onChange={(e) => {
+                  const v = e.target.value as PrinterLanguage
+                  setPrinterLangState(v)
+                  setPrinterLanguage(v)
+                }}
+              >
+                <option value="zpl">ZPL (Zebra)</option>
+                <option value="tspl">TSPL (TSC/Godex)</option>
+              </select>
+            </label>
+          )}
         </div>
+        {doc.serial ? (
+          <div className="print-field-stack print-field-stack-2">
+            <label className="field-stack print-field">
+              Language
+              <select
+                className="input input-lg"
+                value={printerLang}
+                onChange={(e) => {
+                  const v = e.target.value as PrinterLanguage
+                  setPrinterLangState(v)
+                  setPrinterLanguage(v)
+                }}
+              >
+                <option value="zpl">ZPL (Zebra)</option>
+                <option value="tspl">TSPL (TSC/Godex)</option>
+              </select>
+            </label>
+          </div>
+        ) : null}
 
         <div className="print-field-stack print-field-stack-2">
           <label className="field-stack print-field">
@@ -4021,8 +4218,9 @@ function applyOperator(
 ): DataRow {
   const next: DataRow = { ...row }
   for (const [key, value] of Object.entries(fields)) {
-    // `copies` is print count only — never draw it onto QUANTITY / {{qty}}.
-    if (key.toLowerCase() === 'copies') continue
+    // Print-count fields only — never draw onto QUANTITY / {{qty}}.
+    const k = key.toLowerCase()
+    if (k === 'copies' || k === 'copies_per_serial') continue
     if (value.trim()) next[key] = value.trim()
   }
   // Parts-in-box aliases for the label (not labels-to-print).

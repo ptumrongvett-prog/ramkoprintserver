@@ -254,10 +254,22 @@ function pruneLibraryToFs01Share(
   const keepIds = new Set(
     [...livePaths].map((p) => libraryIdFromImportPath(p)),
   )
+  /** Basename without .ramko.json — keep Controlled copies that match a live file. */
+  const keepNames = new Set<string>()
+  for (const p of livePaths) {
+    const base = p.replace(/\\/g, '/').split('/').pop() || ''
+    const name = base
+      .replace(/\.ramko\.json$/i, '')
+      .replace(/\.json$/i, '')
+      .trim()
+      .toLowerCase()
+    if (name) keepNames.add(name)
+  }
 
   let removedEntries = 0
   for (const entry of loadLibrary()) {
     if (keepIds.has(entry.id)) continue
+    if (keepNames.has(entry.name.trim().toLowerCase())) continue
     deleteLibraryEntry(entry.id)
     removedEntries++
   }

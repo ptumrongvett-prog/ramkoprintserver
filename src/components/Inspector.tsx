@@ -328,6 +328,14 @@ export function Inspector({
                           value: `{{${key}}}`,
                         }
                       }
+                      if (el.type === 'datetime' && key) {
+                        return {
+                          ...el,
+                          refName: name,
+                          promptReq: true,
+                          sourceField: key,
+                        }
+                      }
                       return { ...el, refName: name, promptReq: true }
                     })
                     onReplaceDoc(
@@ -383,6 +391,14 @@ export function Inspector({
                           promptReq: true,
                           refName: el.refName || key,
                           value: hasToken ? el.value : `{{${key}}}`,
+                        }
+                      }
+                      if (el.type === 'datetime') {
+                        return {
+                          ...el,
+                          promptReq: true,
+                          refName: el.refName || key,
+                          sourceField: el.sourceField || key,
                         }
                       }
                       return {

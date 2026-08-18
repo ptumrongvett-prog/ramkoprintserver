@@ -44,6 +44,34 @@ export function localRelayUrl(): string {
   return LOCAL_RELAY_DIRECT_URL
 }
 
+/** True when URL points at this machine's relay port (blocked cross-origin from :1420). */
+export function isLoopbackRelayUrl(url: string): boolean {
+  try {
+    const u = new URL(normalizeUrl(url))
+    if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') return false
+    return !u.port || u.port === '17777'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Prefer the same-origin Vite proxy when the page is on :1420 and the saved
+ * master URL is loopback :17777 (Chrome Private Network Access blocks that).
+ */
+export function resolveRelayUrlForPage(url: string): string {
+  const trimmed = String(url ?? '').trim()
+  const pageLocal = localRelayUrl()
+  if (!trimmed) return pageLocal
+  if (
+    pageLocal !== LOCAL_RELAY_DIRECT_URL &&
+    (isLoopbackRelayUrl(trimmed) || trimmed === LOCAL_RELAY_DIRECT_URL)
+  ) {
+    return pageLocal
+  }
+  return normalizeUrl(trimmed)
+}
+
 /** @deprecated Prefer localRelayUrl() — kept for existing imports/messages. */
 export const LOCAL_RELAY_URL = LOCAL_RELAY_DIRECT_URL
 

@@ -59,13 +59,6 @@ const KEY = 'ramko-print-form-v1'
 export function defaultPrintForm(): PrintFormField[] {
   return [
     {
-      id: 'pf_lot',
-      key: 'lot',
-      label: 'Lot',
-      type: 'text',
-      placeholder: 'LOT-42',
-    },
-    {
       id: 'pf_copies',
       key: 'copies',
       label: 'Labels to print',
@@ -106,8 +99,9 @@ export function normalizePrintForm(raw: unknown): PrintFormField[] {
 
 /**
  * Prefer prompts marked on canvas objects (Object name → Req).
- * Else template printForm; else station-local defaults.
+ * Else template printForm.
  * Always keep a Labels-to-print (copies) field if none was marked.
+ * Never invent demo fields (e.g. Lot) when the label has no Req prompts.
  * Note: `qty` / `quantity` on the canvas mean parts in the box — not copies.
  */
 export function printFormForDoc(
@@ -131,7 +125,8 @@ export function printFormForDoc(
     if (hasCopies || !copiesField) return fromDoc
     return [...fromDoc, copiesField]
   }
-  return loadPrintForm()
+  // Blank / no Req → print count only (not station-local demo Lot).
+  return copiesField ? [copiesField] : []
 }
 
 /** After toggling Req on an element, refresh doc.printForm from the canvas. */

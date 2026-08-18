@@ -534,13 +534,21 @@ export async function pullSharedTemplates(): Promise<{
 
   for (const t of shared) {
     const controlled = isControlledTemplate(t)
+    const folder =
+      t.folderName?.trim()
+        ? ensureTemplateFolder(t.folderName.trim())
+        : t.folderId
+          ? { id: t.folderId, name: t.folderName || t.folderId }
+          : undefined
+    const folderId = folder?.id ?? t.folderId
+    const folderName = folder?.name ?? t.folderName
     const idx = next.findIndex((e) => e.id === t.id)
     if (idx < 0) {
       next.unshift({
         id: t.id,
         name: t.name,
-        folderId: t.folderId,
-        folderName: t.folderName,
+        folderId,
+        folderName,
         masterSource: controlled ? t.masterSource : undefined,
         checkedOutBy: t.checkedOutBy,
         checkedOutAt: t.checkedOutAt,
@@ -576,8 +584,8 @@ export async function pullSharedTemplates(): Promise<{
       next[idx] = {
         ...existing,
         name: t.name,
-        folderId: t.folderId ?? existing.folderId,
-        folderName: t.folderName ?? existing.folderName,
+        folderId: folderId ?? existing.folderId,
+        folderName: folderName ?? existing.folderName,
         masterSource: controlled ? t.masterSource : undefined,
         checkedOutBy: t.checkedOutBy,
         checkedOutAt: t.checkedOutAt,

@@ -274,12 +274,23 @@ export function FileGallery({
     } else if (nav.kind === 'root') {
       list = library.filter(
         (e) =>
-          e.folderId &&
           e.folderId !== DEFAULT_IMPORTED_FOLDER_ID &&
-          sizeFolders.some((f) => f.id === e.folderId),
+          sizeFolders.some(
+            (f) =>
+              f.id === e.folderId ||
+              (e.folderName &&
+                f.name.toLowerCase() === e.folderName.toLowerCase()),
+          ),
       )
     } else if (selectedFolder) {
-      list = library.filter((e) => e.folderId === selectedFolder.id)
+      // Match by id OR folder name — relay pulls often use a different folderId
+      // for the same size (e.g. "2x1"), which hid FS01 labels from the gallery.
+      const folderKey = selectedFolder.name.trim().toLowerCase()
+      list = library.filter(
+        (e) =>
+          e.folderId === selectedFolder.id ||
+          (e.folderName && e.folderName.trim().toLowerCase() === folderKey),
+      )
     }
 
     if (needle) {
@@ -394,7 +405,13 @@ export function FileGallery({
         {rootOpen && (
           <ul className="file-gallery-tree-children">
             {sizeFolders.map((folder) => {
-              const count = library.filter((e) => e.folderId === folder.id).length
+              const folderKey = folder.name.trim().toLowerCase()
+              const count = library.filter(
+                (e) =>
+                  e.folderId === folder.id ||
+                  (e.folderName &&
+                    e.folderName.trim().toLowerCase() === folderKey),
+              ).length
               const active =
                 nav.kind === 'folder' && nav.folderId === folder.id
               return (

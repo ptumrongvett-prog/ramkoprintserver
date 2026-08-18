@@ -45,10 +45,17 @@ export function usesJulianDayRollover(format: string): boolean {
   )
 }
 
-/** Format a Date with simple tokens: YYYY YY MM DD DDD HH mm ss YYDDD JULIAN. */
+/** Format a Date with simple tokens: YYYY YY MM DD DDD HH mm ss YYDDD JULIAN.
+ * Also accepts lowercase aliases (yyyy, dd) used in some templates.
+ */
 export function formatDateTime(date: Date, format: string): string {
   const trimmed = format.trim()
-  if (trimmed === 'YYDDD' || trimmed === 'JULIAN') {
+  if (
+    trimmed === 'YYDDD' ||
+    trimmed === 'JULIAN' ||
+    trimmed.toUpperCase() === 'YYDDD' ||
+    trimmed.toUpperCase() === 'JULIAN'
+  ) {
     return formatJulianYyDdd(date)
   }
 
@@ -56,19 +63,21 @@ export function formatDateTime(date: Date, format: string): string {
   const julian = formatJulianYyDdd(date)
   const tokens: Record<string, string> = {
     YYYY: String(date.getFullYear()),
+    yyyy: String(date.getFullYear()),
     YYDDD: julian,
     JULIAN: julian,
     YY: String(date.getFullYear()).slice(-2),
     MM: pad(date.getMonth() + 1),
     DDD: String(dayOfYearLocal(date)).padStart(3, '0'),
     DD: pad(date.getDate()),
+    dd: pad(date.getDate()),
     HH: pad(date.getHours()),
     mm: pad(date.getMinutes()),
     ss: pad(date.getSeconds()),
   }
-  // Longer tokens first so YYDDD / DDD win over YY / DD.
+  // Longer tokens first so YYDDD / DDD / YYYY / yyyy win over YY / DD / dd.
   return format.replace(
-    /YYYY|YYDDD|JULIAN|YY|MM|DDD|DD|HH|mm|ss/g,
+    /YYYY|yyyy|YYDDD|JULIAN|YY|MM|DDD|DD|dd|HH|mm|ss/g,
     (t) => tokens[t] ?? t,
   )
 }
@@ -90,6 +99,12 @@ function parseLooseDate(raw: string): Date | null {
     )
     return Number.isNaN(d.getTime()) ? null : d
   }
+  // US-style MM/DD/YYYY (and single-digit M/D)
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s)
+  if (us) {
+    const d = new Date(Number(us[3]), Number(us[1]) - 1, Number(us[2]))
+    return Number.isNaN(d.getTime()) ? null : d
+  }
   // GS1 YYMMDD
   if (/^\d{6}$/.test(s)) {
     const yy = Number(s.slice(0, 2))
@@ -102,6 +117,21 @@ function parseLooseDate(raw: string): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
+/** Field keys that can supply a datetime (sourceField, or Req Object name). */
+function dateSourceKeys(el: DateTimeElement): string[] {
+  const keys: string[] = []
+  if (el.sourceField?.trim()) keys.push(el.sourceField.trim())
+  if (el.promptReq && el.refName?.trim()) {
+    const slug = el.refName
+      .trim()
+      .toLowerCase()
+      .replace(/[^\w]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+    if (slug && !keys.some((k) => k.toLowerCase() === slug)) keys.push(slug)
+  }
+  return keys
+}
+
 /** Resolve a datetime element to display/print text. */
 export function resolveDateTime(
   el: DateTimeElement,
@@ -110,13 +140,19 @@ export function resolveDateTime(
 ): string {
   const format = el.format || 'YYYY-MM-DD'
   let date = now
-  if (el.sourceField) {
-    const raw = data[el.sourceField]
-    if (raw) {
-      const parsed = parseLooseDate(raw)
-      if (parsed) date = parsed
+  const keys = dateSourceKeys(el)
+  let fromField = false
+  for (const key of keys) {
+    const raw = data[key] ?? data[key.toLowerCase()]
+    if (!raw) continue
+    const parsed = parseLooseDate(String(raw))
+    if (parsed) {
+      date = parsed
+      fromField = true
+      break
     }
-  } else if (usesJulianDayRollover(format)) {
+  }
+  if (!fromField && !keys.length && usesJulianDayRollover(format)) {
     // Print-time Julian: day flips at 06:00, not midnight.
     date = labelCalendarDate(now)
   }
