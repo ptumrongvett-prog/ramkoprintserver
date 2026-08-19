@@ -1,4 +1,4 @@
-/* Ramko Track layout ù BarTender-style ribbon + canvas-first workspace.
+/* Ramko Track layout ? BarTender-style ribbon + canvas-first workspace.
    Colors/spacing from RAMKO-UI-DEFAULTS tokens only. */
 
 .app {
@@ -10,7 +10,7 @@
   overflow: hidden;
 }
 
-/* ùù Top bar (brand only) ùù */
+/* ?? Top bar (brand only) ?? */
 .topbar {
   display: flex;
   align-items: center;
@@ -96,7 +96,7 @@
   font-weight: var(--weight-medium);
 }
 
-/* ùù Ribbon (BarTender-like groups) ùù */
+/* ?? Ribbon (BarTender-like groups) ?? */
 .ribbon {
   display: flex;
   flex-wrap: wrap;
@@ -258,7 +258,7 @@
   cursor: pointer;
 }
 
-/* ùù Workspace ùù */
+/* ?? Workspace ?? */
 .workspace {
   display: grid;
   min-height: 0;
@@ -551,7 +551,7 @@
   width: 100%;
 }
 
-/* ùù Templates + object toolbox ùù */
+/* ?? Templates + object toolbox ?? */
 .template-grid {
   display: grid;
   gap: var(--space-2);
@@ -608,7 +608,7 @@
   color: var(--color-text-muted);
 }
 
-/* ùù Stock templates driven by an imported pack ùù */
+/* ?? Stock templates driven by an imported pack ?? */
 .stock-pack-groups {
   display: grid;
   gap: var(--space-4);
@@ -704,7 +704,7 @@
   transform: rotate(90deg);
 }
 
-/* ùù Template library folders ùù */
+/* ?? Template library folders ?? */
 .template-library {
   margin: 0 0 var(--space-5);
 }
@@ -723,7 +723,7 @@
 }
 
 /* Section labels in this rail are the small caps eyebrow set by `.templates h2`
-   ("STOCK TEMPLATES", "CUSTOM SIZE") ù stay consistent with them. */
+   ("STOCK TEMPLATES", "CUSTOM SIZE") ? stay consistent with them. */
 .template-library-head h2 {
   margin: 0;
 }
@@ -779,7 +779,7 @@
   margin: var(--space-3) 0 0;
 }
 
-/* Drop targets ù the card accepts a zip anywhere, a row imports into itself. */
+/* Drop targets ? the card accepts a zip anywhere, a row imports into itself. */
 .template-library.is-drop-target {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 3px var(--color-accent-subtle);
@@ -876,7 +876,7 @@
   white-space: nowrap;
 }
 
-/* Rows are separated by hairlines inside the library card ù no card-in-card. */
+/* Rows are separated by hairlines inside the library card ? no card-in-card. */
 .folder-list {
   margin-top: var(--space-5);
   border-top: 1px solid var(--color-border);
@@ -972,7 +972,7 @@
   padding: 0 0 var(--space-3);
 }
 
-/* ùù Imported Bartender pack (prominent selection) ùù */
+/* ?? Imported Bartender pack (prominent selection) ?? */
 .imported-templates-panel {
   margin: 0 0 var(--space-5);
   padding: var(--space-3);
@@ -1530,7 +1530,7 @@
   color: var(--color-text-muted);
 }
 
-/* ùù Canvas column (hero) ùù */
+/* ?? Canvas column (hero) ?? */
 .canvas-column {
   display: flex;
   flex-direction: column;
@@ -1558,7 +1558,7 @@
   font-weight: var(--weight-semibold);
 }
 
-/* ùù Canvas toolbar (from control-cabinet-studio PhotoView pattern) ùù */
+/* ?? Canvas toolbar (from control-cabinet-studio PhotoView pattern) ?? */
 .canvas-toolbar {
   display: flex;
   align-items: center;
@@ -1749,7 +1749,7 @@
   color: var(--color-text-secondary);
 }
 
-/* ùù Font picker ùù every row previews itself in its own face ùù */
+/* ?? Font picker ?? every row previews itself in its own face ?? */
 .font-picker-trigger {
   display: flex;
   align-items: center;
@@ -1945,7 +1945,7 @@
   }
 }
 
-/* ùù Context menu (cabinet studio) ùù */
+/* ?? Context menu (cabinet studio) ?? */
 .context-menu {
   position: fixed;
   z-index: 1100;
@@ -2014,7 +2014,7 @@
   font-weight: var(--weight-semibold);
 }
 
-/* Template photos ù assets saved with the open label (Cut/Copy photo). */
+/* Template photos ? assets saved with the open label (Cut/Copy photo). */
 .template-photos {
   margin-top: var(--space-4);
   padding-top: var(--space-3);
@@ -2812,7 +2812,7 @@
   margin-bottom: var(--space-3);
 }
 
-/* Data & Print ù readable control panel */
+/* Data & Print ? readable control panel */
 .batch-embed {
   display: flex;
   flex-direction: column;
@@ -2898,6 +2898,30 @@
   font-size: var(--text-small) !important;
   color: var(--color-text) !important;
   gap: var(--space-2) !important;
+}
+
+/* Copies per serial ? amber vs Labels to print (blue/default) so floor users don't mix them up */
+.print-field-copies-serial {
+  padding: var(--space-3) !important;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-warning);
+  background: var(--color-warning-subtle);
+  font-weight: var(--weight-semibold) !important;
+}
+
+.print-field-copies-serial .input,
+.print-field-copies-serial .input-lg {
+  border-color: var(--color-warning) !important;
+}
+
+.print-field-copies-serial .input:focus,
+.print-field-copies-serial .input-lg:focus {
+  border-color: var(--color-warning) !important;
+  box-shadow: 0 0 0 2px var(--color-warning-subtle) !important;
+}
+
+.print-field-copies-serial .hint {
+  opacity: 0.9;
 }
 
 .print-printer-dest {
@@ -3147,6 +3171,96 @@
   margin-bottom: var(--space-3);
 }
 
+.today-dash-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+
+.today-dash-stat {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+  padding: var(--space-3);
+  display: grid;
+  gap: 4px;
+}
+
+.today-dash-stat-value {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--color-text-strong);
+  line-height: 1.1;
+}
+
+.today-dash-stat-label {
+  font-size: var(--text-caption);
+  color: var(--color-text-muted);
+}
+
+.today-dash-table-wrap {
+  overflow: auto;
+  max-height: 420px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.today-dash-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-small);
+}
+
+.today-dash-table th,
+.today-dash-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+
+.today-dash-table th {
+  position: sticky;
+  top: 0;
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+  font-weight: 600;
+  z-index: 1;
+}
+
+.today-dash-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.today-dash-labels {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.today-dash-labels li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-small);
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.today-dash-labels li:last-child {
+  border-bottom: none;
+}
+
+@media (max-width: 720px) {
+  .today-dash-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+
 .govern-kind {
   display: inline-block;
   font-size: var(--text-caption);
@@ -3274,7 +3388,7 @@
   font-size: var(--text-caption);
 }
 
-/* ùù Part picker (Data & Print: click Part # ? fill label) ùù */
+/* ?? Part picker (Data & Print: click Part # ? fill label) ?? */
 .part-picker {
   margin-bottom: var(--space-5);
   padding-bottom: var(--space-4);
@@ -3403,7 +3517,7 @@
   margin: 0;
 }
 
-/* Right-click ? Add symbolù */
+/* Right-click ? Add symbol? */
 .symbol-picker {
   position: fixed;
   z-index: 5200;
@@ -3917,7 +4031,7 @@ button.linkish {
   border: 1px dashed var(--color-border-default);
   border-radius: var(--radius-md);
   background: var(--color-bg-subtle);
-  /* Never clip the photo ù OCR uses the full image; preview must match. */
+  /* Never clip the photo ? OCR uses the full image; preview must match. */
   overflow: auto;
 }
 .scan-video,
@@ -4186,7 +4300,7 @@ button.linkish {
   background: var(--color-bg-subtle);
 }
 
-/* ùù File Gallery (BarTender-style browser) ùù */
+/* ?? File Gallery (BarTender-style browser) ?? */
 .workspace.three.file-browser-mode {
   grid-template-columns: minmax(0, 1fr);
 }

@@ -102,12 +102,12 @@ async function zplForElement(
       dots(layout.wrapW * scale, dpi) + (layout.tight ? Math.ceil(fontDots * 0.15) : 2),
     )
     const graphic = textBoxToZplGfa({
-      x: layout.tight ? x + dots(layout.glyphX * scale, dpi) : x,
-      y: layout.tight ? y + dots(layout.glyphY * scale, dpi) : y,
+      x: x + dots(layout.glyphX * scale, dpi),
+      y: y + dots(layout.glyphY * scale, dpi),
       w: wrapW,
       h: Math.max(
         Math.round(fontDots * 1.25 * Math.max(1, layout.lines.length)),
-        h,
+        h - dots(layout.glyphY * scale, dpi),
       ),
       text: layout.lines.join('\n'),
       fontSizeDots: fontDots,

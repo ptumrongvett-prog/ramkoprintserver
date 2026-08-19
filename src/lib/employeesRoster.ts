@@ -14,6 +14,7 @@ import {
   loadRelayConfig,
   localRelayUrl,
   LOCAL_RELAY_DIRECT_URL,
+  resolveRelayUrlForPage,
   type RelayConfig,
 } from './relay'
 
@@ -179,7 +180,7 @@ function rosterBaseUrls(cfg: RelayConfig): string[] {
   } catch {
     /* non-browser */
   }
-  if (isMasterBound(cfg)) push(cfg.url)
+  if (isMasterBound(cfg)) push(resolveRelayUrlForPage(cfg.url))
   push(LOCAL_RELAY_DIRECT_URL)
   return urls
 }

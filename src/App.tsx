@@ -2857,22 +2857,6 @@ export default function App() {
               >
                 Save as
               </button>
-              <label
-                className="btn btn-outline btn-sm file-btn"
-                title="Ramko JSON, BarTender .btw / BTXML .xml, ZPL, or .zip of labels"
-              >
-                Import
-                <input
-                  type="file"
-                  accept={IMPORT_ACCEPT}
-                  hidden
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    if (f) void handleImportFile(f)
-                    e.target.value = ''
-                  }}
-                />
-              </label>
             </>
           )}
           {printOnlyUser && (
@@ -2880,22 +2864,6 @@ export default function App() {
               Print only
             </span>
           )}
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={busy}
-            onClick={handleExportPng}
-          >
-            PNG
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={busy}
-            onClick={handleExportPdf}
-          >
-            PDF
-          </button>
           <div className="segmented" role="group" aria-label="Theme">
             {(['light', 'brand'] as const).map((t) => (
               <button

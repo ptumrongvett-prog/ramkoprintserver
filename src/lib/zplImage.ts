@@ -26,9 +26,9 @@ export function canvasToZplGfa(
       const g = data[i + 1]!
       const b = data[i + 2]!
       const a = data[i + 3]!
-      // ZPL: bit 1 = black. Threshold with alpha.
+      // ZPL: bit 1 = black. Slightly softer threshold helps JPEG logos.
       const lum = (r * 299 + g * 587 + b * 114) / 1000
-      const black = a > 128 && lum < 160
+      const black = a > 128 && lum < 180
       if (black) {
         const byteIndex = row * bytesPerRow + (col >> 3)
         bytes[byteIndex]! |= 0x80 >> (col & 7)
@@ -47,6 +47,7 @@ export function canvasToZplGfa(
 /**
  * Rasterize a data-URL into a ZPL ^GFA field at an exact dot size.
  * Stretches to fill `w`×`h` so print matches the designer box.
+ * Downscales with smoothing (logos stay sharp); upscales without blur.
  */
 export async function dataUrlToZplGfa(
   x: number,
@@ -67,8 +68,46 @@ export async function dataUrlToZplGfa(
 
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, width, height)
-    ctx.imageSmoothingEnabled = false
-    ctx.drawImage(img, 0, 0, width, height)
+
+    const srcW = Math.max(1, img.naturalWidth || img.width)
+    const srcH = Math.max(1, img.naturalHeight || img.height)
+    const downscaling = srcW > width * 1.25 || srcH > height * 1.25
+
+    if (downscaling) {
+      // High-quality shrink then 1-bit threshold — avoids jagged logos.
+      ctx.imageSmoothingEnabled = true
+      try {
+        ;(ctx as CanvasRenderingContext2D & { imageSmoothingQuality?: string }).imageSmoothingQuality =
+          'high'
+      } catch {
+        /* older browsers */
+      }
+      // Draw via an intermediate 2× buffer for cleaner edges on thermal.
+      const mid = document.createElement('canvas')
+      mid.width = width * 2
+      mid.height = height * 2
+      const mctx = mid.getContext('2d')
+      if (mctx) {
+        mctx.fillStyle = '#ffffff'
+        mctx.fillRect(0, 0, mid.width, mid.height)
+        mctx.imageSmoothingEnabled = true
+        try {
+          ;(mctx as CanvasRenderingContext2D & { imageSmoothingQuality?: string }).imageSmoothingQuality =
+            'high'
+        } catch {
+          /* ignore */
+        }
+        mctx.drawImage(img, 0, 0, mid.width, mid.height)
+        ctx.imageSmoothingEnabled = true
+        ctx.drawImage(mid, 0, 0, width, height)
+      } else {
+        ctx.drawImage(img, 0, 0, width, height)
+      }
+    } else {
+      // Upscale / near 1:1 — nearest neighbor keeps hard logo edges.
+      ctx.imageSmoothingEnabled = false
+      ctx.drawImage(img, 0, 0, width, height)
+    }
     return canvasToZplGfa(x, y, canvas)
   } catch {
     return placeholder(x, y)

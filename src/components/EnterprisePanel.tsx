@@ -68,6 +68,12 @@ import {
   type AuditEntry,
 } from '../lib/audit'
 import {
+  localDayLabel,
+  startOfLocalDayIso,
+  summarizeTodayPrints,
+  type TodayPrintSummary,
+} from '../lib/printDashboard'
+import {
   loadAutomationRules,
   matchingRules,
   newRule,
@@ -150,6 +156,7 @@ type Props = {
 }
 
 type GovernView =
+  | 'today'
   | 'activity'
   | 'saved'
   | 'data'
@@ -159,6 +166,11 @@ type GovernView =
   | 'advanced'
 
 const VIEWS: { id: GovernView; label: string; blurb: string }[] = [
+  {
+    id: 'today',
+    label: 'Today',
+    blurb: 'Who printed how many labels today (from master audit)',
+  },
   {
     id: 'activity',
     label: 'Activity',
@@ -247,7 +259,7 @@ export function EnterprisePanel({
   activeSource = null,
   onLogout,
 }: Props) {
-  const [view, setView] = useState<GovernView>('activity')
+  const [view, setView] = useState<GovernView>('today')
   const [audit, setAudit] = useState<AuditEntry[]>(() => loadAuditLog())
   const [library, setLibrary] = useState<LibraryEntry[]>(() => loadLibrary())
   const [relayCfg, setRelayCfg] = useState<RelayConfig>(() => loadRelayConfig())
@@ -259,6 +271,12 @@ export function EnterprisePanel({
   const [research, setResearch] = useState<ResearchAuditPage | null>(null)
   const [researchLoading, setResearchLoading] = useState(false)
   const [researchErr, setResearchErr] = useState('')
+  const [todaySummary, setTodaySummary] = useState<TodayPrintSummary | null>(
+    null,
+  )
+  const [todayLoading, setTodayLoading] = useState(false)
+  const [todayErr, setTodayErr] = useState('')
+  const [todayAt, setTodayAt] = useState<string | null>(null)
   const [filterAction, setFilterAction] = useState<'all' | 'login' | 'print'>('all')
   const [filterUser, setFilterUser] = useState('')
   const [filterQ, setFilterQ] = useState('')
@@ -414,6 +432,71 @@ export function EnterprisePanel({
     filterQ,
     filterSince,
   ])
+
+  /** Today dashboard — pull today’s print/reprint events from master (or local cache). */
+  useEffect(() => {
+    if (view !== 'today') return
+    let cancelled = false
+    let timer: number | undefined
+
+    async function loadToday() {
+      setTodayLoading(true)
+      setTodayErr('')
+      const since = startOfLocalDayIso()
+      try {
+        if (canResearch && masterKind === 'linked') {
+          const page = await fetchResearchAudit({
+            since,
+            limit: 2000,
+            offset: 0,
+          })
+          if (cancelled) return
+          setTodaySummary(summarizeTodayPrints(page.entries || []))
+          setTodayAt(new Date().toISOString())
+          setSizeAlert({
+            warn: Boolean(page.warn || page.warnLarge),
+            message: page.message || '',
+            bytes: Number(page.bytes) || 0,
+            limitBytes: Number(page.limitBytes) || 0,
+          })
+        } else {
+          // Fallback: this browser’s recent local audit only.
+          if (cancelled) return
+          setTodaySummary(summarizeTodayPrints(loadAuditLog()))
+          setTodayAt(new Date().toISOString())
+          if (masterKind !== 'linked') {
+            setTodayErr(
+              'Master not linked — showing this station’s recent prints only.',
+            )
+          } else if (!canResearch) {
+            setTodayErr(
+              'Admin research access required for the full plant total. Showing this station only.',
+            )
+          }
+        }
+      } catch (err: unknown) {
+        if (cancelled) return
+        setTodaySummary(summarizeTodayPrints(loadAuditLog()))
+        setTodayErr(
+          err instanceof Error
+            ? `${err.message} — showing this station’s recent prints only.`
+            : 'Could not reach master — showing this station only.',
+        )
+        setTodayAt(new Date().toISOString())
+      } finally {
+        if (!cancelled) setTodayLoading(false)
+      }
+    }
+
+    void loadToday()
+    timer = window.setInterval(() => {
+      void loadToday()
+    }, 60_000)
+    return () => {
+      cancelled = true
+      if (timer) window.clearInterval(timer)
+    }
+  }, [view, canResearch, masterKind])
 
   useEffect(() => {
     const onChange = () => setLibrary(loadLibrary())
@@ -1018,6 +1101,149 @@ export function EnterprisePanel({
           {sizeAlert.message ||
             `${formatBytes(sizeAlert.bytes)} of ${formatBytes(sizeAlert.limitBytes)} soft limit. Export/archive manually — nothing is auto-deleted.`}
         </p>
+      )}
+
+      {view === 'today' && (
+        <section className="govern-card">
+          <div className="govern-actions" style={{ justifyContent: 'space-between' }}>
+            <h3 style={{ margin: 0 }}>
+              Today’s prints · {todaySummary?.dayLabel || localDayLabel()}
+            </h3>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={todayLoading}
+              onClick={() => {
+                setTodayLoading(true)
+                const since = startOfLocalDayIso()
+                const run = async () => {
+                  try {
+                    if (canResearch && masterKind === 'linked') {
+                      const page = await fetchResearchAudit({
+                        since,
+                        limit: 2000,
+                      })
+                      setTodaySummary(summarizeTodayPrints(page.entries || []))
+                      setTodayErr('')
+                    } else {
+                      setTodaySummary(summarizeTodayPrints(loadAuditLog()))
+                    }
+                    setTodayAt(new Date().toISOString())
+                  } catch (err: unknown) {
+                    setTodaySummary(summarizeTodayPrints(loadAuditLog()))
+                    setTodayErr(
+                      err instanceof Error ? err.message : 'Refresh failed',
+                    )
+                  } finally {
+                    setTodayLoading(false)
+                  }
+                }
+                void run()
+              }}
+            >
+              {todayLoading ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+          <p className="section-lead">
+            Who printed how many labels today (successful jobs). Counts come
+            from the master research audit when linked.
+          </p>
+          {todayErr && (
+            <p className="hint" role="status">
+              {todayErr}
+            </p>
+          )}
+          {todayAt && (
+            <p className="hint">
+              Updated {new Date(todayAt).toLocaleTimeString()} · auto-refresh
+              every 60s
+            </p>
+          )}
+          <div className="today-dash-stats">
+            <div className="today-dash-stat">
+              <span className="today-dash-stat-value">
+                {todaySummary?.totalLabels ?? '—'}
+              </span>
+              <span className="today-dash-stat-label">Labels printed</span>
+            </div>
+            <div className="today-dash-stat">
+              <span className="today-dash-stat-value">
+                {todaySummary?.totalJobs ?? '—'}
+              </span>
+              <span className="today-dash-stat-label">Print jobs</span>
+            </div>
+            <div className="today-dash-stat">
+              <span className="today-dash-stat-value">
+                {todaySummary?.people.length ?? '—'}
+              </span>
+              <span className="today-dash-stat-label">People</span>
+            </div>
+            <div className="today-dash-stat">
+              <span className="today-dash-stat-value">
+                {todaySummary?.failedJobs ?? '—'}
+              </span>
+              <span className="today-dash-stat-label">Failed jobs</span>
+            </div>
+          </div>
+          {!todaySummary?.people.length && !todayLoading ? (
+            <p className="hint">No successful prints recorded yet today.</p>
+          ) : (
+            <div className="today-dash-table-wrap">
+              <table className="today-dash-table">
+                <thead>
+                  <tr>
+                    <th>Who</th>
+                    <th>Emp #</th>
+                    <th>Labels</th>
+                    <th>Jobs</th>
+                    <th>Failed</th>
+                    <th>Last print</th>
+                    <th>Top label</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(todaySummary?.people || []).map((p) => (
+                    <tr key={`${p.employeeId || ''}:${p.person}`}>
+                      <td>{p.person}</td>
+                      <td>{p.employeeId || '—'}</td>
+                      <td>
+                        <strong>{p.labels}</strong>
+                      </td>
+                      <td>{p.jobs}</td>
+                      <td>{p.failedJobs || '—'}</td>
+                      <td>
+                        {p.lastAt
+                          ? new Date(p.lastAt).toLocaleTimeString()
+                          : '—'}
+                      </td>
+                      <td>
+                        {p.byLabel[0]
+                          ? `${p.byLabel[0].label} (${p.byLabel[0].labels})`
+                          : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {!!todaySummary?.byLabel.length && (
+            <>
+              <h4 className="govern-subhead">By label today</h4>
+              <ul className="today-dash-labels">
+                {todaySummary.byLabel.slice(0, 12).map((l) => (
+                  <li key={l.label}>
+                    <span>{l.label}</span>
+                    <span>
+                      {l.labels} label{l.labels === 1 ? '' : 's'} · {l.jobs} job
+                      {l.jobs === 1 ? '' : 's'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
       )}
 
       {view === 'activity' && (

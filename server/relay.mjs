@@ -14,8 +14,10 @@
 
 import http from 'node:http'
 import fs from 'node:fs/promises'
+import fsSync from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { CentralStore, HttpError } from './store.mjs'
 import { PartsStore, parsePartsTable } from './parts-store.mjs'
@@ -209,6 +211,19 @@ async function handle(req, res) {
           }),
         ),
       })
+
+    /** Kick plant-always-on watchdog (safe to call when healthy — checks only). */
+    case 'GET /watchdog/kick':
+    case 'POST /watchdog/kick': {
+      const result = kickPlantWatchdog(config.watchdogScript)
+      return send(res, result.ok ? 200 : 500, {
+        ok: result.ok,
+        kicked: result.ok,
+        script: result.script,
+        error: result.error || undefined,
+        time: new Date().toISOString(),
+      })
+    }
 
     case 'POST /print': {
       const body = await readJson(req)
@@ -629,6 +644,61 @@ function requireAuth(req) {
 }
 
 /**
+ * Fire-and-forget plant watchdog. Safe when ports are already up (checks only).
+ * @param {string} [scriptPath]
+ */
+function kickPlantWatchdog(scriptPath) {
+  const candidates = [
+    String(scriptPath || '').trim(),
+    path.resolve(HERE, '..', '..', 'plant-always-on', 'plant-watchdog.ps1'),
+    'C:\\Users\\rtumrongvett\\Documents\\Workspace\\plant-always-on\\plant-watchdog.ps1',
+  ].filter(Boolean)
+
+  const found = candidates.find((p) => {
+    try {
+      return fsSync.existsSync(p)
+    } catch {
+      return false
+    }
+  })
+  if (!found) {
+    return {
+      ok: false,
+      script: candidates[0] || '',
+      error: 'plant-watchdog.ps1 not found',
+    }
+  }
+  try {
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        found,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    )
+    child.unref()
+    console.log(`watchdog kick → ${found}`)
+    return { ok: true, script: found }
+  } catch (err) {
+    return {
+      ok: false,
+      script: found,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
+/**
  * Research archive read/export — same Bearer gate as the rest of the API
  * when `token` is set (required before any internet tunnel). With no token,
  * LAN-only mode still serves research; boot prints a warning. Encryption at
@@ -826,6 +896,12 @@ async function loadConfig(args) {
     token: String(args.token ?? process.env.RAMKO_RELAY_TOKEN ?? parsed.token ?? ''),
     printTimeoutMs: clampTimeout(parsed.printTimeoutMs ?? 8000),
     printers: Array.isArray(parsed.printers) ? parsed.printers.filter((p) => p?.host) : [],
+    watchdogScript: String(
+      args['watchdog-script'] ??
+        process.env.RAMKO_WATCHDOG_SCRIPT ??
+        parsed.watchdogScript ??
+        '',
+    ),
   }
 }
 

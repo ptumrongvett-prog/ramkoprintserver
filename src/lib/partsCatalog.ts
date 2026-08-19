@@ -17,7 +17,7 @@ import {
   lookupPartByNumber,
   type MasterPart,
 } from './partsMaster'
-import { isMasterBound, loadRelayConfig } from './relay'
+import { isMasterBound, loadRelayConfig, saveRelayConfig } from './relay'
 
 const CACHE_KEY = 'ramko-parts-catalog-v1'
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets'
@@ -143,7 +143,11 @@ export function savePartsCatalogCache(result: PartsCatalogResult) {
     tab: result.tab,
     updatedAt: result.updatedAt || new Date().toISOString(),
   }
-  localStorage.setItem(CACHE_KEY, JSON.stringify(blob))
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(blob))
+  } catch {
+    /* quota / private mode — catalog still works in memory for this session */
+  }
 }
 
 /** Push a catalog onto the shared master relay so every LAN station sees it. */
@@ -305,10 +309,50 @@ export async function fetchPartsFromGoogleSheet(opts?: {
 }
 
 export async function fetchPartsFromMasterRelay(): Promise<PartsCatalogResult> {
-  const cfg = loadRelayConfig()
-  if (!isMasterBound(cfg)) {
-    throw new Error('Master relay not linked')
+  // On the Vite LAN UI, hit the same-origin proxy first — ignores a stale
+  // tunnel / wrong Master URL in localStorage (common cause of empty picker).
+  if (typeof window !== 'undefined' && window.location.port === '1420') {
+    try {
+      const res = await fetch(`${window.location.origin}/__ramko/relay/parts`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      })
+      if (res.ok) {
+        const json = (await res.json()) as {
+          parts?: MasterPart[]
+          count?: number
+          updatedAt?: string
+        }
+        const parts = Array.isArray(json.parts) ? json.parts : []
+        if (parts.length) {
+          const result: PartsCatalogResult = {
+            parts,
+            source: 'parts-master',
+            updatedAt: json.updatedAt || new Date().toISOString(),
+          }
+          savePartsCatalogCache(result)
+          try {
+            const cfg = loadRelayConfig()
+            if (!cfg.url || !cfg.url.includes('/__ramko/relay')) {
+              saveRelayConfig({
+                ...cfg,
+                url: `${window.location.origin}/__ramko/relay`,
+                printViaRelay: true,
+                centralSerials: true,
+              })
+            }
+          } catch {
+            /* ignore */
+          }
+          return result
+        }
+      }
+    } catch {
+      /* fall through to configured master */
+    }
   }
+
+  const cfg = loadRelayConfig()
   const res = await fetchMasterParts(cfg)
   if (!res.parts.length) {
     throw new Error('Parts Master on relay is empty')
@@ -333,21 +377,27 @@ export async function loadPartsCatalog(opts?: {
   interactive?: boolean
 }): Promise<PartsCatalogResult> {
   const cached = loadCachedPartsCatalog()
+  let relayErr: Error | null = null
 
   try {
     return await fetchPartsFromMasterRelay()
-  } catch {
-    /* fall through */
+  } catch (err) {
+    relayErr = err instanceof Error ? err : new Error(String(err))
   }
 
   if (isGoogleSheetsConfigured()) {
     try {
+      // Shop-floor UI on :1420 should not pop Google OAuth for parts —
+      // Parts Master on the relay is the source of truth.
+      const allowGooglePrompt =
+        opts?.interactive !== false &&
+        (typeof window === 'undefined' || window.location.port !== '1420')
       return await fetchPartsFromGoogleSheet({
-        interactive: opts?.interactive !== false,
+        interactive: allowGooglePrompt,
       })
     } catch (err) {
       if (opts?.interactive !== false && !isGoogleConnected()) {
-        throw err
+        throw relayErr ?? (err instanceof Error ? err : new Error(String(err)))
       }
       /* fall through */
     }
@@ -357,7 +407,10 @@ export async function loadPartsCatalog(opts?: {
     return { ...cached, source: 'cache' }
   }
 
-  throw new Error(
-    'No parts list yet — on any station: Connect Google / Load sheet (it syncs to the master for every PC), or paste a table.',
+  throw (
+    relayErr ??
+    new Error(
+      'No parts on Master yet — open Govern → Parts DB, or press Load parts while the relay is running.',
+    )
   )
 }

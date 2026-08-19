@@ -147,14 +147,21 @@ function isPartNumberFieldKey(key: string): boolean {
     .trim()
     .toLowerCase()
     .replace(/[#]+/g, '')
-    .replace(/[\s-]+/g, '_')
+    .replace(/[\s.-]+/g, '_')
   return (
     k === 'pt_number' ||
+    k === 'ptnumber' ||
     k === 'part' ||
     k === 'part_number' ||
+    k === 'partnumber' ||
     k === 'partno' ||
     k === 'part_no' ||
-    k === 'sku'
+    k === 'sku' ||
+    k === 'product' ||
+    k === 'product_code' ||
+    k === 'item' ||
+    k === 'item_number' ||
+    k === 'itemno'
   )
 }
 
@@ -1957,12 +1964,13 @@ export function BatchPrintPanel({
   /** Fill print-form fields from a master part (and update canvas preview). */
   function applyPartToPrintForm(part: MasterPart, targetKey: string) {
     const mapped = partToSampleFields(part, DEFAULT_PART_APPLY_COLUMNS)
+    const scanPart = mapped.pt_number || mapped.sku || part.part
     setOperatorFields((prev) => {
-      const next = { ...prev, ...mapped, [targetKey]: part.part }
+      const next = { ...prev, ...mapped, [targetKey]: scanPart }
       for (const f of formFields) {
         const k = f.key
         const lower = k.toLowerCase()
-        if (isPartNumberFieldKey(k)) next[k] = part.part
+        if (isPartNumberFieldKey(k)) next[k] = scanPart
         if (
           (lower === 'description' ||
             lower === 'desc' ||
@@ -1982,7 +1990,11 @@ export function BatchPrintPanel({
       return next
     })
     onPickPart?.(part, DEFAULT_PART_APPLY_COLUMNS)
-    onStatus(`Part ${part.part}`)
+    onStatus(
+      scanPart !== part.part.trim()
+        ? `Part ${scanPart} (barcode; list had “${part.part}”)`
+        : `Part ${part.part}`,
+    )
   }
 
   /** Floor operators always; designers default to the same easy panel. */
@@ -2469,7 +2481,8 @@ export function BatchPrintPanel({
               Sends to {activeNetworkPrinter.name} · {activeNetworkPrinter.host}:
               {activeNetworkPrinter.port}
               {' · '}
-              {resolvePrinterDpi()} DPI · {printScalePct}% scale
+              {resolvePrinterDpi()} DPI · {printScalePct}% scale ·{' '}
+              {labelsAcross} column{labelsAcross === 1 ? '' : 's'}
             </p>
           ) : null}
 
@@ -2496,7 +2509,7 @@ export function BatchPrintPanel({
           </label>
 
           {doc.serial ? (
-            <label className="field-stack print-field">
+            <label className="field-stack print-field print-field-copies-serial">
               Copies per serial
               <input
                 className="input input-lg"
@@ -2515,6 +2528,62 @@ export function BatchPrintPanel({
                 Same running number on each copy (e.g. 4 → print one serial four
                 times). Total: {jobCount} label{jobCount === 1 ? '' : 's'}
               </span>
+            </label>
+          ) : null}
+
+          <div className="field-stack print-field">
+            Label columns
+            <div
+              className="print-column-toggle"
+              role="group"
+              aria-label="Label columns on the roll"
+            >
+              <button
+                type="button"
+                className="btn btn-outline"
+                aria-pressed={labelsAcross === 1}
+                onClick={() => {
+                  setLabelsAcrossState(1)
+                  setLabelsAcross(1)
+                }}
+              >
+                1 column
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                aria-pressed={labelsAcross === 2}
+                onClick={() => {
+                  setLabelsAcrossState(2)
+                  setLabelsAcross(2)
+                }}
+              >
+                2 columns
+              </button>
+            </div>
+            <span className="hint">
+              {labelsAcross === 2
+                ? 'Prints left and right on one feed (side-by-side stock).'
+                : 'One label across the printhead.'}
+            </span>
+          </div>
+          {labelsAcross === 2 ? (
+            <label className="field-stack print-field">
+              Gap between columns (mm)
+              <input
+                className="input input-lg"
+                type="number"
+                min={0}
+                max={20}
+                step={0.5}
+                value={columnGapMm}
+                onChange={(e) => {
+                  const n = Number(e.target.value)
+                  const v = Number.isFinite(n) ? n : 2
+                  setColumnGapMmState(v)
+                  setColumnGapMm(v)
+                }}
+              />
             </label>
           ) : null}
           </div>
@@ -3102,7 +3171,7 @@ export function BatchPrintPanel({
             </span>
           </label>
           {doc.serial ? (
-            <label className="field-stack print-field">
+            <label className="field-stack print-field print-field-copies-serial">
               Copies per serial
               <input
                 className="input input-lg"

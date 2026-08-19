@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ramko Track — User Guide</title>
+    <link rel="icon" href="/favicon.svg" />
+    <style>
+      :root {
+        --bg: #0f1419;
+        --surface: #1a222c;
+        --text: #e8eef4;
+        --muted: #9aa8b5;
+        --accent: #3b82f6;
+        --border: #2a3542;
+        --code-bg: #0b1016;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: 'Segoe UI', system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.55;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px 20px;
+        padding: 12px 20px;
+        background: color-mix(in srgb, var(--surface) 92%, transparent);
+        border-bottom: 1px solid var(--border);
+        backdrop-filter: blur(8px);
+      }
+      header img {
+        height: 28px;
+      }
+      header strong {
+        font-size: 1.05rem;
+      }
+      header nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-left: auto;
+      }
+      header a {
+        color: var(--accent);
+        text-decoration: none;
+        font-size: 0.92rem;
+        padding: 6px 10px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+      }
+      header a:hover {
+        border-color: var(--border);
+        background: var(--surface);
+      }
+      main {
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 24px 20px 64px;
+      }
+      h1 {
+        font-size: 1.75rem;
+        margin: 0 0 8px;
+      }
+      h2 {
+        font-size: 1.35rem;
+        margin: 2rem 0 0.75rem;
+        padding-top: 0.5rem;
+        border-top: 1px solid var(--border);
+      }
+      h3 {
+        font-size: 1.05rem;
+        margin: 1.4rem 0 0.5rem;
+        color: #c5d4e0;
+      }
+      p,
+      li {
+        color: var(--text);
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .lead {
+        color: var(--muted);
+        margin: 0 0 1.5rem;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 0.75rem 0 1.25rem;
+        font-size: 0.95rem;
+      }
+      th,
+      td {
+        border: 1px solid var(--border);
+        padding: 8px 10px;
+        text-align: left;
+        vertical-align: top;
+      }
+      th {
+        background: var(--surface);
+      }
+      code {
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 0.88em;
+        background: var(--code-bg);
+        padding: 1px 6px;
+        border-radius: 4px;
+        border: 1px solid var(--border);
+      }
+      ol,
+      ul {
+        padding-left: 1.3rem;
+      }
+      li {
+        margin: 0.35rem 0;
+      }
+      .note {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--accent);
+        padding: 10px 14px;
+        border-radius: 6px;
+        margin: 1rem 0;
+      }
+      .lang {
+        scroll-margin-top: 64px;
+      }
+      footer {
+        margin-top: 3rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <img src="/assets/ramko-logo.png" alt="RAMKO" />
+      <strong>User Guide</strong>
+      <nav>
+        <a href="#english">English</a>
+        <a href="#espanol">Español</a>
+        <a href="/">← Open app</a>
+      </nav>
+    </header>
+
+    <main>
+      <p class="lead">
+        Plant app:
+        <a href="/" style="color: var(--accent)">http://10.6.1.8:1420/</a>
+        · Share this guide:
+        <code>/user-guide.html</code>
+      </p>
+
+      <section id="english" class="lang">
+        <h1>English</h1>
+
+        <h3>1. Sign-in</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Login</th>
+              <th>Seed password</th>
+              <th>Access</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>admin</strong></td>
+              <td>ask your admin</td>
+              <td><strong>Design</strong>, print, Govern, Parts DB</td>
+            </tr>
+            <tr>
+              <td><strong>user</strong></td>
+              <td><code>user</code></td>
+              <td><strong>Print only</strong> (no label editing)</td>
+            </tr>
+          </tbody>
+        </table>
+        <ul>
+          <li>Passwords stay in <strong>this browser only</strong>.</li>
+          <li>
+            Locked out? <strong>Forgot password — restore default accounts</strong>.
+          </li>
+          <li>
+            <strong>Who printed</strong> is the <strong>employee ID</strong> at
+            print time — not the login name.
+          </li>
+        </ul>
+
+        <h3>2. Floor operator — print (user)</h3>
+        <ol>
+          <li>Open the plant app URL</li>
+          <li>Sign in as <strong>user</strong> / password <code>user</code></li>
+          <li><strong>Labels</strong> → open the template</li>
+          <li><strong>Data &amp; Print</strong> → fill the prompts</li>
+          <li>
+            <strong>Part #:</strong> click <strong>Part…</strong> or right-click
+            → <strong>Load parts</strong> → search → select
+            <ul>
+              <li>
+                Rows like <code>1035290-00-G SV</code> are applied as
+                <code>1035290-00-G</code> so the scan matches the printed text
+              </li>
+            </ul>
+          </li>
+          <li>Choose the printer</li>
+          <li>Click <strong>Print</strong></li>
+          <li>
+            Enter your <strong>Employee ID</strong> when asked (name is looked up
+            and logged)
+          </li>
+        </ol>
+        <div class="note">
+          <strong>Empty Part list:</strong> press <strong>Load parts</strong>.
+          Relay (<code>:17777</code>) and UI (<code>:1420</code>) must be running.
+          Use <strong>Ctrl+Shift+R</strong> if the page looks outdated.
+        </div>
+        <div class="note">
+          <strong>Scan ≠ label number:</strong> re-pick Part #, confirm text and
+          barcode match, then reprint. Discard the old label.
+        </div>
+
+        <h3>3. Admin — design &amp; setup</h3>
+        <ol>
+          <li>Sign in as <strong>admin</strong></li>
+          <li>
+            <strong>Build</strong> — create/edit labels (drag, double-click to
+            edit, Delete to remove)
+          </li>
+          <li>
+            Save templates; use <strong>Controlled serials</strong> only when
+            numbers must never repeat
+          </li>
+          <li>
+            <strong>Govern</strong> — Parts DB, Today/print activity, passwords,
+            FS01 sync
+          </li>
+          <li>
+            Print flow is the same as <strong>user</strong>, plus
+            <strong>More print options…</strong>
+          </li>
+        </ol>
+
+        <h3>4. Plant always-on</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>Port</th>
+              <th>Role</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Vite UI</td>
+              <td><strong>1420</strong></td>
+              <td>Shop-floor browser</td>
+            </tr>
+            <tr>
+              <td>Relay</td>
+              <td><strong>17777</strong></td>
+              <td>Parts, printers, audit, print bridge</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="muted">
+          Keep the plant PC logged in (Lock OK; do not Sign out of Windows).
+        </p>
+
+        <h3>5. Part numbers &amp; barcodes</h3>
+        <ul>
+          <li>Catalog comes from the <strong>relay</strong>.</li>
+          <li>Use <strong>Part…</strong> / right-click → <strong>Load parts</strong>.</li>
+          <li>
+            Status suffixes after a space (e.g. <code> SV</code>) are stripped for
+            barcode and on-label Part #.
+          </li>
+          <li>
+            Before printing, text and barcode must show the <strong>same</strong>
+            number.
+          </li>
+        </ul>
+
+        <h3>6. Employee ID</h3>
+        <p>
+          Every print asks for <strong>Employee ID</strong>. That ID (and looked-up
+          name) is what PrintTrace / Today uses for accountability. Shared login
+          <strong>user</strong> is not the person.
+        </p>
+
+        <h3>7. Do not</h3>
+        <ol>
+          <li>Print when Part text and barcode disagree</li>
+          <li>Run two relays on the same <code>ramko-state.json</code></li>
+          <li>
+            Sign out of the plant Windows session if always-on is required
+          </li>
+          <li>Save over FS01 templates from a stale browser tab</li>
+          <li>Share seed passwords outside your admin circle</li>
+        </ol>
+
+        <h3>8. Troubleshooting</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Problem</th>
+              <th>Fix</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Old login names (user1…)</td>
+              <td>Ctrl+Shift+R or restore defaults</td>
+            </tr>
+            <tr>
+              <td>Empty Part list</td>
+              <td>Load parts · check relay + <code>:1420</code></td>
+            </tr>
+            <tr>
+              <td>No printers</td>
+              <td>Connect print relay</td>
+            </tr>
+            <tr>
+              <td>Wrong scan value</td>
+              <td>Re-pick Part # · reprint</td>
+            </tr>
+            <tr>
+              <td>No employee ID</td>
+              <td>Enter ID at the prompt</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>9. Roles</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Login</th>
+              <th>Design</th>
+              <th>Print</th>
+              <th>Govern</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>admin</td>
+              <td>✓</td>
+              <td>✓</td>
+              <td>✓</td>
+            </tr>
+            <tr>
+              <td>user</td>
+              <td>—</td>
+              <td>✓</td>
+              <td>—</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="espanol" class="lang">
+        <h1>Español</h1>
+
+        <h3>1. Inicio de sesión</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Usuario</th>
+              <th>Contraseña (seed)</th>
+              <th>Acceso</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>admin</strong></td>
+              <td>pedir al administrador</td>
+              <td><strong>Diseño</strong>, impresión, Govern, Parts</td>
+            </tr>
+            <tr>
+              <td><strong>user</strong></td>
+              <td><code>user</code></td>
+              <td><strong>Solo impresión</strong> (sin editar etiquetas)</td>
+            </tr>
+          </tbody>
+        </table>
+        <ul>
+          <li>
+            Las contraseñas quedan <strong>solo en este navegador</strong>.
+          </li>
+          <li>
+            ¿Bloqueado?
+            <strong>Forgot password — restore default accounts</strong>.
+          </li>
+          <li>
+            <strong>Quién imprimió</strong> es el
+            <strong>ID de empleado</strong> al imprimir — no el nombre de login.
+          </li>
+        </ul>
+
+        <h3>2. Operador de piso — imprimir (user)</h3>
+        <ol>
+          <li>Abrir la URL de la planta</li>
+          <li>
+            Entrar como <strong>user</strong> / contraseña <code>user</code>
+          </li>
+          <li><strong>Labels</strong> → abrir la plantilla</li>
+          <li><strong>Data &amp; Print</strong> → completar los campos</li>
+          <li>
+            <strong>Part #:</strong> botón <strong>Part…</strong> o clic derecho
+            → <strong>Load parts</strong> → buscar → elegir
+            <ul>
+              <li>
+                Filas como <code>1035290-00-G SV</code> se aplican como
+                <code>1035290-00-G</code> para que el escaneo coincida con el texto
+              </li>
+            </ul>
+          </li>
+          <li>Elegir la impresora</li>
+          <li>Pulsar <strong>Print</strong></li>
+          <li>
+            Ingresar el <strong>Employee ID</strong> cuando se pida (se busca el
+            nombre y se registra)
+          </li>
+        </ol>
+        <div class="note">
+          <strong>Lista de Parts vacía:</strong> pulsar
+          <strong>Load parts</strong>. Deben estar activos el relay
+          (<code>:17777</code> y la UI <code>:1420</code>. Usar
+          <strong>Ctrl+Shift+R</strong> si la página se ve antigua.
+        </div>
+        <div class="note">
+          <strong>Escaneo ≠ número en la etiqueta:</strong> volver a elegir Part
+          #, confirmar que texto y código de barras coinciden, reimprimir.
+          Descartar la etiqueta vieja.
+        </div>
+
+        <h3>3. Admin — diseño y configuración</h3>
+        <ol>
+          <li>Entrar como <strong>admin</strong></li>
+          <li>
+            <strong>Build</strong> — crear/editar etiquetas (arrastrar, doble clic
+            para editar, Delete para borrar)
+          </li>
+          <li>
+            Guardar plantillas; usar <strong>Controlled serials</strong> solo si
+            los números no deben repetirse
+          </li>
+          <li>
+            <strong>Govern</strong> — Parts DB, actividad de impresión,
+            contraseñas, sync FS01
+          </li>
+          <li>
+            El flujo de impresión es igual que <strong>user</strong>, más
+            <strong>More print options…</strong>
+          </li>
+        </ol>
+
+        <h3>4. Equipo de planta siempre encendido</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Servicio</th>
+              <th>Puerto</th>
+              <th>Función</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Vite UI</td>
+              <td><strong>1420</strong></td>
+              <td>Interfaz en el navegador</td>
+            </tr>
+            <tr>
+              <td>Relay</td>
+              <td><strong>17777</strong></td>
+              <td>Parts, impresoras, auditoría, puente de impresión</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="muted">
+          Mantener la PC de planta con sesión iniciada (se puede bloquear; no
+          cerrar sesión de Windows).
+        </p>
+
+        <h3>5. Números de parte y códigos de barras</h3>
+        <ul>
+          <li>El catálogo viene del <strong>relay</strong>.</li>
+          <li>
+            Usar <strong>Part…</strong> / clic derecho →
+            <strong>Load parts</strong>.
+          </li>
+          <li>
+            Sufijos de estado después de un espacio (p. ej. <code> SV</code>) se
+            quitan del código de barras y del Part # en la etiqueta.
+          </li>
+          <li>
+            Antes de imprimir, texto y código de barras deben mostrar el
+            <strong>mismo</strong> número.
+          </li>
+        </ul>
+
+        <h3>6. ID de empleado</h3>
+        <p>
+          Cada impresión pide <strong>Employee ID</strong>. Ese ID (y el nombre
+          asociado) es lo que usa PrintTrace / Today. El login compartido
+          <strong>user</strong> no identifica a la persona.
+        </p>
+
+        <h3>7. No hacer</h3>
+        <ol>
+          <li>
+            Imprimir si el texto de Part y el código de barras no coinciden
+          </li>
+          <li>Ejecutar dos relays con el mismo <code>ramko-state.json</code></li>
+          <li>
+            Cerrar sesión de Windows en la PC de planta si se necesita always-on
+          </li>
+          <li>
+            Sobrescribir plantillas FS01 desde una pestaña antigua del navegador
+          </li>
+          <li>
+            Compartir contraseñas seed fuera del círculo de administradores
+          </li>
+        </ol>
+
+        <h3>8. Solución de problemas</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Problema</th>
+              <th>Solución</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Nombres de login viejos (user1…)</td>
+              <td>Ctrl+Shift+R o restaurar defaults</td>
+            </tr>
+            <tr>
+              <td>Lista de Parts vacía</td>
+              <td>Load parts · revisar relay + <code>:1420</code></td>
+            </tr>
+            <tr>
+              <td>Sin impresoras</td>
+              <td>Conectar print relay</td>
+            </tr>
+            <tr>
+              <td>Valor de escaneo incorrecto</td>
+              <td>Volver a elegir Part # · reimprimir</td>
+            </tr>
+            <tr>
+              <td>Sin employee ID</td>
+              <td>Ingresar el ID en el aviso</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>9. Roles</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Login</th>
+              <th>Diseño</th>
+              <th>Impresión</th>
+              <th>Govern</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>admin</td>
+              <td>✓</td>
+              <td>✓</td>
+              <td>✓</td>
+            </tr>
+            <tr>
+              <td>user</td>
+              <td>—</td>
+              <td>✓</td>
+              <td>—</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <footer>
+        Ramko Track · User guide (English / Español) · No login required to read
+        this page
+      </footer>
+    </main>
+  </body>
+</html>

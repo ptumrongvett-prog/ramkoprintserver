@@ -35,7 +35,6 @@ export function LoginGate({ onLoggedIn }: Props) {
   const [name, setName] = useState('admin')
   const [pin, setPin] = useState('')
   const [error, setError] = useState('')
-  const [users, setUsers] = useState<string[]>([])
   const [pending, setPending] = useState<AccessSession | null>(null)
   const [newPin, setNewPin] = useState('')
   const [confirmPin, setConfirmPin] = useState('')
@@ -44,10 +43,10 @@ export function LoginGate({ onLoggedIn }: Props) {
   const sso = loadSsoConfig()
   const localDev = isLocalDevHost()
   const adminSeed = SEED_USERS.find((u) => u.name === 'admin')
+  const userSeed = SEED_USERS.find((u) => u.name === 'user')
 
   useEffect(() => {
-    void ensureSeedUsers().then((list) => {
-      setUsers(list.map((u) => u.name))
+    void ensureSeedUsers().then(() => {
       setName('admin')
     })
     const existing = getSession()
@@ -194,18 +193,18 @@ export function LoginGate({ onLoggedIn }: Props) {
         />
         <h1>Sign in</h1>
         <p className="login-lead">
-          Passwords stay in <strong>this browser only</strong> — a new site
-          URL (for example Firebase) starts with the team defaults, not a
-          password you set on localhost. Designers must pick their own on
-          first sign-in. Locked out? Use{' '}
+          Choose <strong>admin</strong> (design / govern) or <strong>user</strong>{' '}
+          (floor print). When printing, enter your <strong>employee ID</strong> on
+          the print form — that is how the system records who printed. Passwords
+          stay in this browser only. Locked out? Use{' '}
           <strong>Forgot password</strong> below to restore defaults.
         </p>
         {localDev && adminSeed && (
           <p className="login-lead" style={{ marginTop: 0 }}>
-            <strong>Local dev:</strong> <code>admin</code> /{' '}
+            <strong>Local:</strong> <code>admin</code> /{' '}
             <code>{adminSeed.pin}</code>
             {' · '}
-            floor <code>user1</code> / <code>user1</code> (… user10)
+            <code>user</code> / <code>{userSeed?.pin ?? 'user'}</code>
             {' · '}
             <button
               type="button"
@@ -215,7 +214,7 @@ export function LoginGate({ onLoggedIn }: Props) {
                 setName('admin')
                 setPin(adminSeed.pin)
                 setError('')
-                setNotice('Filled admin seed — click Continue')
+                setNotice('Filled admin — click Continue')
               }}
             >
               Fill admin
@@ -226,13 +225,13 @@ export function LoginGate({ onLoggedIn }: Props) {
               className="btn btn-subtle"
               style={{ display: 'inline', padding: '0 6px', verticalAlign: 'baseline' }}
               onClick={() => {
-                setName('user1')
-                setPin('user1')
+                setName('user')
+                setPin(userSeed?.pin ?? 'user')
                 setError('')
-                setNotice('Filled user1 — click Continue')
+                setNotice('Filled user — click Continue')
               }}
             >
-              Fill user1
+              Fill user
             </button>
           </p>
         )}
@@ -243,9 +242,9 @@ export function LoginGate({ onLoggedIn }: Props) {
             value={name}
             onChange={(e) => setName(e.target.value)}
           >
-            {(users.length ? users : SEED_USERS.map((u) => u.name)).map((u) => (
-              <option key={u} value={u}>
-                {u}
+            {SEED_USERS.map((u) => (
+              <option key={u.name} value={u.name}>
+                {u.name}
               </option>
             ))}
           </select>
@@ -266,6 +265,11 @@ export function LoginGate({ onLoggedIn }: Props) {
         <button type="submit" className="btn btn-primary print-go-btn">
           Continue
         </button>
+        <p className="login-lead" style={{ marginTop: 8, marginBottom: 0 }}>
+          <a href="/user-guide.html" target="_blank" rel="noreferrer">
+            User guide (English / Español)
+          </a>
+        </p>
         {/quota|storage is full/i.test(error) && (
           <button
             type="button"
@@ -301,8 +305,7 @@ export function LoginGate({ onLoggedIn }: Props) {
                 className="btn btn-secondary"
                 onClick={() => {
                   void resetUsersToDefaults()
-                    .then((list) => {
-                      setUsers(list.map((u) => u.name))
+                    .then(() => {
                       setName('admin')
                       const seed = SEED_USERS.find((u) => u.name === 'admin')
                       setPin(localDev && seed ? seed.pin : '')

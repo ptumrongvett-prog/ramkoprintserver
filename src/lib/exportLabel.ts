@@ -70,7 +70,7 @@ async function drawElement(
           : x
     const originY = layout.tight
       ? mmToDots((el.y + layout.glyphY) * scale, dpi)
-      : y
+      : mmToDots((el.y + layout.glyphY) * scale, dpi)
     const lineH = fontPx
     for (let i = 0; i < layout.lines.length; i++) {
       const ly = originY + i * lineH

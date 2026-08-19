@@ -8,6 +8,10 @@ import { newId } from './id'
 import {
   isMasterBound,
   loadRelayConfig,
+  LOCAL_RELAY_DIRECT_URL,
+  localRelayUrl,
+  resolveRelayUrlForPage,
+  saveRelayConfig,
   type RelayConfig,
 } from './relay'
 
@@ -25,17 +29,26 @@ export type PartsListResult = {
   updatedAt: string
 }
 
-async function partsFetch<T>(
-  path: string,
-  init: RequestInit & { timeoutMs?: number } = {},
-  cfg: RelayConfig = loadRelayConfig(),
-): Promise<T> {
-  if (!isMasterBound(cfg)) {
-    throw new Error(
-      'Master server required for the parts database — set Master server URL in Data & Print.',
-    )
+/** Bases to try for parts - page proxy first so a stale master URL cannot block the picker. */
+function partsRelayBases(cfg: RelayConfig): string[] {
+  const local = localRelayUrl()
+  const resolved = resolveRelayUrlForPage(cfg.url || local)
+  const bases = [local, resolved]
+  if (local !== LOCAL_RELAY_DIRECT_URL) bases.push(LOCAL_RELAY_DIRECT_URL)
+  const out: string[] = []
+  for (const b of bases) {
+    const n = b.replace(/\/+$/, '')
+    if (n && !out.includes(n)) out.push(n)
   }
+  return out
+}
 
+async function partsFetchOnce<T>(
+  base: string,
+  path: string,
+  init: RequestInit & { timeoutMs?: number },
+  token: string,
+): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(
     () => controller.abort(),
@@ -46,11 +59,11 @@ async function partsFetch<T>(
     'Cache-Control': 'no-store',
   }
   if (init.body) headers['Content-Type'] = 'application/json'
-  if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`
+  if (token) headers.Authorization = `Bearer ${token}`
 
   let res: Response
   try {
-    res = await fetch(`${cfg.url}${path}`, {
+    res = await fetch(`${base}${path}`, {
       ...init,
       cache: 'no-store',
       headers: {
@@ -64,7 +77,9 @@ async function partsFetch<T>(
       err instanceof Error && err.name === 'AbortError'
         ? 'timed out'
         : 'is unreachable'
-    throw new Error(`Master server ${why} — parts database unavailable`)
+    throw new Error(
+      `Master server ${why} (${base}) — parts database unavailable. Is the relay running?`,
+    )
   } finally {
     clearTimeout(timer)
   }
@@ -87,6 +102,54 @@ async function partsFetch<T>(
   }
   if (!json) throw new Error('Master server sent an unreadable response')
   return json
+}
+
+async function partsFetch<T>(
+  path: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+  cfg: RelayConfig = loadRelayConfig(),
+): Promise<T> {
+  // Ensure a master URL exists so other features stay linked; parts still
+  // prefers the Vite same-origin proxy even if a stale tunnel URL is saved.
+  let effective = cfg
+  if (!isMasterBound(effective)) {
+    const local = localRelayUrl()
+    effective = {
+      ...effective,
+      url: local,
+      printViaRelay: true,
+      centralSerials: true,
+    }
+    try {
+      saveRelayConfig(effective)
+    } catch {
+      /* memory only */
+    }
+  }
+
+  const bases = partsRelayBases(effective)
+  let lastErr: Error | null = null
+  for (const base of bases) {
+    try {
+      const json = await partsFetchOnce<T>(base, path, init, effective.token)
+      // Persist the working base when it differs from a dead saved master URL.
+      if (base !== resolveRelayUrlForPage(effective.url)) {
+        try {
+          saveRelayConfig({
+            ...effective,
+            url: base,
+            printViaRelay: true,
+          })
+        } catch {
+          /* ignore */
+        }
+      }
+      return json
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err))
+    }
+  }
+  throw lastErr ?? new Error('Parts database unavailable')
 }
 
 export async function fetchMasterParts(
@@ -190,7 +253,16 @@ export function lookupPartByNumber(
 ): MasterPart | null {
   const needle = partNumber.trim().toLowerCase()
   if (!needle) return null
-  return parts.find((p) => p.part.trim().toLowerCase() === needle) ?? null
+  const exact =
+    parts.find((p) => p.part.trim().toLowerCase() === needle) ?? null
+  if (exact) return exact
+  const bare = normalizePartForBarcode(partNumber).toLowerCase()
+  if (!bare || bare === needle) return null
+  // Prefer the clean Part# row when the scan/gun drops a " SV" suffix.
+  return (
+    parts.find((p) => normalizePartForBarcode(p.part).toLowerCase() === bare) ??
+    null
+  )
 }
 
 /** Columns the operator can push from the parts list onto the canvas. */
@@ -220,9 +292,18 @@ function stripPPrefix(part: string): string {
   return part.trim().replace(/^\(P\)\s*/i, '').trim()
 }
 
+/**
+ * Barcode / scan Part# — drop status tails after a space.
+ * Master list often has "1035290-00-G SV"; Code 128 with a space scans wrong
+ * or truncates. Label + barcode must match what the scanner returns.
+ */
+export function normalizePartForBarcode(part: string): string {
+  return stripPPrefix(part).replace(/\s+.*$/, '').trim()
+}
+
 function samePartNumber(a: string, b: string): boolean {
-  const left = stripPPrefix(a).toLowerCase()
-  const right = stripPPrefix(b).toLowerCase()
+  const left = normalizePartForBarcode(a).toLowerCase()
+  const right = normalizePartForBarcode(b).toLowerCase()
   return Boolean(left && right && left === right)
 }
 
@@ -232,7 +313,8 @@ function isQtyLikeValue(value: string): boolean {
 
 /** Shop Part# shapes like 1035201-00-G — not sentences / DESC lines. */
 export function looksLikePartNumber(value: string): boolean {
-  const t = stripPPrefix(value)
+  // Allow "1035290-00-G SV" (status suffix) — compare on the barcode form.
+  const t = normalizePartForBarcode(value)
   if (!t || t.length < 5 || t.length > 40) return false
   if (/\s/.test(t)) return false
   if (isQtyLikeValue(t)) return false
@@ -270,7 +352,7 @@ function isCustomerRef(ref: string): boolean {
 
 /** Prefer bare Part# on the label; keep (P) only when the field already used it. */
 function partDisplayValue(nextPart: string, previousValue: string): string {
-  const bare = stripPPrefix(nextPart)
+  const bare = normalizePartForBarcode(nextPart)
   if (!bare) return previousValue
   return /^\(P\)/i.test(previousValue.trim()) ? withPPrefix(bare) : bare
 }
@@ -278,15 +360,16 @@ function partDisplayValue(nextPart: string, previousValue: string): string {
 function previousPartNumbers(doc: LabelDocument): string[] {
   const out: string[] = []
   const push = (raw: string | undefined) => {
-    const n = stripPPrefix(raw || '')
+    const n = normalizePartForBarcode(raw || '')
     if (n && !out.some((x) => x.toLowerCase() === n.toLowerCase())) out.push(n)
   }
   push(doc.sampleData.sku)
   push(doc.sampleData.part)
+  push(doc.sampleData.pt_number)
   push(doc.sampleData['Part#'])
   for (const el of doc.elements) {
     if (el.type === 'barcode' && !isQtyLikeValue(el.value)) {
-      if (!/\{\{/.test(el.value)) push(el.value)
+      if (!/\{\{/.test(el.value) && !/\[/.test(el.value)) push(el.value)
     }
     if (el.type === 'text') {
       const ref = normRef(el.refName)
@@ -304,11 +387,13 @@ export function partToSampleFields(
   const want = new Set(columns)
   const out: Record<string, string> = {}
   if (want.has('part')) {
-    out.sku = part.part
-    out.part = part.part
-    out.pt_number = part.part
-    out.part_number = part.part
-    out['Part#'] = part.part
+    // Scan-safe Part# (no " SV" / spaces) so barcode {{sku}} matches the gun.
+    const scanPart = normalizePartForBarcode(part.part) || part.part.trim()
+    out.sku = scanPart
+    out.part = scanPart
+    out.pt_number = scanPart
+    out.part_number = scanPart
+    out['Part#'] = scanPart
   }
   if (want.has('description')) {
     out.product_name = part.description
@@ -417,7 +502,7 @@ export function createPartFieldSet(
   const stack = line * 3 + gap * 2
   const y = Math.max(0.5, Math.min(at.y, Math.max(0.5, size.h - stack - 0.5)))
   const bare = part?.part?.trim()
-    ? part.part.trim().replace(/^\(P\)\s*/i, '')
+    ? normalizePartForBarcode(part.part)
     : ''
   const partVal = bare || 'Part #'
   const descVal = part?.description?.trim() || 'Description'
@@ -484,7 +569,7 @@ export function applyPartToDocument(
     ? opts.columns
     : DEFAULT_PART_APPLY_COLUMNS
   const want = new Set(columns)
-  const barePart = stripPPrefix(part.part)
+  const barePart = normalizePartForBarcode(part.part)
   const descLine = part.description.trim()
   const custLine = part.customer.trim()
   // Part # change ⇒ DESC + Customer always follow when master has them.
@@ -510,16 +595,28 @@ export function applyPartToDocument(
   ).trim()
   const prevCustNorm = prevCust.toLowerCase()
 
+  const partFieldToken =
+    /\{\{\s*(sku|part|Part#|pt_number|part_number)\s*\}\}/i
+  const partRefToken = /\[(PT_NUMBER|PART|SKU|PART_NUMBER)\]/i
+
   let elements = doc.elements.map((el) => {
     if (el.type === 'barcode') {
       if (!want.has('part') || !barePart) return el
       const val = el.value.trim()
       if (isQtyLikeValue(val)) return el
-      if (/\{\{\s*(sku|part|Part#)\s*\}\}/i.test(val)) return el
-      const matchesPrev = prevParts.some((p) => samePartNumber(val, p))
-      // Value only — keep barcode fontFamily / box size.
-      if (matchesPrev || (!val && prevParts.length === 0)) {
-        return { ...el, value: barePart }
+      // Leave merge tokens — print resolves from sampleData / operator fields.
+      if (partFieldToken.test(val) || partRefToken.test(val)) return el
+      // Literal part barcodes: always rewrite so scan matches the picked Part #.
+      if (!/\{\{/.test(val) && !/\[/.test(val)) {
+        const matchesPrev = prevParts.some((p) => samePartNumber(val, p))
+        if (
+          matchesPrev ||
+          !val ||
+          looksLikePartNumber(val) ||
+          prevParts.length === 0
+        ) {
+          return { ...el, value: barePart }
+        }
       }
       return el
     }
@@ -576,7 +673,7 @@ export function applyPartToDocument(
     return el
   })
 
-  // If no barcode matched the previous Part#, update the top-most non-QTY one.
+  // If no barcode matched the new Part#, update the top-most non-QTY one.
   if (want.has('part') && barePart) {
     const already = elements.some(
       (el) =>
@@ -590,7 +687,10 @@ export function applyPartToDocument(
           (el): el is Extract<LabelElement, { type: 'barcode' }> =>
             el.type === 'barcode' &&
             !isQtyLikeValue(el.value) &&
-            !/\{\{\s*(sku|part|Part#)\s*\}\}/i.test(el.value),
+            !partFieldToken.test(el.value) &&
+            !partRefToken.test(el.value) &&
+            !/\{\{/.test(el.value) &&
+            !/\[/.test(el.value),
         )
         .sort((a, b) => a.y - b.y || a.x - b.x)[0]
       if (candidate) {

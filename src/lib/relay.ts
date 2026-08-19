@@ -57,17 +57,39 @@ export function isLoopbackRelayUrl(url: string): boolean {
 
 /**
  * Prefer the same-origin Vite proxy when the page is on :1420 and the saved
- * master URL is loopback :17777 (Chrome Private Network Access blocks that).
+ * master URL is this host's :17777 (Chrome Private Network Access blocks
+ * cross-port fetches from the UI origin — parts / printers / templates).
  */
 export function resolveRelayUrlForPage(url: string): string {
   const trimmed = String(url ?? '').trim()
   const pageLocal = localRelayUrl()
   if (!trimmed) return pageLocal
-  if (
-    pageLocal !== LOCAL_RELAY_DIRECT_URL &&
-    (isLoopbackRelayUrl(trimmed) || trimmed === LOCAL_RELAY_DIRECT_URL)
-  ) {
+  if (pageLocal === LOCAL_RELAY_DIRECT_URL) {
+    return normalizeUrl(trimmed)
+  }
+  // Already the proxy path
+  if (trimmed.includes(LOCAL_RELAY_PROXY_PATH)) {
+    return trimmed.replace(/\/+$/, '')
+  }
+  if (isLoopbackRelayUrl(trimmed) || trimmed === LOCAL_RELAY_DIRECT_URL) {
     return pageLocal
+  }
+  // Same machine LAN IP: http://10.6.1.8:1420 → http://10.6.1.8:17777
+  try {
+    if (typeof window !== 'undefined') {
+      const page = window.location
+      const u = new URL(normalizeUrl(trimmed))
+      const relayPort = u.port || (u.protocol === 'https:' ? '443' : '80')
+      if (
+        page.port === '1420' &&
+        relayPort === '17777' &&
+        u.hostname === page.hostname
+      ) {
+        return pageLocal
+      }
+    }
+  } catch {
+    /* keep trimmed */
   }
   return normalizeUrl(trimmed)
 }
@@ -412,7 +434,8 @@ async function relayFetch<T>(
 
   let res: Response
   try {
-    res = await fetch(`${cfg.url}${path}`, {
+    const base = resolveRelayUrlForPage(cfg.url)
+    res = await fetch(`${base}${path}`, {
       ...init,
       cache: 'no-store',
       headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },

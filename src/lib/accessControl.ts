@@ -6,8 +6,9 @@
  * `pin`/`pinHash` identifiers predate word passwords and are kept for stored
  * records; user-facing copy says "password".
  *
- * Seeded team accounts (admin / peter / pear / matt / user1–user10) live in
- * SEED_USERS below. Do not publish seed passwords in USER-GUIDE, STATUS, or README.
+ * Seeded accounts: admin (full) + user (floor print). Print accountability
+ * uses employee ID on the print form, not extra login names.
+ * Do not publish seed passwords in USER-GUIDE, STATUS, or README.
  */
 
 import { setLocalStorageItem } from './localStorageSafe'
@@ -32,9 +33,13 @@ export type AccessSession = {
   mustChangePin?: boolean
 }
 
-const USERS_KEY = 'ramko-track-users-v3'
+const USERS_KEY = 'ramko-track-users-v4'
 /** Prior user stores — dropped on first load so SEED_USERS reseed. */
-const LEGACY_USERS_KEYS = ['ramko-track-users-v1', 'ramko-track-users-v2']
+const LEGACY_USERS_KEYS = [
+  'ramko-track-users-v1',
+  'ramko-track-users-v2',
+  'ramko-track-users-v3',
+]
 const SESSION_KEY = 'ramko-track-session-v1'
 const LOCK_KEY = 'ramko-track-lock-enabled'
 /**
@@ -52,7 +57,7 @@ const ADMIN_PASSWORD_ROTATION_KEY = 'ramko-track-admin-pw-rotation'
 let migrated = false
 
 /**
- * Legacy store bump (v1/v2 → v3). Stations holding stale admin records are
+ * Legacy store bump (v1–v3 → v4). Stations holding stale account lists are
  * discarded once (and any session they backed) so the next read reseeds from
  * SEED_USERS — no console wipe required.
  */
@@ -88,39 +93,14 @@ export const SEED_USERS: ReadonlyArray<{
     role: 'admin',
     mustChangePin: false,
   },
+  // Floor print: one shared login. Who printed is the employee ID on the form.
   {
-    id: 'u_peter',
-    name: 'peter',
-    pin: '7391',
-    role: 'designer',
-    mustChangePin: true,
-  },
-  {
-    id: 'u_pear',
-    name: 'pear',
-    pin: '8642',
-    role: 'designer',
-    mustChangePin: true,
-  },
-  {
-    id: 'u_matt',
-    name: 'matt',
-    pin: '626262',
-    role: 'designer',
+    id: 'u_user',
+    name: 'user',
+    pin: 'user',
+    role: 'viewer',
     mustChangePin: false,
   },
-  // Floor print users (viewer): browse + fill prompts + print; no canvas edit.
-  // Print accountability uses employee ID → name from Ramko Emp sheet.
-  ...Array.from({ length: 10 }, (_, i) => {
-    const n = i + 1
-    return {
-      id: `u_user${n}`,
-      name: `user${n}`,
-      pin: `user${n}`,
-      role: 'viewer' as const,
-      mustChangePin: false,
-    }
-  }),
 ]
 
 export const ROLE_PERMS: Record<
@@ -470,7 +450,7 @@ export async function resetUsersToDefaults(): Promise<AccessUser[]> {
 }
 
 /**
- * Ensure admin / peter / pear / matt exist. Migrates legacy "Admin" → admin once.
+ * Ensure admin + user exist. Migrates legacy "Admin" → admin once.
  * Admin standing-password pushes use ADMIN_PASSWORD_ROTATION (not hash matching).
  * Non-admin pinHashes are never overwritten here.
  */

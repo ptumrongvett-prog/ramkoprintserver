@@ -137,16 +137,28 @@ const STRIP_WS_SYMBOLOGIES = new Set([
   'azteccode',
 ])
 
-/** Resolve barcode/QR data — strip spaces for QR/2D only (shop rule). */
+/** Resolve barcode/QR data — strip spaces for QR/2D; also drop Part# status tails on 1D. */
 export function resolveBarcodePayload(
   template: string,
   data: DataRow,
   doc: LabelDocument | null | undefined,
   symbology: string,
 ): string {
-  return resolvePayload(template, data, doc, {
+  const raw = resolvePayload(template, data, doc, {
     stripWhitespace: STRIP_WS_SYMBOLOGIES.has(symbology),
   })
+  // Linear barcodes: "1035290-00-G SV" → "1035290-00-G" so the gun matches the label.
+  if (!STRIP_WS_SYMBOLOGIES.has(symbology) && /\s/.test(raw)) {
+    const head = raw.replace(/\s+.*$/, '').trim()
+    // Only strip when it still looks like a Part# (avoid chopping real text payloads).
+    if (
+      head &&
+      /^[A-Z0-9]+(?:-[A-Z0-9]+)+$/i.test(head.replace(/^\(P\)\s*/i, ''))
+    ) {
+      return head
+    }
+  }
+  return raw
 }
 
 /**

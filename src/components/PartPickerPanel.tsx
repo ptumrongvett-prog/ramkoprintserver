@@ -185,7 +185,7 @@ export function PartPickerPanel({ onPickPart, onStatus, activePart }: Props) {
           disabled={busy}
           onClick={() => void refresh(true)}
         >
-          {busy ? 'Loading…' : 'Load sheet'}
+          {busy ? 'Loading…' : 'Load parts'}
         </button>
         {isGoogleSheetsConfigured() && !isGoogleConnected() && (
           <button

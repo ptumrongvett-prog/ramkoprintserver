@@ -140,8 +140,8 @@ export function layoutLabelText(
   return {
     fontSize: box.fontSize,
     tight: false,
-    glyphX: 0,
-    glyphY: 0,
+    glyphX: box.glyphX,
+    glyphY: box.glyphY,
     lines: lines.length ? lines : [''],
     wrapW,
     align,
@@ -188,6 +188,7 @@ export function textGlyphBox(
         preferred: el.fontSize,
         minSize: el.minFontSize ?? 1.2,
         bold: el.bold,
+        lineHeight: 1,
         // Fit against the glyphs Konva will really paint, not an average
         // advance — the approximation runs narrow and leaves the run
         // overflowing the box it was supposed to have been fitted into.
@@ -214,16 +215,21 @@ export function textGlyphBox(
     const wrappedH = lineCount * fontSize
     const w = Math.max(MIN_TEXT_MM, boxW)
     const h = Math.max(MIN_TEXT_MM, el.h, wrappedH, fontSize * 1.2)
+    // Center short runs vertically inside the designed box (INPUT WORDS).
+    const glyphY =
+      el.autoFit || align === 'center'
+        ? Math.max(0, (Math.max(MIN_TEXT_MM, el.h) - wrappedH) / 2)
+        : 0
     return {
       fontSize,
       glyphX: 0,
-      glyphY: 0,
+      glyphY,
       glyphW: w,
       glyphH: h,
       frameX: 0,
       frameY: 0,
       frameW: w,
-      frameH: h,
+      frameH: Math.max(MIN_TEXT_MM, el.h),
       // Wrapping inside the box — height must stay unset on the Konva node
       // or overflowing lines are deleted.
       textW: w,
