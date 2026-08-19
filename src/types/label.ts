@@ -65,6 +65,11 @@ export type LabelElementBase = {
   promptReq?: boolean
   /** When set, object is printed/exported only if the rule matches the data row. */
   visibleWhen?: VisibilityRule
+  /**
+   * Keep on the design canvas (dimmed) but skip when printing / PDF / ZPL / TSPL.
+   * Use for guides, notes, or layout helpers that must not leave the plant.
+   */
+  hideOnPrint?: boolean
 }
 
 export type TextElement = LabelElementBase & {

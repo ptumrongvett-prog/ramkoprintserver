@@ -439,6 +439,28 @@ export function Inspector({
 
         {selected && (
           <div className="edit-block">
+            <h3 className="subhead">Print</h3>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={Boolean(selected.hideOnPrint)}
+                onChange={(e) =>
+                  patchSelected({
+                    hideOnPrint: e.target.checked ? true : undefined,
+                  })
+                }
+              />
+              Hide when printing
+            </label>
+            <p className="hint">
+              Stays on the canvas (dimmed) for layout — skipped in ZPL / PDF /
+              print preview.
+            </p>
+          </div>
+        )}
+
+        {selected && (
+          <div className="edit-block">
             <h3 className="subhead">Intelligent rule</h3>
             <p className="hint">
               Show this object only when sample/batch data matches (print &amp;
@@ -585,7 +607,11 @@ export function Inspector({
             </p>
             {isComposeCode && (
               <p className="hint">
-                Values in the QR have no spaces. Example scan string:{' '}
+                Values in the QR have no spaces. Object tokens look like{' '}
+                <code>[PT_NUMBER]</code> — ISO headers such as <code>[)&gt;</code>{' '}
+                stay as typed.
+                <br />
+                Example scan string:{' '}
                 <code>(P)2100751-00-A:(1T)RMK262150000001-30000252</code>
                 <br />
                 Formula:{' '}
@@ -1433,7 +1459,9 @@ export function Inspector({
             className="btn btn-outline btn-sm"
             onClick={() => onReplaceDoc(rotateLabelOrientation(doc))}
           >
-            Swap W ↔ H
+            {doc.size.w >= doc.size.h
+              ? '↕ Portrait (swap W ↔ H)'
+              : '↔ Landscape (swap W ↔ H)'}
           </button>
         </div>
         <label className="field-stack">

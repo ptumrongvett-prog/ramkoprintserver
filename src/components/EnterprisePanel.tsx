@@ -78,6 +78,10 @@ import {
   summarizeCloudPrintEvents,
 } from '../lib/cloudPrintEvents'
 import {
+  fetchRecentBugReports,
+  type CloudBugReport,
+} from '../lib/cloudBugReports'
+import {
   loadAutomationRules,
   matchingRules,
   newRule,
@@ -161,6 +165,7 @@ type Props = {
 
 type GovernView =
   | 'today'
+  | 'bugs'
   | 'activity'
   | 'saved'
   | 'data'
@@ -174,6 +179,11 @@ const VIEWS: { id: GovernView; label: string; blurb: string }[] = [
     id: 'today',
     label: 'Today',
     blurb: 'Who printed how many labels today (from master audit)',
+  },
+  {
+    id: 'bugs',
+    label: 'Bugs',
+    blurb: 'Floor “Report bug” submissions from every station',
   },
   {
     id: 'activity',
@@ -281,6 +291,10 @@ export function EnterprisePanel({
   const [todayLoading, setTodayLoading] = useState(false)
   const [todayErr, setTodayErr] = useState('')
   const [todayAt, setTodayAt] = useState<string | null>(null)
+  const [bugReports, setBugReports] = useState<CloudBugReport[]>([])
+  const [bugsLoading, setBugsLoading] = useState(false)
+  const [bugsErr, setBugsErr] = useState('')
+  const [bugsAt, setBugsAt] = useState<string | null>(null)
   const [filterAction, setFilterAction] = useState<'all' | 'login' | 'print'>('all')
   const [filterUser, setFilterUser] = useState('')
   const [filterQ, setFilterQ] = useState('')
@@ -532,6 +546,35 @@ export function EnterprisePanel({
       if (timer) window.clearInterval(timer)
     }
   }, [view, canResearch, masterKind])
+
+  /** Floor bug reports from Firestore. */
+  useEffect(() => {
+    if (view !== 'bugs') return
+    let cancelled = false
+    async function loadBugs() {
+      setBugsLoading(true)
+      setBugsErr('')
+      try {
+        const rows = await fetchRecentBugReports({ limit: 80 })
+        if (cancelled) return
+        setBugReports(rows)
+        setBugsAt(new Date().toISOString())
+      } catch (err: unknown) {
+        if (cancelled) return
+        setBugsErr(
+          err instanceof Error
+            ? err.message
+            : 'Could not load bug reports from cloud',
+        )
+      } finally {
+        if (!cancelled) setBugsLoading(false)
+      }
+    }
+    void loadBugs()
+    return () => {
+      cancelled = true
+    }
+  }, [view])
 
   useEffect(() => {
     const onChange = () => setLibrary(loadLibrary())
@@ -1292,6 +1335,85 @@ export function EnterprisePanel({
                 ))}
               </ul>
             </>
+          )}
+        </section>
+      )}
+
+      {view === 'bugs' && (
+        <section className="govern-card">
+          <div
+            className="govern-actions"
+            style={{ justifyContent: 'space-between' }}
+          >
+            <h3 style={{ margin: 0 }}>Bug reports</h3>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={bugsLoading}
+              onClick={() => {
+                setBugsLoading(true)
+                void fetchRecentBugReports({ limit: 80 })
+                  .then((rows) => {
+                    setBugReports(rows)
+                    setBugsErr('')
+                    setBugsAt(new Date().toISOString())
+                  })
+                  .catch((err: unknown) => {
+                    setBugsErr(
+                      err instanceof Error
+                        ? err.message
+                        : 'Could not load bug reports',
+                    )
+                  })
+                  .finally(() => setBugsLoading(false))
+              }}
+            >
+              {bugsLoading ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+          <p className="section-lead">
+            From the <strong>Report bug</strong> button on every station (and
+            the sign-in screen). Newest first.
+          </p>
+          {bugsErr && (
+            <p className="hint" role="status">
+              {bugsErr}
+            </p>
+          )}
+          {bugsAt && (
+            <p className="hint">
+              Updated {new Date(bugsAt).toLocaleTimeString()}
+            </p>
+          )}
+          {!bugReports.length && !bugsLoading ? (
+            <p className="hint">No bug reports yet.</p>
+          ) : (
+            <ul className="bug-report-list">
+              {bugReports.map((b) => (
+                <li key={b.id || `${b.atIso}:${b.message.slice(0, 24)}`}>
+                  <div className="bug-report-meta">
+                    <span className="doc-chip">{b.category}</span>
+                    <span className="muted small">
+                      {b.atIso
+                        ? new Date(b.atIso).toLocaleString()
+                        : '—'}
+                    </span>
+                    <span className="muted small">
+                      {b.user}
+                      {b.station ? ` · ${b.station}` : ''}
+                    </span>
+                  </div>
+                  <p className="bug-report-msg">{b.message}</p>
+                  {(b.templateName || b.part) && (
+                    <p className="muted small">
+                      {b.templateName ? `Label: ${b.templateName}` : null}
+                      {b.templateName && b.part ? ' · ' : null}
+                      {b.part ? `Part: ${b.part}` : null}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
           )}
         </section>
       )}

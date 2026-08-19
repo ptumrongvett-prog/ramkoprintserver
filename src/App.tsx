@@ -130,6 +130,7 @@ import { alignElements, type AlignMode } from './lib/align'
 import {
   applyPartToDocument,
   createPartFieldSet,
+  extractPartNumberFromDoc,
   looksLikePartNumber,
   partToSampleFields,
   type MasterPart,
@@ -147,6 +148,7 @@ import {
   normalizeRefName,
 } from './lib/resolve'
 import { isFullBleedBorder } from './lib/reflowLabel'
+import { rotateLabelOrientation } from './lib/applyStock'
 import {
   can,
   effectiveSession,
@@ -167,6 +169,7 @@ import {
 } from './lib/relay'
 import { EnterprisePanel } from './components/EnterprisePanel'
 import { LoginGate } from './components/LoginGate'
+import { ReportBugButton } from './components/ReportBugDialog'
 import './App.css'
 
 const ZOOM_MIN = 0.5
@@ -2799,11 +2802,22 @@ export default function App() {
             {doc.name}
           </span>
           <span className="doc-chip muted">
-            {doc.size.w.toFixed(1)}×{doc.size.h.toFixed(1)} mm · {doc.dpi} DPI
+            {doc.size.w.toFixed(1)}×{doc.size.h.toFixed(1)} mm ·{' '}
+            {doc.size.w >= doc.size.h ? 'landscape' : 'portrait'} · {doc.dpi} DPI
           </span>
         </div>
 
         <div className="topbar-actions">
+          <ReportBugButton
+            context={{
+              user: sessionRaw?.name,
+              role: sessionRaw?.role,
+              templateName: doc.name,
+              templateId: activeSource?.templateId ?? undefined,
+              part: extractPartNumberFromDoc(doc) || undefined,
+            }}
+            onStatus={setStatus}
+          />
           {isLockEnabled() && sessionRaw && (
             <div className="topbar-session">
               <span
@@ -3148,6 +3162,19 @@ export default function App() {
             onAlign={alignSelection}
             onToggleSnap={() => setSnapOn((v) => !v)}
             onToggleGrid={() => setGridOn((v) => !v)}
+            isLandscape={doc.size.w > doc.size.h}
+            onRotateOrientation={() => {
+              if (!can(session, 'design')) {
+                setStatus('Sign in as admin to change label orientation')
+                return
+              }
+              replaceDoc(rotateLabelOrientation(doc))
+              setStatus(
+                doc.size.w > doc.size.h
+                  ? 'Rotated to portrait (swap W ↔ H)'
+                  : 'Rotated to landscape (swap W ↔ H)',
+              )
+            }}
           />
           )}
           {leftTab === 'data' && !can(session, 'design') && (
@@ -3194,9 +3221,7 @@ export default function App() {
               }
               zoom={zoom}
               onEffectiveZoom={setEffectiveZoom}
-              editable={
-                can(session, 'design') && activeSource?.mode !== 'readonly'
-              }
+              editable={can(session, 'design')}
               onSelect={selectElement}
               onMarqueeSelect={selectElementsInBox}
               onEditFocus={requestEditFocus}

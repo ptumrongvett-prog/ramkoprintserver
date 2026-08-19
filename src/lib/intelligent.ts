@@ -24,6 +24,18 @@ export function evaluateVisibility(
 }
 
 export function isElementVisible(el: LabelElement, data: DataRow): boolean {
+  if (el.hideOnPrint) return false
+  return evaluateVisibility(el.visibleWhen, data)
+}
+
+/**
+ * Canvas / designer visibility — print-hidden objects stay on screen (dimmed)
+ * so operators can still edit them; only data rules hide them here.
+ */
+export function isElementVisibleOnCanvas(
+  el: LabelElement,
+  data: DataRow,
+): boolean {
   return evaluateVisibility(el.visibleWhen, data)
 }
 

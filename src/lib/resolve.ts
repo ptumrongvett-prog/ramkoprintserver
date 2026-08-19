@@ -104,11 +104,17 @@ export function resolveElementPlainContent(
   }
 }
 
-const REF_TOKEN = /\[([^\]]+)\]/g
+/**
+ * Named-object tokens like `[PT_NUMBER]` / `[JT]`.
+ * Must start with a letter so ISO/ANSI QR prefixes such as `[)>` stay literal
+ * (otherwise `[)>*06*P[PT_NUMBER]` ate everything through the first `]`).
+ */
+const REF_TOKEN = /\[([A-Za-z][A-Za-z0-9_]*)\]/g
 
 /**
  * Expand `[TEXT1]:[TEXT2]…` using named objects, then `{{fields}}`.
  * Example: `[PT_NUMBER]:[CODE1][JULIANDATE][RUNNINGNO]-[LOTNUMBER]`
+ * Literal brackets that are not object names (e.g. `[)>`) are left unchanged.
  * Pass `stripWhitespace` for QR / 2D codes only — linear barcodes may need spaces.
  */
 export function resolvePayload(
@@ -119,9 +125,10 @@ export function resolvePayload(
 ): string {
   let s = template
   if (doc && s.includes('[')) {
-    s = s.replace(REF_TOKEN, (_m, name: string) => {
+    s = s.replace(REF_TOKEN, (match, name: string) => {
       const el = findElementByRefName(doc, name)
-      return el ? resolveElementPlainContent(el, data) : ''
+      // Unknown name → leave the token as typed (avoids eating ISO headers).
+      return el ? resolveElementPlainContent(el, data) : match
     })
   }
   const out = resolveTemplate(s, data)

@@ -38,6 +38,10 @@ type Props = {
   onAlign?: (mode: AlignMode) => void
   onToggleSnap: () => void
   onToggleGrid: () => void
+  /** Swap W↔H and rotate objects (portrait ↔ landscape). */
+  onRotateOrientation?: () => void
+  /** Current label is wider than tall. */
+  isLandscape?: boolean
 }
 
 /** Single canvas chrome — barcode-first, always editable. */
@@ -72,6 +76,8 @@ export function CanvasToolbar({
   onAlign,
   onToggleSnap,
   onToggleGrid,
+  onRotateOrientation,
+  isLandscape = false,
 }: Props) {
   return (
     <div
@@ -189,6 +195,16 @@ export function CanvasToolbar({
             +
           </button>
         </div>
+        {onRotateOrientation && (
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={onRotateOrientation}
+            title="Swap width ↔ height and rotate objects (portrait ↔ landscape)"
+          >
+            {isLandscape ? '↕ Portrait' : '↔ Landscape'}
+          </button>
+        )}
         {!compact && (
           <>
             <button

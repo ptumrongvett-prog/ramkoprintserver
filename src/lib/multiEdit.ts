@@ -28,6 +28,7 @@ const PROP_TYPES: Record<string, ElementType[]> = {
   rotation: ALL_TYPES,
   refName: ALL_TYPES,
   visibleWhen: ALL_TYPES,
+  hideOnPrint: ALL_TYPES,
 
   value: ['text', 'barcode', 'rfid'],
   fontFamily: ['text', 'datetime', 'barcode'],

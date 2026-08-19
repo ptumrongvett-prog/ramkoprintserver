@@ -25,13 +25,8 @@ import type {
 } from '../types/label'
 import { snapPatch } from '../lib/align'
 import { resolveDateTime } from '../lib/datetime'
-import { isElementVisible } from '../lib/intelligent'
-import {
-  geometryAfterScale,
-  textGlyphBox,
-  type TextLikeElement,
-} from '../lib/elementGeometry'
-import { clampElementToLabel } from '../lib/reflowLabel'
+import { isElementVisibleOnCanvas } from '../lib/intelligent'
+import { geometryAfterScale, textGlyphBox, type TextLikeElement } from '../lib/elementGeometry'
 import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
 import { resolveBarcodePayload, resolveElementPlainContent, resolveTemplate } from '../lib/resolve'
 import { tokenColor } from '../lib/theme'
@@ -39,7 +34,8 @@ import { isSquareBarcodeSymbology } from '../lib/barcode'
 import { MIN_CROP_MM } from '../lib/cropImage'
 import { BarcodeImage } from './BarcodeImage'
 
-const STAGE_PAD = 20
+/** Minimum empty margin around the white stock so off-label objects stay clickable. */
+const STAGE_MARGIN_MM = 6
 /** Screen pixels before a click becomes a marquee (keeps click-to-deselect crisp). */
 const MARQUEE_MIN_PX = 4
 const MARQUEE_HINT_KEY = 'ramko-marquee-hint-seen'
@@ -132,6 +128,32 @@ function elementAabb(
   }
 }
 
+/** Grow stage padding so every object (including past the stock edge) stays visible. */
+function computeStagePadsMm(doc: LabelDocument): {
+  left: number
+  top: number
+  right: number
+  bottom: number
+} {
+  let minX = 0
+  let minY = 0
+  let maxX = doc.size.w
+  let maxY = doc.size.h
+  for (const el of doc.elements) {
+    const b = elementAabb(el)
+    minX = Math.min(minX, b.x0)
+    minY = Math.min(minY, b.y0)
+    maxX = Math.max(maxX, b.x1)
+    maxY = Math.max(maxY, b.y1)
+  }
+  return {
+    left: Math.max(STAGE_MARGIN_MM, STAGE_MARGIN_MM - minX),
+    top: Math.max(STAGE_MARGIN_MM, STAGE_MARGIN_MM - minY),
+    right: Math.max(STAGE_MARGIN_MM, maxX - doc.size.w + STAGE_MARGIN_MM),
+    bottom: Math.max(STAGE_MARGIN_MM, maxY - doc.size.h + STAGE_MARGIN_MM),
+  }
+}
+
 function aabbIntersectsBox(
   a: { x0: number; y0: number; x1: number; y1: number },
   b: { x0: number; y0: number; x1: number; y1: number },
@@ -168,6 +190,8 @@ function InlineEditor({
   z,
   stageW,
   stageH,
+  padLeftPx,
+  padTopPx,
   onChange,
   onChangeType,
   onDelete,
@@ -178,6 +202,8 @@ function InlineEditor({
   z: number
   stageW: number
   stageH: number
+  padLeftPx: number
+  padTopPx: number
   onChange: (patch: Partial<LabelElement>) => void
   onChangeType?: () => void
   onDelete?: () => void
@@ -198,9 +224,9 @@ function InlineEditor({
 
   const isBarcode = element.type === 'barcode'
   const width = Math.min(Math.max(210, mmToPx(element.w) * z), stageW)
-  const elLeft = (STAGE_PAD + mmToPx(element.x)) * z
-  const elTop = (STAGE_PAD + mmToPx(element.y)) * z
-  const elBottom = (STAGE_PAD + mmToPx(element.y + element.h)) * z
+  const elLeft = (padLeftPx + mmToPx(element.x)) * z
+  const elTop = (padTopPx + mmToPx(element.y)) * z
+  const elBottom = (padTopPx + mmToPx(element.y + element.h)) * z
   const editorH = isBarcode ? 96 : 108
   let top = elBottom + 8
   if (top + editorH > stageH) top = Math.max(4, elTop - editorH - 8)
@@ -635,10 +661,18 @@ function MmRulers({
   widthMm,
   heightMm,
   zoom,
+  padLeftPx,
+  padTopPx,
+  padRightPx,
+  padBottomPx,
 }: {
   widthMm: number
   heightMm: number
   zoom: number
+  padLeftPx: number
+  padTopPx: number
+  padRightPx: number
+  padBottomPx: number
 }) {
   const labelW = mmToPx(widthMm) * zoom
   const labelH = mmToPx(heightMm) * zoom
@@ -647,7 +681,7 @@ function MmRulers({
   const topTicks: ReactNode[] = []
   const leftTicks: ReactNode[] = []
   for (let mm = 0; mm <= Math.ceil(widthMm); mm++) {
-    const x = STAGE_PAD * zoom + mm * pxPerMm
+    const x = padLeftPx * zoom + mm * pxPerMm
     const major = mm % 10 === 0
     topTicks.push(
       <div
@@ -660,7 +694,7 @@ function MmRulers({
     )
   }
   for (let mm = 0; mm <= Math.ceil(heightMm); mm++) {
-    const y = STAGE_PAD * zoom + mm * pxPerMm
+    const y = padTopPx * zoom + mm * pxPerMm
     const major = mm % 10 === 0
     leftTicks.push(
       <div
@@ -678,14 +712,14 @@ function MmRulers({
       <div className="ruler-corner" aria-hidden />
       <div
         className="ruler ruler-top"
-        style={{ width: labelW + STAGE_PAD * zoom * 2 }}
+        style={{ width: labelW + (padLeftPx + padRightPx) * zoom }}
         aria-hidden
       >
         {topTicks}
       </div>
       <div
         className="ruler ruler-left"
-        style={{ height: labelH + STAGE_PAD * zoom * 2 }}
+        style={{ height: labelH + (padTopPx + padBottomPx) * zoom }}
         aria-hidden
       >
         {leftTicks}
@@ -777,10 +811,15 @@ export function LabelCanvas({
   const accentFill = tokenColor('--color-accent-subtle', 'rgba(208,208,208,0.12)')
   const selectedId = selectedIds[selectedIds.length - 1] ?? null
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const padsMm = useMemo(() => computeStagePadsMm(doc), [doc])
+  const padLeftPx = mmToPx(padsMm.left)
+  const padTopPx = mmToPx(padsMm.top)
+  const padRightPx = mmToPx(padsMm.right)
+  const padBottomPx = mmToPx(padsMm.bottom)
   const width = mmToPx(doc.size.w)
   const height = mmToPx(doc.size.h)
-  const baseStageW = width + STAGE_PAD * 2
-  const baseStageH = height + STAGE_PAD * 2
+  const baseStageW = width + padLeftPx + padRightPx
+  const baseStageH = height + padTopPx + padBottomPx
 
   // Drop the overlay when the selection leaves that object.
   useEffect(() => {
@@ -1117,8 +1156,8 @@ export function LabelCanvas({
     const stage = stageRef.current
     if (!stage) return { xMm: doc.size.w / 2, yMm: doc.size.h / 2 }
     const rect = stage.container().getBoundingClientRect()
-    const xPx = (clientX - rect.left) / z - STAGE_PAD
-    const yPx = (clientY - rect.top) / z - STAGE_PAD
+    const xPx = (clientX - rect.left) / z - padLeftPx
+    const yPx = (clientY - rect.top) / z - padTopPx
     return {
       xMm: xPx / SCREEN_PX_PER_MM,
       yMm: yPx / SCREEN_PX_PER_MM,
@@ -1360,45 +1399,14 @@ export function LabelCanvas({
   }
 
   /**
-   * Visual footprint for clamp. Text wrap boxes are often wider than the
-   * glyphs — clamp by what you see so a tall label can still move freely.
+   * Keep designer free to place past the stock edge (off-label objects stay
+   * selectable). Print still uses the white stock bounds.
    */
-  function positionFootprint(el: LabelElement): { w: number; h: number } {
-    if (el.type === 'text' || el.type === 'datetime') {
-      const box = textGlyphBox(el, displayText(el), {
-        labelWidthMm: doc.size.w,
-      })
-      return {
-        w: Math.max(2, box.frameW),
-        h: Math.max(2, box.frameH),
-      }
-    }
-    return { w: el.w, h: el.h }
-  }
-
-  /** Snap x/y/w/h so nothing ends past the white label stock. */
   function containedPatch(
-    id: string,
+    _id: string,
     patch: Partial<LabelElement>,
   ): Partial<LabelElement> {
-    const el = doc.elements.find((e) => e.id === id)
-    if (!el) return patch
-    const merged = { ...el, ...patch } as LabelElement
-    const clamped = clampElementToLabel(merged, doc.size, 0, {
-      positionFootprint: positionFootprint(merged),
-    })
-    const next: Partial<LabelElement> = { ...patch }
-    if (typeof patch.x === 'number' || typeof patch.y === 'number') {
-      next.x = clamped.x
-      next.y = clamped.y
-    }
-    if (typeof patch.w === 'number' || typeof patch.h === 'number') {
-      next.w = clamped.w
-      next.h = clamped.h
-      if (typeof patch.x !== 'number') next.x = clamped.x
-      if (typeof patch.y !== 'number') next.y = clamped.y
-    }
-    return next
+    return patch
   }
 
   function applyPos(id: string, e: Konva.KonvaEventObject<DragEvent>) {
@@ -1553,7 +1561,15 @@ export function LabelCanvas({
     <div className="canvas-wrap" ref={wrapRef}>
       <div className={`canvas-stage-frame ${showRulers ? 'with-rulers' : ''}`}>
         {showRulers && (
-          <MmRulers widthMm={doc.size.w} heightMm={doc.size.h} zoom={z} />
+          <MmRulers
+            widthMm={doc.size.w}
+            heightMm={doc.size.h}
+            zoom={z}
+            padLeftPx={padLeftPx}
+            padTopPx={padTopPx}
+            padRightPx={padRightPx}
+            padBottomPx={padBottomPx}
+          />
         )}
         <div className="canvas-stage-scroll">
           <Stage
@@ -1576,7 +1592,22 @@ export function LabelCanvas({
               handleContextMenu(e, null)
             }}
           >
-            <Layer x={STAGE_PAD} y={STAGE_PAD}>
+            <Layer x={padLeftPx} y={padTopPx} listening={drag}>
+              {/* Underlay: marquee / empty-canvas hits only when no object is on top. */}
+              {editable && (
+                <Rect
+                  x={-padLeftPx}
+                  y={-padTopPx}
+                  width={width + padLeftPx + padRightPx}
+                  height={height + padTopPx + padBottomPx}
+                  fill="rgba(0,0,0,0.001)"
+                  listening
+                  onMouseDown={beginMarquee}
+                  onContextMenu={(e) => handleContextMenu(e, null)}
+                />
+              )}
+            </Layer>
+            <Layer x={padLeftPx} y={padTopPx}>
               <Rect
                 x={0}
                 y={0}
@@ -1588,43 +1619,29 @@ export function LabelCanvas({
                 shadowOffsetY={4}
                 listening={false}
               />
+              {/* Stock edge — printable area; objects may sit outside and stay selectable. */}
+              <Rect
+                x={0}
+                y={0}
+                width={width}
+                height={height}
+                stroke="#94a3b8"
+                strokeWidth={1 / z}
+                dash={[5 / z, 4 / z]}
+                listening={false}
+                perfectDrawEnabled={false}
+              />
 
-              {/* Clip ink to the label stock — drag may preview outside, drop snaps in. */}
-              <Group
-                clipX={0}
-                clipY={0}
-                clipWidth={width}
-                clipHeight={height}
-              >
               {showGrid && (
                 <GridLines widthMm={doc.size.w} heightMm={doc.size.h} stepMm={1} />
               )}
 
-              {editable && (
-                <Rect
-                  x={0}
-                  y={0}
-                  width={width}
-                  height={height}
-                  fill="rgba(0,0,0,0.001)"
-                  listening
-                  onMouseDown={beginMarquee}
-                  onContextMenu={(e) => handleContextMenu(e, null)}
-                  onMouseEnter={(e) => {
-                    if (marqueeDrag.current?.active) return
-                    const c = e.target.getStage()?.container()
-                    if (c) c.style.cursor = 'crosshair'
-                  }}
-                  onMouseLeave={(e) => {
-                    if (marqueeDrag.current) return
-                    const c = e.target.getStage()?.container()
-                    if (c) c.style.cursor = ''
-                  }}
-                />
-              )}
-
               {orderedElements.map((el) => {
-                const opacity = isElementVisible(el, previewData) ? 1 : 0.35
+                const opacity = isElementVisibleOnCanvas(el, previewData)
+                  ? el.hideOnPrint
+                    ? 0.4
+                    : 1
+                  : 0.35
                 if (el.type === 'text' || el.type === 'datetime') {
                   const display = displayText(el)
                   const isSel = selectedSet.has(el.id)
@@ -1961,7 +1978,6 @@ export function LabelCanvas({
 
                 return null
               })}
-              </Group>
 
               {marqueeMm && (
                 <Rect
@@ -2044,6 +2060,8 @@ export function LabelCanvas({
               z={z}
               stageW={stageW}
               stageH={stageH}
+              padLeftPx={padLeftPx}
+              padTopPx={padTopPx}
               onChange={(patch) => onUpdateElement(inlineTarget.id, patch)}
               onChangeType={
                 inlineTarget.type === 'barcode'

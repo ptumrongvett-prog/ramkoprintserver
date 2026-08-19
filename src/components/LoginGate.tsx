@@ -14,6 +14,7 @@ import { appendAudit } from '../lib/audit'
 import { beginSsoLogin, loadSsoConfig, pushAuditEntryOptional } from '../lib/auditSync'
 import { pruneDisposableLocalStorage } from '../lib/localStorageSafe'
 import { stationName } from '../lib/relay'
+import { ReportBugButton } from './ReportBugDialog'
 
 type Props = {
   onLoggedIn: (session: AccessSession) => void
@@ -219,6 +220,12 @@ export function LoginGate({ onLoggedIn }: Props) {
             User guide (English / Español)
           </a>
         </p>
+        <div className="login-report-bug">
+          <ReportBugButton
+            variant="login"
+            context={{ user: name || 'sign-in', role: 'viewer' }}
+          />
+        </div>
         {/quota|storage is full/i.test(error) && (
           <button
             type="button"

@@ -175,8 +175,15 @@ export const LABEL_TEMPLATES: LabelTemplate[] = [
   {
     id: 'blank-4x6',
     name: 'Blank 4×6',
-    blurb: 'Empty shipping size',
+    blurb: 'Empty shipping size (portrait)',
     stockId: '4x6',
     build: () => blankOnStock('4x6', 'Blank 4×6'),
+  },
+  {
+    id: 'blank-6x4',
+    name: 'Blank 6×4',
+    blurb: 'Empty shipping size (landscape)',
+    stockId: '6x4',
+    build: () => blankOnStock('6x4', 'Blank 6×4'),
   },
 ]

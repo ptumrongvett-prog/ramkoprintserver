@@ -40,5 +40,12 @@ service cloud.firestore {
       allow create: if true;
       allow update, delete: if false;
     }
+
+    // Floor “Report bug” submissions — append-only; Govern → Bugs reads.
+    match /bugReports/{id} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if false;
+    }
   }
 }
