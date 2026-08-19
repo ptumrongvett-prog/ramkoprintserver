@@ -5,6 +5,9 @@
  * auto-save after print) and cloud serials. No ask/allow gate.
  *
  * Keep the helpers so Govern tooling can re-enable later if needed.
+ *
+ * Print history for “who printed” lives in `cloudPrintEvents.ts` →
+ * collection `printEvents` (Govern → Today).
  */
 import {
   doc,
@@ -13,17 +16,16 @@ import {
   runTransaction,
   setDoc,
   deleteDoc,
-  collection,
   serverTimestamp,
   type Firestore,
 } from 'firebase/firestore'
 import { getDb } from './firebaseApp'
+import { recordCloudPrintEvent } from './cloudPrintEvents'
 
 /** Shop uses FS01 + cloud serials — no exclusive print permission gate. */
 export const PRINT_LOCK_ENABLED = false
 
 const LOCKS = 'templatePrintLocks'
-const EVENTS = 'printEvents'
 
 /** Stale lock reclaim window — short so a crashed tab frees the template. */
 export const PRINT_LOCK_LEASE_MS = 3 * 60 * 1000
@@ -651,27 +653,24 @@ export async function fetchTemplatePrintLock(
   return readLockData(id, snap.data() as Record<string, unknown>)
 }
 
-/** Append-only shared record of labels printed. */
+/** @deprecated Prefer recordCloudPrintEvent — kept for older call sites. */
 export async function recordPrintEvent(
   event: PrintEventRecord,
   db: Firestore = getDb(),
 ): Promise<void> {
-  const templateId = String(event.templateId || '').trim()
-  if (!templateId) return
-  const ref = doc(collection(db, EVENTS))
-  await setDoc(ref, {
-    templateId,
-    templateName: String(event.templateName || '').slice(0, 120),
-    station: String(event.station || '').slice(0, 80),
-    user: String(event.user || '').slice(0, 80),
-    copies: Math.max(0, Math.floor(Number(event.copies) || 0)),
-    method: String(event.method || '').slice(0, 40),
-    success: Boolean(event.success),
-    serials: Array.isArray(event.serials)
-      ? event.serials.map(String).slice(0, 500)
-      : [],
-    note: event.note ? String(event.note).slice(0, 240) : '',
-    at: serverTimestamp(),
-    atIso: new Date().toISOString(),
-  })
+  await recordCloudPrintEvent(
+    {
+      templateId: event.templateId,
+      templateName: event.templateName,
+      station: event.station,
+      user: event.user,
+      copies: event.copies,
+      method: event.method,
+      success: event.success,
+      action: 'print',
+      serials: event.serials,
+      note: event.note,
+    },
+    db,
+  )
 }

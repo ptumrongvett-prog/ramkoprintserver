@@ -74,6 +74,10 @@ import {
   type TodayPrintSummary,
 } from '../lib/printDashboard'
 import {
+  fetchCloudPrintEventsSince,
+  summarizeCloudPrintEvents,
+} from '../lib/cloudPrintEvents'
+import {
   loadAutomationRules,
   matchingRules,
   newRule,
@@ -433,7 +437,7 @@ export function EnterprisePanel({
     filterSince,
   ])
 
-  /** Today dashboard — pull today’s print/reprint events from master (or local cache). */
+  /** Today dashboard — prefer Firestore printEvents (plant-wide), then relay, then local. */
   useEffect(() => {
     if (view !== 'today') return
     let cancelled = false
@@ -444,6 +448,15 @@ export function EnterprisePanel({
       setTodayErr('')
       const since = startOfLocalDayIso()
       try {
+        const cloud = await fetchCloudPrintEventsSince(since, { limit: 2000 })
+        if (cancelled) return
+        if (cloud.length > 0) {
+          setTodaySummary(summarizeCloudPrintEvents(cloud))
+          setTodayAt(new Date().toISOString())
+          setTodayErr('')
+          return
+        }
+        // Empty cloud: still try relay research for older stations / migration.
         if (canResearch && masterKind === 'linked') {
           const page = await fetchResearchAudit({
             since,
@@ -459,29 +472,51 @@ export function EnterprisePanel({
             bytes: Number(page.bytes) || 0,
             limitBytes: Number(page.limitBytes) || 0,
           })
+          setTodayErr(
+            page.entries?.length
+              ? ''
+              : 'No cloud prints yet today — showing master research log (empty or older).',
+          )
         } else {
-          // Fallback: this browser’s recent local audit only.
           if (cancelled) return
           setTodaySummary(summarizeTodayPrints(loadAuditLog()))
           setTodayAt(new Date().toISOString())
-          if (masterKind !== 'linked') {
-            setTodayErr(
-              'Master not linked — showing this station’s recent prints only.',
-            )
-          } else if (!canResearch) {
-            setTodayErr(
-              'Admin research access required for the full plant total. Showing this station only.',
-            )
-          }
+          setTodayErr(
+            'No Firestore prints yet today — showing this station’s recent log. Print once to populate the cloud.',
+          )
         }
       } catch (err: unknown) {
         if (cancelled) return
-        setTodaySummary(summarizeTodayPrints(loadAuditLog()))
-        setTodayErr(
-          err instanceof Error
-            ? `${err.message} — showing this station’s recent prints only.`
-            : 'Could not reach master — showing this station only.',
-        )
+        try {
+          if (canResearch && masterKind === 'linked') {
+            const page = await fetchResearchAudit({
+              since,
+              limit: 2000,
+              offset: 0,
+            })
+            if (cancelled) return
+            setTodaySummary(summarizeTodayPrints(page.entries || []))
+            setTodayErr(
+              err instanceof Error
+                ? `Cloud unavailable (${err.message}) — showing master research log.`
+                : 'Cloud unavailable — showing master research log.',
+            )
+          } else {
+            setTodaySummary(summarizeTodayPrints(loadAuditLog()))
+            setTodayErr(
+              err instanceof Error
+                ? `Cloud unavailable (${err.message}) — showing this station only.`
+                : 'Cloud unavailable — showing this station only.',
+            )
+          }
+        } catch {
+          setTodaySummary(summarizeTodayPrints(loadAuditLog()))
+          setTodayErr(
+            err instanceof Error
+              ? `${err.message} — showing this station’s recent prints only.`
+              : 'Could not load Today — showing this station only.',
+          )
+        }
         setTodayAt(new Date().toISOString())
       } finally {
         if (!cancelled) setTodayLoading(false)
@@ -1118,22 +1153,36 @@ export function EnterprisePanel({
                 const since = startOfLocalDayIso()
                 const run = async () => {
                   try {
-                    if (canResearch && masterKind === 'linked') {
+                    const cloud = await fetchCloudPrintEventsSince(since, {
+                      limit: 2000,
+                    })
+                    if (cloud.length > 0) {
+                      setTodaySummary(summarizeCloudPrintEvents(cloud))
+                      setTodayErr('')
+                    } else if (canResearch && masterKind === 'linked') {
                       const page = await fetchResearchAudit({
                         since,
                         limit: 2000,
                       })
                       setTodaySummary(summarizeTodayPrints(page.entries || []))
-                      setTodayErr('')
+                      setTodayErr(
+                        'No cloud prints yet today — showing master research log.',
+                      )
                     } else {
                       setTodaySummary(summarizeTodayPrints(loadAuditLog()))
+                      setTodayErr(
+                        'No Firestore prints yet today — showing this station’s recent log.',
+                      )
                     }
                     setTodayAt(new Date().toISOString())
                   } catch (err: unknown) {
                     setTodaySummary(summarizeTodayPrints(loadAuditLog()))
                     setTodayErr(
-                      err instanceof Error ? err.message : 'Refresh failed',
+                      err instanceof Error
+                        ? `${err.message} — showing this station only.`
+                        : 'Refresh failed — showing this station only.',
                     )
+                    setTodayAt(new Date().toISOString())
                   } finally {
                     setTodayLoading(false)
                   }
@@ -1146,7 +1195,8 @@ export function EnterprisePanel({
           </div>
           <p className="section-lead">
             Who printed how many labels today (successful jobs). Counts come
-            from the master research audit when linked.
+            from Firestore <code>printEvents</code> (cloud) — every station
+            shares the same total.
           </p>
           {todayErr && (
             <p className="hint" role="status">

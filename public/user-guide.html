@@ -171,19 +171,19 @@
           <thead>
             <tr>
               <th>Login</th>
-              <th>Seed password</th>
+              <th>Password</th>
               <th>Access</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><strong>admin</strong></td>
-              <td>ask your admin</td>
+              <td>from your supervisor</td>
               <td><strong>Design</strong>, print, Govern, Parts DB</td>
             </tr>
             <tr>
               <td><strong>user</strong></td>
-              <td><code>user</code></td>
+              <td>from your supervisor</td>
               <td><strong>Print only</strong> (no label editing)</td>
             </tr>
           </tbody>
@@ -202,7 +202,7 @@
         <h3>2. Floor operator — print (user)</h3>
         <ol>
           <li>Open the plant app URL</li>
-          <li>Sign in as <strong>user</strong> / password <code>user</code></li>
+          <li>Sign in as <strong>user</strong> with the floor password from your supervisor</li>
           <li><strong>Labels</strong> → open the template</li>
           <li><strong>Data &amp; Print</strong> → fill the prompts</li>
           <li>
@@ -215,13 +215,52 @@
               </li>
             </ul>
           </li>
-          <li>Choose the printer</li>
+          <li>
+            Choose the <strong>printer</strong> for your building (see table below)
+          </li>
           <li>Click <strong>Print</strong></li>
           <li>
             Enter your <strong>Employee ID</strong> when asked (name is looked up
             and logged)
           </li>
         </ol>
+
+        <h3>2b. Plant printers (choose the right one)</h3>
+        <p class="muted">
+          All use port <code>9100</code>. Pick the printer nearest your station —
+          wrong IP sends labels to another building.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Printer name</th>
+              <th>IP</th>
+              <th>Location</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>INJTrainer2</strong></td>
+              <td><code>10.6.0.22</code></td>
+              <td>Main building</td>
+            </tr>
+            <tr>
+              <td><strong>INJTrainer1</strong></td>
+              <td><code>10.6.0.26</code></td>
+              <td>Main building</td>
+            </tr>
+            <tr>
+              <td><strong>INWTrainer</strong></td>
+              <td><code>10.6.0.29</code></td>
+              <td>West building</td>
+            </tr>
+            <tr>
+              <td><strong>SHP</strong></td>
+              <td><code>10.6.0.31</code></td>
+              <td>Shipping</td>
+            </tr>
+          </tbody>
+        </table>
         <div class="note">
           <strong>Empty Part list:</strong> press <strong>Load parts</strong>.
           Relay (<code>:17777</code>) and UI (<code>:1420</code>) must be running.
@@ -295,9 +334,10 @@
 
         <h3>6. Employee ID</h3>
         <p>
-          Every print asks for <strong>Employee ID</strong>. That ID (and looked-up
-          name) is what PrintTrace / Today uses for accountability. Shared login
-          <strong>user</strong> is not the person.
+          Every print asks for a <strong>valid Employee ID</strong> from the
+          Ramko employee list. Blank or unknown IDs <strong>block printing</strong>.
+          That ID (and looked-up name) is what PrintTrace / Today uses for
+          accountability. Shared login <strong>user</strong> is not the person.
         </p>
 
         <h3>7. Do not</h3>
@@ -378,19 +418,19 @@
           <thead>
             <tr>
               <th>Usuario</th>
-              <th>Contraseña (seed)</th>
+              <th>Contraseña</th>
               <th>Acceso</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><strong>admin</strong></td>
-              <td>pedir al administrador</td>
+              <td>pedir al supervisor</td>
               <td><strong>Diseño</strong>, impresión, Govern, Parts</td>
             </tr>
             <tr>
               <td><strong>user</strong></td>
-              <td><code>user</code></td>
+              <td>pedir al supervisor</td>
               <td><strong>Solo impresión</strong> (sin editar etiquetas)</td>
             </tr>
           </tbody>
@@ -413,7 +453,8 @@
         <ol>
           <li>Abrir la URL de la planta</li>
           <li>
-            Entrar como <strong>user</strong> / contraseña <code>user</code>
+            Entrar como <strong>user</strong> con la contraseña de piso del
+            supervisor
           </li>
           <li><strong>Labels</strong> → abrir la plantilla</li>
           <li><strong>Data &amp; Print</strong> → completar los campos</li>
@@ -427,13 +468,52 @@
               </li>
             </ul>
           </li>
-          <li>Elegir la impresora</li>
+          <li>
+            Elegir la <strong>impresora</strong> de su edificio (ver tabla abajo)
+          </li>
           <li>Pulsar <strong>Print</strong></li>
           <li>
             Ingresar el <strong>Employee ID</strong> cuando se pida (se busca el
             nombre y se registra)
           </li>
         </ol>
+
+        <h3>2b. Impresoras de planta (elegir la correcta)</h3>
+        <p class="muted">
+          Todas usan el puerto <code>9100</code>. Elija la impresora más cercana
+          a su estación — una IP incorrecta envía etiquetas a otro edificio.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Nombre</th>
+              <th>IP</th>
+              <th>Ubicación</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>INJTrainer2</strong></td>
+              <td><code>10.6.0.22</code></td>
+              <td>Edificio Main</td>
+            </tr>
+            <tr>
+              <td><strong>INJTrainer1</strong></td>
+              <td><code>10.6.0.26</code></td>
+              <td>Edificio Main</td>
+            </tr>
+            <tr>
+              <td><strong>INWTrainer</strong></td>
+              <td><code>10.6.0.29</code></td>
+              <td>Edificio West</td>
+            </tr>
+            <tr>
+              <td><strong>SHP</strong></td>
+              <td><code>10.6.0.31</code></td>
+              <td>Shipping</td>
+            </tr>
+          </tbody>
+        </table>
         <div class="note">
           <strong>Lista de Parts vacía:</strong> pulsar
           <strong>Load parts</strong>. Deben estar activos el relay
@@ -513,9 +593,10 @@
 
         <h3>6. ID de empleado</h3>
         <p>
-          Cada impresión pide <strong>Employee ID</strong>. Ese ID (y el nombre
-          asociado) es lo que usa PrintTrace / Today. El login compartido
-          <strong>user</strong> no identifica a la persona.
+          Cada impresión pide un <strong>Employee ID válido</strong> de la lista
+          Ramko. ID vacío o desconocido <strong>bloquea la impresión</strong>. Ese
+          ID (y el nombre asociado) es lo que usa PrintTrace / Today. El login
+          compartido <strong>user</strong> no identifica a la persona.
         </p>
 
         <h3>7. No hacer</h3>

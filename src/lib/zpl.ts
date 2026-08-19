@@ -96,10 +96,14 @@ async function zplForElement(
     const layout = layoutLabelText(el, text, { labelWidthMm: doc.size.w })
     const sizeMm = layout.fontSize
     const fontDots = Math.max(8, dots(sizeMm * scale, dpi))
-    // Pad wrap width slightly — print glyph metrics can exceed screen mm→dots.
+    // Pad wrap width — screen mm→dots + bold hinting often exceed the box by
+    // a few dots and the printer then clips the last letters (e.g. "FRM L"→"R").
     const wrapW = Math.max(
       fontDots,
-      dots(layout.wrapW * scale, dpi) + (layout.tight ? Math.ceil(fontDots * 0.15) : 2),
+      dots(layout.wrapW * scale, dpi) +
+        (layout.tight
+          ? Math.ceil(fontDots * 0.2)
+          : Math.max(8, Math.ceil(fontDots * 0.15))),
     )
     const graphic = textBoxToZplGfa({
       x: x + dots(layout.glyphX * scale, dpi),

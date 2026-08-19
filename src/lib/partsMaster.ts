@@ -257,12 +257,43 @@ export function lookupPartByNumber(
     parts.find((p) => p.part.trim().toLowerCase() === needle) ?? null
   if (exact) return exact
   const bare = normalizePartForBarcode(partNumber).toLowerCase()
-  if (!bare || bare === needle) return null
-  // Prefer the clean Part# row when the scan/gun drops a " SV" suffix.
+  if (!bare) return null
+  // Always compare on barcode form so "83470…" matches a master row that
+  // still has a " SV" (or other) status tail after a space.
   return (
     parts.find((p) => normalizePartForBarcode(p.part).toLowerCase() === bare) ??
     null
   )
+}
+
+/** Pull the Part # currently on the label (sampleData → named fields → barcode). */
+export function extractPartNumberFromDoc(doc: LabelDocument): string {
+  const fromSample = [
+    doc.sampleData.sku,
+    doc.sampleData.part,
+    doc.sampleData.pt_number,
+    doc.sampleData.part_number,
+    doc.sampleData['Part#'],
+  ]
+  for (const raw of fromSample) {
+    const n = normalizePartForBarcode(String(raw || ''))
+    if (n && looksLikePartNumber(n)) return n
+  }
+  for (const el of doc.elements) {
+    if (el.type === 'text') {
+      const ref = normRef(el.refName)
+      if (!isPartRef(ref) && !looksLikePartNumber(el.value)) continue
+      const n = normalizePartForBarcode(el.value)
+      if (n && looksLikePartNumber(n)) return n
+    }
+  }
+  for (const el of doc.elements) {
+    if (el.type !== 'barcode' || isQtyLikeValue(el.value)) continue
+    if (/\{\{/.test(el.value) || /\[/.test(el.value)) continue
+    const n = normalizePartForBarcode(el.value)
+    if (n && looksLikePartNumber(n)) return n
+  }
+  return ''
 }
 
 /** Columns the operator can push from the parts list onto the canvas. */
@@ -442,10 +473,16 @@ function normDescText(s: string): string {
 
 /** Keep a line break before "- …" when the field already wrapped that way. */
 function formatDescPreservingBreak(previous: string, next: string): string {
-  if (!previous.includes('\n')) return next
-  const m = next.match(/^(.*?)\s+(- .+)$/)
+  // Keep shop captions like "PNAME : …" / "DESC : …" on the same text object.
+  const label = previous.match(
+    /^(PNAME\s*:\s*|DESC(?:RIPTION)?\s*:\s*|DESC#\s*:\s*)/i,
+  )
+  const body = label ? next : next
+  const withLabel = label ? `${label[1]}${body}` : body
+  if (!previous.includes('\n')) return withLabel
+  const m = withLabel.match(/^(.*?)\s+(- .+)$/)
   if (m) return `${m[1]}\n${m[2]}`
-  return next
+  return withLabel
 }
 
 function makeText(

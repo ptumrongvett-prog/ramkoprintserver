@@ -119,11 +119,11 @@ import { Gs1Helper } from './Gs1Helper'
 import { ScanDialog } from './ScanDialog'
 import { PartsQuickPickMenu } from './PartsQuickPickMenu'
 import {
-  recordPrintEvent,
   setTemplatePrintLockStatus,
   PrintLockConflictError,
   PRINT_LOCK_ENABLED,
 } from '../lib/printLock'
+import { recordCloudPrintEvent } from '../lib/cloudPrintEvents'
 import { fetchShareLabelDocument } from '../lib/fs01TemplateSync'
 import {
   initialFormValues,
@@ -134,8 +134,13 @@ import {
   type PrintFormField,
 } from '../lib/printForms'
 import { PartPickerPanel } from './PartPickerPanel'
+import { lookupCachedPart } from '../lib/partsCatalog'
 import {
   DEFAULT_PART_APPLY_COLUMNS,
+  applyPartToDocument,
+  extractPartNumberFromDoc,
+  fetchMasterParts,
+  lookupPartByNumber,
   partToSampleFields,
   type MasterPart,
   type PartApplyColumn,
@@ -390,13 +395,23 @@ export function BatchPrintPanel({
     const code = codeGate.code.trim()
     if (!code) {
       setCodeGate((g) =>
-        g ? { ...g, error: 'Enter your employee ID' } : g,
+        g
+          ? {
+              ...g,
+              error: 'Employee ID required — printing is blocked without it',
+            }
+          : g,
       )
       return
     }
     setCodeGate((g) => (g ? { ...g, busy: true, error: null } : g))
     try {
       const emp = await lookupEmployee(code)
+      if (!emp.employeeNumber?.trim() || !emp.displayName?.trim()) {
+        throw new Error(
+          `Unknown employee ID “${code}” — printing blocked`,
+        )
+      }
       const op: VerifiedOperator = {
         id: emp.employeeNumber,
         name: `${emp.displayName} (#${emp.employeeNumber})`,
@@ -407,12 +422,17 @@ export function BatchPrintPanel({
       setCodeGate(null)
       waiter?.resolve(op)
     } catch (err) {
+      const raw =
+        err instanceof Error ? err.message : 'Employee lookup failed'
+      const msg = /unknown employee/i.test(raw)
+        ? `Unknown employee ID “${code}” — printing blocked`
+        : `${raw} — printing blocked`
       setCodeGate((g) =>
         g
           ? {
               ...g,
               busy: false,
-              error: err instanceof Error ? err.message : 'Lookup failed',
+              error: msg,
             }
           : g,
       )
@@ -798,14 +818,67 @@ export function BatchPrintPanel({
    * Returns a print-only snapshot — do not push layout onto the open canvas
    * (that was snapping elements after Print and felt like the label “moved”).
    */
+  /**
+   * FS01 supplies layout geometry; the open canvas supplies live field values
+   * (Part# / PNAME / barcodes). Without this, print silently reverts to a
+   * stale share file — e.g. Part 83470 (FRM L) printing as FRM R.
+   */
+  function mergeShareLayoutWithLiveData(
+    share: LabelDocument,
+    live: LabelDocument,
+  ): LabelDocument {
+    const liveById = new Map(live.elements.map((el) => [el.id, el]))
+    const elements = share.elements.map((el) => {
+      const liveEl = liveById.get(el.id)
+      if (!liveEl || liveEl.type !== el.type) return el
+      if (
+        (el.type === 'text' ||
+          el.type === 'barcode' ||
+          el.type === 'qrcode' ||
+          el.type === 'datetime') &&
+        'value' in liveEl
+      ) {
+        return { ...el, value: liveEl.value } as typeof el
+      }
+      return el
+    })
+    return {
+      ...share,
+      elements,
+      sampleData: {
+        ...(share.sampleData || {}),
+        ...(live.sampleData || {}),
+      },
+    }
+  }
+
+  async function syncPrintDocPartFromMaster(
+    printDoc: LabelDocument,
+  ): Promise<LabelDocument> {
+    const partNum = extractPartNumberFromDoc(printDoc)
+    if (!partNum) return printDoc
+    let master = lookupCachedPart(partNum)
+    if (!master) {
+      try {
+        const listed = await fetchMasterParts()
+        master = lookupPartByNumber(listed.parts, partNum)
+      } catch {
+        return printDoc
+      }
+    }
+    if (!master) return printDoc
+    return applyPartToDocument(printDoc, master)
+  }
+
   async function refreshPrintDocFromShare(
     base: LabelDocument,
   ): Promise<LabelDocument> {
     const fromShare = await fetchShareLabelDocument(base)
     if (!fromShare) return withPrinterDpi(base)
     const { stripAutoFit } = await import('../lib/textAutoFit')
-    // Printer DPI wins over whatever was saved in the .ramko.json.
-    return withPrinterDpi(stripAutoFit(fromShare))
+    // Layout from share; Part# / PNAME / barcodes from what the operator sees.
+    const merged = mergeShareLayoutWithLiveData(fromShare, base)
+    return withPrinterDpi(stripAutoFit(merged))
   }
 
   function printReadiness(): { ok: boolean; detail: string } {
@@ -915,12 +988,7 @@ export function BatchPrintPanel({
       onStatus(ready.detail)
       return
     }
-    try {
-      await requirePrintOperator()
-    } catch (err) {
-      onStatus(err instanceof Error ? err.message : 'Print cancelled')
-      return
-    }
+    // Employee ID is required inside preparePrintJob (all print paths).
     if (easyMode === 'pdf') {
       await exportPdfBatch()
       return
@@ -1401,32 +1469,35 @@ export function BatchPrintPanel({
     } catch {
       /* ledger optional */
     }
-    if (sourceTemplateId) {
-      const serials = rows
-        .map((r) => {
-          const v =
-            r.serial ??
-            r.Serial ??
-            r.SERIAL ??
-            r.barcode ??
-            r.Barcode
-          return v != null && String(v).trim() ? String(v) : ''
-        })
-        .filter(Boolean)
-      void recordPrintEvent({
-        templateId: sourceTemplateId,
-        templateName: doc.name,
-        station: relayCfg.station || stationName(),
-        user: operatorName,
-        copies,
-        method,
-        success,
-        serials,
-        note,
-      }).catch(() => {
-        /* shared ledger best-effort */
+    const serials = rows
+      .map((r) => {
+        const v =
+          r.serial ??
+          r.Serial ??
+          r.SERIAL ??
+          r.barcode ??
+          r.Barcode
+        return v != null && String(v).trim() ? String(v) : ''
       })
-    }
+      .filter(Boolean)
+    void recordCloudPrintEvent({
+      templateId: sourceTemplateId || 'ad-hoc',
+      templateName: doc.name,
+      station: relayCfg.station || stationName(),
+      user: operatorName,
+      employeeId: employeeId || undefined,
+      copies,
+      method,
+      success,
+      action: 'print',
+      serials,
+      printer: target,
+      sku: rowMeta.sku,
+      part: rowMeta.part,
+      note,
+    }).catch(() => {
+      /* cloud ledger best-effort — local audit still recorded */
+    })
     // Auto-save after real print jobs (not ZPL/TSPL downloads or failed jobs).
     if (
       success &&
@@ -1447,6 +1518,9 @@ export function BatchPrintPanel({
   function auditPrintFailure(method: string, err: unknown, copies = 0) {
     const why = err instanceof Error ? err.message : String(err)
     const target = `${host}:${port}`
+    const operatorName =
+      printOperatorRef.current?.name || effectiveSession().name
+    const employeeId = printOperatorRef.current?.id
     onAudit?.(
       'print',
       `FAILED · ${doc.name} · ${method} · ${target} · ${why}`,
@@ -1458,9 +1532,24 @@ export function BatchPrintPanel({
         port,
         printer: target,
         success: false,
+        operator: operatorName,
+        ...(employeeId ? { employeeId } : {}),
         rowsSummary: why.slice(0, 200),
       },
     )
+    void recordCloudPrintEvent({
+      templateId: sourceTemplateId || 'ad-hoc',
+      templateName: doc.name,
+      station: relayCfg.station || stationName(),
+      user: operatorName,
+      employeeId: employeeId || undefined,
+      copies,
+      method,
+      success: false,
+      action: method === 'reprint' ? 'reprint' : 'print',
+      printer: target,
+      note: why.slice(0, 240),
+    }).catch(() => null)
   }
 
   /** Preview/count only — does not advance the durable counter. */
@@ -1477,6 +1566,18 @@ export function BatchPrintPanel({
    * copies per serial (same running number printed N times).
    */
   async function preparePrintJob(): Promise<DataRow[]> {
+    // Hard gate: no employee ID / unknown ID → no print, no serial burn.
+    try {
+      await requirePrintOperator()
+    } catch (err) {
+      const why =
+        err instanceof Error ? err.message : 'Print cancelled — no employee ID'
+      throw new Error(why)
+    }
+    if (!printOperatorRef.current?.id?.trim()) {
+      throw new Error('Employee ID required — printing blocked')
+    }
+
     await beginExclusivePrint()
     // Shop source of truth for layout: the share file written after each print.
     let printDoc = await refreshPrintDocFromShare(doc)
@@ -1491,7 +1592,7 @@ export function BatchPrintPanel({
     ) {
       try {
         const live = await fetchRelayTemplate(sourceTemplateId, relayCfg)
-        printDoc = live.doc
+        printDoc = mergeShareLayoutWithLiveData(live.doc, doc)
       } catch (err) {
         const why = err instanceof Error ? err.message : 'Master unreachable'
         throw new Error(
@@ -1501,6 +1602,9 @@ export function BatchPrintPanel({
     }
 
     printDoc = withPrinterDpi(printDoc)
+    // Force PNAME / DESC to match Parts Master for the Part# on the label
+    // (prevents L/R mix-ups when the canvas or share file is stale).
+    printDoc = await syncPrintDocPartFromMaster(printDoc)
 
     const base =
       csvRows.length === 0
@@ -1830,18 +1934,19 @@ export function BatchPrintPanel({
             rowsSummary: `reprint of ${entry.id}`,
           },
         )
-        if (sourceTemplateId) {
-          void recordPrintEvent({
-            templateId: sourceTemplateId,
-            templateName: entry.labelName,
-            station: relayCfg.station || stationName(),
-            user: operatorName,
-            copies: entry.copies,
-            method: 'reprint',
-            success: true,
-            note: `reprint of ${entry.id}`,
-          }).catch(() => null)
-        }
+        void recordCloudPrintEvent({
+          templateId: sourceTemplateId || 'ad-hoc',
+          templateName: entry.labelName,
+          station: relayCfg.station || stationName(),
+          user: operatorName,
+          employeeId: printOperatorRef.current?.id,
+          copies: entry.copies,
+          method: 'tcp',
+          success: true,
+          action: 'reprint',
+          printer: target,
+          note: `reprint of ${entry.id}`,
+        }).catch(() => null)
         onStatus(`Reprinted ${entry.copies} label(s)`)
       } else {
         const saved = await saveText(entry.zpl, `reprint-${entry.id}.zpl`)
@@ -2287,8 +2392,9 @@ export function BatchPrintPanel({
           </button>
         </header>
         <p className="section-lead">
-          Enter your employee ID. We look up your name from the Ramko employee
-          list and record who printed on the shared log.
+          Enter a valid employee ID from the Ramko employee list. Printing is
+          blocked if the ID is missing or not found — your name is recorded on
+          the shared print log.
         </p>
         <label className="field-stack">
           Employee ID
@@ -3407,8 +3513,9 @@ export function BatchPrintPanel({
               </button>
             </header>
             <p className="section-lead">
-              Enter your employee ID. We look up your name from the Ramko
-              employee list and record who printed.
+              Enter a valid employee ID from the Ramko employee list. Printing
+              is blocked if the ID is missing or not found — your name is
+              recorded on the shared print log.
             </p>
             <label className="field-stack">
               Employee ID

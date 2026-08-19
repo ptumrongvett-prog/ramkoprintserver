@@ -19,18 +19,6 @@ type Props = {
   onLoggedIn: (session: AccessSession) => void
 }
 
-/** Show seed-password tip on this PC and on shop-floor LAN IPs (not public hosts). */
-function isLocalDevHost(): boolean {
-  if (typeof window === 'undefined') return false
-  const h = window.location.hostname
-  if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]') return true
-  // Private LAN — colleagues sharing npm run dev:lan
-  if (/^10\.\d+\.\d+\.\d+$/.test(h)) return true
-  if (/^192\.168\.\d+\.\d+$/.test(h)) return true
-  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(h)) return true
-  return false
-}
-
 export function LoginGate({ onLoggedIn }: Props) {
   const [name, setName] = useState('admin')
   const [pin, setPin] = useState('')
@@ -41,9 +29,6 @@ export function LoginGate({ onLoggedIn }: Props) {
   const [confirmReset, setConfirmReset] = useState(false)
   const [notice, setNotice] = useState('')
   const sso = loadSsoConfig()
-  const localDev = isLocalDevHost()
-  const adminSeed = SEED_USERS.find((u) => u.name === 'admin')
-  const userSeed = SEED_USERS.find((u) => u.name === 'user')
 
   useEffect(() => {
     void ensureSeedUsers().then(() => {
@@ -196,45 +181,9 @@ export function LoginGate({ onLoggedIn }: Props) {
           Choose <strong>admin</strong> (design / govern) or <strong>user</strong>{' '}
           (floor print). When printing, enter your <strong>employee ID</strong> on
           the print form — that is how the system records who printed. Passwords
-          stay in this browser only. Locked out? Use{' '}
-          <strong>Forgot password</strong> below to restore defaults.
+          stay in this browser only. Ask your supervisor for the password. Locked
+          out? Use <strong>Forgot password</strong> below to restore defaults.
         </p>
-        {localDev && adminSeed && (
-          <p className="login-lead" style={{ marginTop: 0 }}>
-            <strong>Local:</strong> <code>admin</code> /{' '}
-            <code>{adminSeed.pin}</code>
-            {' · '}
-            <code>user</code> / <code>{userSeed?.pin ?? 'user'}</code>
-            {' · '}
-            <button
-              type="button"
-              className="btn btn-subtle"
-              style={{ display: 'inline', padding: '0 6px', verticalAlign: 'baseline' }}
-              onClick={() => {
-                setName('admin')
-                setPin(adminSeed.pin)
-                setError('')
-                setNotice('Filled admin — click Continue')
-              }}
-            >
-              Fill admin
-            </button>
-            {' · '}
-            <button
-              type="button"
-              className="btn btn-subtle"
-              style={{ display: 'inline', padding: '0 6px', verticalAlign: 'baseline' }}
-              onClick={() => {
-                setName('user')
-                setPin(userSeed?.pin ?? 'user')
-                setError('')
-                setNotice('Filled user — click Continue')
-              }}
-            >
-              Fill user
-            </button>
-          </p>
-        )}
         <label className="field-stack">
           User
           <select
@@ -307,14 +256,11 @@ export function LoginGate({ onLoggedIn }: Props) {
                   void resetUsersToDefaults()
                     .then(() => {
                       setName('admin')
-                      const seed = SEED_USERS.find((u) => u.name === 'admin')
-                      setPin(localDev && seed ? seed.pin : '')
+                      setPin('')
                       setError('')
                       setConfirmReset(false)
                       setNotice(
-                        localDev && seed
-                          ? `Default accounts restored — admin password filled (${seed.pin}). Click Continue.`
-                          : 'Default accounts restored — sign in as admin with the team seed password.',
+                        'Default accounts restored — sign in as admin with the team password from your supervisor.',
                       )
                     })
                     .catch((err: unknown) =>

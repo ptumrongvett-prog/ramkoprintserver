@@ -164,6 +164,17 @@ export function textBoxToZplGfa(opts: TextToZplOpts): string {
           text,
           width,
         )
+  // Grow the bitmap if any line is wider than `width` — canvas clips
+  // fillText past the edge, which often eats the last letters (e.g. "FRM L"
+  // showing as a lone "R" on the printer while the screen still looks fine).
+  let paintW = width
+  for (const line of lines) {
+    const lw = Math.ceil(measureCtx.measureText(line).width)
+    if (lw + 2 > paintW) paintW = lw + 2
+  }
+  // Extra pad for bold / hinting differences between measure and paint.
+  paintW = Math.max(paintW, width) + Math.max(4, Math.ceil(fontPx * 0.12))
+
   const lineH = fontPx
   const height = Math.max(
     fontPx + 4,
@@ -172,14 +183,14 @@ export function textBoxToZplGfa(opts: TextToZplOpts): string {
   )
 
   const canvas = document.createElement('canvas')
-  canvas.width = width
+  canvas.width = paintW
   canvas.height = height
   const ctx = canvas.getContext('2d')
   if (!ctx) return ''
 
   // Transparent / white so only glyphs become black bits.
   ctx.fillStyle = '#ffffff'
-  ctx.fillRect(0, 0, width, height)
+  ctx.fillRect(0, 0, paintW, height)
   ctx.font = `${style} ${weight} ${fontPx}px ${family}`
   ctx.fillStyle = opts.color || '#000000'
   ctx.textBaseline = 'top'
@@ -187,16 +198,16 @@ export function textBoxToZplGfa(opts: TextToZplOpts): string {
 
   const tx =
     opts.align === 'center'
-      ? width / 2
+      ? paintW / 2
       : opts.align === 'right'
-        ? width
+        ? paintW
         : 0
   for (let i = 0; i < lines.length; i++) {
     const ly = i * lineH
     const line = lines[i]!
     ctx.fillText(line, tx, ly)
     if (opts.underline) {
-      const textW = Math.min(ctx.measureText(line).width, width)
+      const textW = Math.min(ctx.measureText(line).width, paintW)
       const left =
         opts.align === 'center'
           ? tx - textW / 2

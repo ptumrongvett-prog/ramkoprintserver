@@ -17,10 +17,10 @@ Repo copy of this content: keep `public/user-guide.html` in sync when you edit t
 
 ## 1. Sign-in
 
-| Login | Seed password | Access |
+| Login | Password | Access |
 |---|---|---|
-| **admin** | ask your admin | **Design**, print, Govern, Parts DB |
-| **user** | `user` | **Print only** (no label editing) |
+| **admin** | from your supervisor | **Design**, print, Govern, Parts DB |
+| **user** | from your supervisor | **Print only** (no label editing) |
 
 - Passwords stay in **this browser only**.
 - Locked out? **Forgot password — restore default accounts**.
@@ -29,18 +29,29 @@ Repo copy of this content: keep `public/user-guide.html` in sync when you edit t
 ## 2. Floor operator — print (user)
 
 1. Open **http://10.6.1.8:1420/**
-2. Sign in as **user** / password `user`
+2. Sign in as **user** with the floor password from your supervisor
 3. **Labels** → open the template
 4. **Data & Print** → fill the prompts
 5. **Part #:** click **Part…** or right-click the field → **Load parts** → search → select  
    - Rows like `1035290-00-G SV` are applied on the label/barcode as `1035290-00-G` so the scan matches the printed text
-6. Choose the printer
+6. Choose the **printer** for your building (see table below)
 7. Click **Print**
 8. Enter your **Employee ID** when asked (name is looked up and logged)
 
 **Empty Part list:** press **Load parts**. Relay (`:17777`) and UI (`:1420`) must be running. Use **Ctrl+Shift+R** if the page looks outdated.
 
 **Scan ≠ label number:** re-pick Part #, confirm text and barcode match, then reprint. Discard the old label.
+
+### 2b. Plant printers (choose the right one)
+
+All use port **9100**. Wrong IP sends labels to another building.
+
+| Printer name | IP | Location |
+|---|---|---|
+| **INJTrainer2** | `10.6.0.22` | Main building |
+| **INJTrainer1** | `10.6.0.26` | Main building |
+| **INWTrainer** | `10.6.0.29` | West building |
+| **SHP** | `10.6.0.31` | Shipping |
 
 ## 3. Admin — design & setup
 
@@ -68,7 +79,16 @@ Keep the plant PC logged in (Lock OK; do not Sign out of Windows).
 
 ## 6. Employee ID
 
-Every print asks for **Employee ID**. That ID (and looked-up name) is what PrintTrace / Today uses for accountability. Shared login **user** is not the person.
+Every print asks for a **valid Employee ID** from the Ramko employee list:
+
+1. Type your employee number
+2. App looks up the name — **unknown or blank ID blocks printing**
+3. Each print is written to **Firestore** (`printEvents`)
+4. **Govern → Today** (admin) shows who printed how many today
+
+Login **user** is only the shared floor account — not the person ID.
+
+Google Sheet PrintTrace is optional / may stay empty if `gcloud` is not on the plant PC — use **Today** instead.
 
 ## 7. Do not
 
@@ -86,7 +106,8 @@ Every print asks for **Employee ID**. That ID (and looked-up name) is what Print
 | Empty Part list | Load parts · check relay + `:1420` |
 | No printers | Connect print relay |
 | Wrong scan value | Re-pick Part # · reprint |
-| No employee ID | Enter ID at the prompt |
+| No employee ID / wrong ID | Printing blocked — enter a valid ID |
+| Unknown employee ID | Fix the number; printing stays blocked |
 
 ## 9. Roles
 
@@ -101,10 +122,10 @@ Every print asks for **Employee ID**. That ID (and looked-up name) is what Print
 
 ## 1. Inicio de sesión
 
-| Usuario | Contraseña (seed) | Acceso |
+| Usuario | Contraseña | Acceso |
 |---|---|---|
-| **admin** | pedir al administrador | **Diseño**, impresión, Govern, base de Parts |
-| **user** | `user` | **Solo impresión** (sin editar etiquetas) |
+| **admin** | pedir al supervisor | **Diseño**, impresión, Govern, base de Parts |
+| **user** | pedir al supervisor | **Solo impresión** (sin editar etiquetas) |
 
 - Las contraseñas quedan **solo en este navegador**.
 - ¿Bloqueado? **Forgot password — restore default accounts**.
@@ -113,18 +134,29 @@ Every print asks for **Employee ID**. That ID (and looked-up name) is what Print
 ## 2. Operador de piso — imprimir (user)
 
 1. Abrir **http://10.6.1.8:1420/**
-2. Entrar como **user** / contraseña `user`
+2. Entrar como **user** con la contraseña de piso del supervisor
 3. **Labels** → abrir la plantilla
 4. **Data & Print** → completar los campos
 5. **Part #:** botón **Part…** o clic derecho → **Load parts** → buscar → elegir  
    - Filas como `1035290-00-G SV` se aplican en etiqueta/código de barras como `1035290-00-G` para que el escaneo coincida con el texto
-6. Elegir la impresora
+6. Elegir la **impresora** de su edificio (ver tabla abajo)
 7. Pulsar **Print**
 8. Ingresar el **Employee ID** (ID de empleado) cuando se pida (se busca el nombre y se registra)
 
 **Lista de Parts vacía:** pulsar **Load parts**. Deben estar activos el relay (`:17777`) y la UI (`:1420`). Usar **Ctrl+Shift+R** si la página se ve antigua.
 
 **Escaneo ≠ número en la etiqueta:** volver a elegir Part #, confirmar que texto y código de barras coinciden, reimprimir. Descartar la etiqueta vieja.
+
+### 2b. Impresoras de planta (elegir la correcta)
+
+Todas usan el puerto **9100**. Una IP incorrecta envía etiquetas a otro edificio.
+
+| Nombre | IP | Ubicación |
+|---|---|---|
+| **INJTrainer2** | `10.6.0.22` | Edificio Main |
+| **INJTrainer1** | `10.6.0.26` | Edificio Main |
+| **INWTrainer** | `10.6.0.29` | Edificio West |
+| **SHP** | `10.6.0.31` | Shipping |
 
 ## 3. Admin — diseño y configuración
 
@@ -152,7 +184,13 @@ Mantener la PC de planta con sesión iniciada (se puede bloquear; no cerrar sesi
 
 ## 6. ID de empleado
 
-Cada impresión pide **Employee ID**. Ese ID (y el nombre asociado) es lo que usa PrintTrace / Today para la responsabilidad. El login compartido **user** no identifica a la persona.
+Cada impresión pide un **Employee ID válido** de la lista Ramko:
+
+1. Escriba su número de empleado
+2. La app busca el nombre — **ID vacío o desconocido bloquea la impresión**
+3. PrintTrace / Today registra **quién** imprimió
+
+El login compartido **user** no identifica a la persona.
 
 ## 7. No hacer
 
@@ -170,7 +208,8 @@ Cada impresión pide **Employee ID**. Ese ID (y el nombre asociado) es lo que us
 | Lista de Parts vacía | Load parts · revisar relay + `:1420` |
 | Sin impresoras | Conectar print relay |
 | Valor de escaneo incorrecto | Volver a elegir Part # · reimprimir |
-| Sin employee ID | Ingresar el ID en el aviso |
+| Sin employee ID / ID incorrecto | Impresión bloqueada — ingresar un ID válido |
+| Employee ID desconocido | Corregir el número; la impresión sigue bloqueada |
 
 ## 9. Roles
 
