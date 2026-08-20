@@ -26,7 +26,7 @@ import type {
 import { snapPatch } from '../lib/align'
 import { resolveDateTime } from '../lib/datetime'
 import { isElementVisibleOnCanvas } from '../lib/intelligent'
-import { geometryAfterScale, textGlyphBox, type TextLikeElement } from '../lib/elementGeometry'
+import { geometryAfterScale, layoutLabelText, textGlyphBox, type TextLikeElement } from '../lib/elementGeometry'
 import { mmToPx, SCREEN_PX_PER_MM } from '../lib/units'
 import { resolveBarcodePayload, resolveElementPlainContent, resolveTemplate } from '../lib/resolve'
 import { tokenColor } from '../lib/theme'
@@ -445,6 +445,7 @@ function DraggableTextNode({
   }, [el.x, el.y, el.rotation])
 
   const box = textGlyphBox(el, display, { labelWidthMm })
+  const layout = layoutLabelText(el, display, { labelWidthMm })
 
   return (
     <Group
@@ -487,18 +488,18 @@ function DraggableTextNode({
         strokeWidth={selected ? selectionStrokeWidth : 0}
       />
       <Text
-        x={mmToPx(box.glyphX)}
-        y={mmToPx(box.glyphY)}
-        width={box.textW === undefined ? undefined : mmToPx(box.textW)}
-        height={box.textH === undefined ? undefined : mmToPx(box.textH)}
-        wrap={box.tight ? 'none' : 'word'}
-        text={display}
-        fontSize={mmToPx(box.fontSize)}
+        x={mmToPx(layout.glyphX)}
+        y={mmToPx(layout.glyphY)}
+        width={layout.tight ? undefined : mmToPx(layout.wrapW)}
+        wrap="none"
+        lineHeight={1}
+        text={layout.lines.join('\n')}
+        fontSize={mmToPx(layout.fontSize)}
         fontFamily={el.fontFamily}
         fontStyle={textFontStyle(el.bold, el.italic)}
         textDecoration={el.underline ? 'underline' : ''}
         fill={el.color || '#0B1F1A'}
-        align={el.align || 'left'}
+        align={layout.align}
         listening={false}
       />
     </Group>

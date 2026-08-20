@@ -13,11 +13,14 @@ import { resolveBarcodePayload, resolveElementPlainContent, resolveTemplate } fr
 import { mmToDots } from './units'
 import { isSquareBarcodeSymbology, renderBarcodeDataUrl } from './barcode'
 import { collapseIdenticalRowRuns } from './printQty'
+import { renderLabelCanvas } from './exportLabel'
 import {
   dataUrlToZplGfa,
   imageElementToZpl,
   textBoxToZplGfa,
+  canvasToZplGfa,
 } from './zplImage'
+import type { PrintRotateDeg } from './printerProfile'
 
 /**
  * Fallback only — when Canvas is unavailable we use Zebra ^A0 (different look).
@@ -121,9 +124,9 @@ async function zplForElement(
       underline: el.underline,
       align: layout.align,
       color: el.color,
-      // Tight (and already-wrapped lines) must not re-wrap — that mid-splits
-      // words like QUANTIT/Y and stacks RAMKO over INJECTION on the printer.
-      rewrap: !layout.tight,
+      // layoutLabelText already wrapped — re-wrapping at dots width collapses
+      // lines (canvas shows 2 lines, printer prints 1 and clips PART DESC).
+      rewrap: false,
     })
     if (graphic) return graphic
     // No Canvas (rare) — Zebra built-in font, will not match screen fonts.
@@ -329,12 +332,39 @@ export type ZplLayoutOptions = {
   printScale?: number
   /** Identical copies — Zebra reprints the format (avoids huge payloads). */
   printQuantity?: number
+  /**
+   * Rotate the finished label for the printer only (canvas design unchanged).
+   * 90° CW = landscape design on portrait stock.
+   */
+  printRotate?: PrintRotateDeg
 }
 
 function withPrintQuantity(zpl: string, qty: number): string {
   const n = Math.max(1, Math.floor(qty))
   if (n <= 1) return zpl
   return zpl.replace(/\^XZ\s*$/m, `^PQ${n},0,1,Y\n^XZ`)
+}
+
+/** Rotate a label bitmap clockwise in 90° steps. */
+export function rotateCanvasCw(
+  src: HTMLCanvasElement,
+  deg: PrintRotateDeg,
+): HTMLCanvasElement {
+  const turns = ((Math.floor(deg / 90) % 4) + 4) % 4
+  if (turns === 0) return src
+  let cur = src
+  for (let i = 0; i < turns; i++) {
+    const next = document.createElement('canvas')
+    next.width = cur.height
+    next.height = cur.width
+    const ctx = next.getContext('2d')
+    if (!ctx) return cur
+    ctx.translate(next.width, 0)
+    ctx.rotate(Math.PI / 2)
+    ctx.drawImage(cur, 0, 0)
+    cur = next
+  }
+  return cur
 }
 
 /** Body fields for one label cell (no ^XA/^XZ). */
@@ -349,7 +379,8 @@ async function documentToZplBody(
   const scale = Math.max(0.8, Math.min(2, opts.printScale ?? 1))
   const parts = await Promise.all(
     filtered.elements.map((el) =>
-      zplForElement(el, data, dpi, filtered, xOff, scale),
+      // Full `doc` for [JT]/[RUNNO] lookup — hideOnPrint only skips drawing.
+      zplForElement(el, data, dpi, doc, xOff, scale),
     ),
   )
   return {
@@ -366,7 +397,27 @@ export async function documentToZpl(
   data: DataRow,
   opts: ZplLayoutOptions = {},
 ): Promise<string> {
-  const { body, dpi, ll, labelW } = await documentToZplBody(doc, data, opts)
+  const rotate = opts.printRotate ?? 0
+  const scale = Math.max(0.8, Math.min(2, opts.printScale ?? 1))
+  const dpi = doc.dpi === 600 ? 600 : doc.dpi === 300 ? 300 : 203
+
+  // Whole-label rotate: rasterize WYSIWYG then spin — keeps QR/text upright relative to design.
+  if (rotate === 90 || rotate === 180 || rotate === 270) {
+    const painted = await renderLabelCanvas(doc, data, dpi, scale)
+    const rotated = rotateCanvasCw(painted, rotate)
+    const gfa = canvasToZplGfa(0, 0, rotated)
+    const zpl = [
+      `^XA`,
+      `^PW${rotated.width}`,
+      `^LL${rotated.height}`,
+      `^LH0,0`,
+      gfa,
+      `^XZ`,
+    ].join('\n')
+    return withPrintQuantity(zpl, opts.printQuantity ?? 1)
+  }
+
+  const { body, ll, labelW } = await documentToZplBody(doc, data, opts)
   const pw = dots(opts.printWidthMm ?? labelW, dpi)
   const zpl = [`^XA`, `^PW${pw}`, `^LL${ll}`, `^LH0,0`, body, `^XZ`].join(
     '\n',
@@ -386,6 +437,8 @@ export type BatchZplOptions = {
   fillAcross?: boolean
   /** Content scale vs design (1 = 100%). */
   printScale?: number
+  /** Rotate each finished label for the printer. */
+  printRotate?: PrintRotateDeg
 }
 
 /** Many rows → ZPL jobs; packs `labelsAcross` cells into each ^XA. */
@@ -398,6 +451,7 @@ export async function batchToZpl(
   const gap = Math.max(0, opts.columnGapMm ?? 2)
   const fill = opts.fillAcross !== false
   const printScale = Math.max(0.8, Math.min(2, opts.printScale ?? 1))
+  const printRotate = opts.printRotate ?? 0
 
   if (rows.length === 0) return ''
 
@@ -406,9 +460,49 @@ export async function batchToZpl(
     const runs = collapseIdenticalRowRuns(rows)
     const jobs = await Promise.all(
       runs.map(({ row, qty }) =>
-        documentToZpl(doc, row, { printScale, printQuantity: qty }),
+        documentToZpl(doc, row, {
+          printScale,
+          printQuantity: qty,
+          printRotate,
+        }),
       ),
     )
+    return jobs.join('\n')
+  }
+
+  // Multi-across + rotate: paint the frame then rotate once.
+  if (printRotate === 90 || printRotate === 180 || printRotate === 270) {
+    const { renderPrintPreviewCanvas } = await import('./exportLabel')
+    const dpi = doc.dpi === 600 ? 600 : doc.dpi === 300 ? 300 : 203
+    const jobs: string[] = []
+    for (let i = 0; i < rows.length; i += across) {
+      let chunk = rows.slice(i, i + across)
+      if (fill && chunk.length < across) {
+        const pad = chunk[chunk.length - 1] ?? rows[rows.length - 1]
+        chunk = [
+          ...chunk,
+          ...Array.from({ length: across - chunk.length }, () => pad),
+        ]
+      }
+      const frame = await renderPrintPreviewCanvas(doc, chunk, {
+        labelsAcross: across,
+        columnGapMm: gap,
+        printScale,
+        dpi,
+      })
+      const rotated = rotateCanvasCw(frame, printRotate)
+      const gfa = canvasToZplGfa(0, 0, rotated)
+      jobs.push(
+        [
+          `^XA`,
+          `^PW${rotated.width}`,
+          `^LL${rotated.height}`,
+          `^LH0,0`,
+          gfa,
+          `^XZ`,
+        ].join('\n'),
+      )
+    }
     return jobs.join('\n')
   }
 
@@ -429,9 +523,9 @@ export async function batchToZpl(
         }),
       ),
     )
-    const dpi = cells[0]?.dpi ?? 203
-    const ll = cells[0]?.ll ?? dots(doc.size.h, dpi)
-    const pw = dots(printWidthMm, dpi)
+    const cellDpi = cells[0]?.dpi ?? 203
+    const ll = cells[0]?.ll ?? dots(doc.size.h, cellDpi)
+    const pw = dots(printWidthMm, cellDpi)
     const body = cells
       .map((c) => c.body)
       .filter(Boolean)

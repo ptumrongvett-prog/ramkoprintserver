@@ -176,7 +176,7 @@ export function documentToTspl(
   const qty = Math.max(1, Math.floor(opts.printQuantity ?? 1))
 
   const body = filtered.elements
-    .map((el) => tsplForElement(el, data, dpi, filtered, xOff))
+    .map((el) => tsplForElement(el, data, dpi, doc, xOff))
     .filter(Boolean)
     .join('\n')
 
@@ -229,7 +229,7 @@ export function batchToTspl(
       const filtered = documentForRow(doc, row)
       const xOff = dots(col * (doc.size.w + gap), dpi)
       return filtered.elements
-        .map((el) => tsplForElement(el, row, dpi, filtered, xOff))
+        .map((el) => tsplForElement(el, row, dpi, doc, xOff))
         .filter(Boolean)
         .join('\n')
     })

@@ -16,15 +16,23 @@ import type {
 
 export type TextLikeElement = TextElement | DateTimeElement
 
-/** Text always wraps inside its box width (overflow prevention). */
-export function textWrapEnabled(_el: TextLikeElement): boolean {
-  return true
+/**
+ * Word-wrap inside the text box (default on). Off = single-line hug for short
+ * captions like “DESC :”. Always wrap when the run would overflow the box.
+ */
+export function textWrapEnabled(el: TextLikeElement): boolean {
+  return el.wrap !== false
 }
 
 /** Breathing room (mm) between the glyphs and the selection frame. */
 export const TEXT_BOX_PAD_MM = 0.5
 /** Snapping rounds stored widths, so allow that much slack before wrapping. */
 const TIGHT_SLOP_MM = 1
+/**
+ * Canvas measureText often under-reports vs Konva paint (bold hinting).
+ * Treat “fits” only when the run still has this headroom inside the box.
+ */
+const METRIC_FUDGE = 1.12
 /** Keep wrapped lines inside the white stock (mm from right edge). */
 const LABEL_EDGE_PAD_MM = 1
 
@@ -132,8 +140,9 @@ export function layoutLabelText(
     italic: el.italic,
   }
   const wrapW = Math.max(MIN_TEXT_MM, box.textW ?? el.w)
+  // Inflate measure so wrap matches Konva paint (often wider than canvas measure).
   const lines = wrapCanvasText(
-    (s) => measureTextBox(s, box.fontSize, style).w,
+    (s) => measureTextBox(s, box.fontSize, style).w * METRIC_FUDGE,
     display,
     wrapW,
   )
@@ -197,64 +206,90 @@ export function textGlyphBox(
     : el.fontSize
   const natural = measureTextBox(display, fontSize, style)
   const align = (el.align || 'left') as 'left' | 'center' | 'right'
+  const wrapOn = textWrapEnabled(el)
   // Hug glyphs only for left-aligned runs that fit. Center / right need the
   // full box width so each line can sit in the middle (or on the right).
+  const fitsInBox =
+    natural.w > 0 && natural.w * METRIC_FUDGE <= boxW + TIGHT_SLOP_MM
+  // Unlimited-width paint only when wrap is explicitly off — otherwise Konva
+  // draws past the cell (PART DESC overflowing the divider).
   const tight =
+    !wrapOn &&
     !el.autoFit &&
     align === 'left' &&
-    natural.w > 0 &&
-    natural.w <= boxW + TIGHT_SLOP_MM
+    fitsInBox
 
-  if (!tight) {
-    const lines = wrapCanvasText(
-      (s) => measureTextBox(s, fontSize, style).w,
-      display,
-      boxW,
-    )
-    const lineCount = Math.max(1, lines.length)
-    const wrappedH = lineCount * fontSize
-    const w = Math.max(MIN_TEXT_MM, boxW)
-    const h = Math.max(MIN_TEXT_MM, el.h, wrappedH, fontSize * 1.2)
-    // Center short runs vertically inside the designed box (INPUT WORDS).
-    const glyphY =
-      el.autoFit || align === 'center'
-        ? Math.max(0, (Math.max(MIN_TEXT_MM, el.h) - wrappedH) / 2)
-        : 0
+  if (tight) {
+    // Left + wrap off + fits: hug glyphs (selection chrome, no dead width).
+    const pad = TEXT_BOX_PAD_MM
     return {
       fontSize,
       glyphX: 0,
-      glyphY,
-      glyphW: w,
-      glyphH: h,
-      frameX: 0,
-      frameY: 0,
-      frameW: w,
-      frameH: Math.max(MIN_TEXT_MM, el.h),
-      // Wrapping inside the box — height must stay unset on the Konva node
-      // or overflowing lines are deleted.
+      glyphY: 0,
+      glyphW: natural.w,
+      glyphH: natural.h,
+      frameX: -pad,
+      frameY: -pad,
+      frameW: natural.w + pad * 2,
+      frameH: natural.h + pad * 2,
+      // The run is painted as one unbroken line, so Konva needs no width at
+      // all. Handing it our own measurement instead would make every glyph
+      // past the first rounding disagreement disappear.
+      textW: undefined,
+      tight: true,
+    }
+  }
+
+  // Wrap on + short left text: keep a tight selection frame, but always give
+  // Konva a max width so a metric miss cannot spill past the box.
+  if (wrapOn && !el.autoFit && align === 'left' && fitsInBox) {
+    const pad = TEXT_BOX_PAD_MM
+    const w = Math.max(MIN_TEXT_MM, boxW)
+    return {
+      fontSize,
+      glyphX: 0,
+      glyphY: 0,
+      glyphW: natural.w,
+      glyphH: natural.h,
+      frameX: -pad,
+      frameY: -pad,
+      frameW: natural.w + pad * 2,
+      frameH: natural.h + pad * 2,
       textW: w,
       textH: undefined,
       tight: false,
     }
   }
 
-  // Left + fits: hug glyphs (selection chrome, no dead width).
-  const pad = TEXT_BOX_PAD_MM
+  const lines = wrapCanvasText(
+    (s) => measureTextBox(s, fontSize, style).w * METRIC_FUDGE,
+    display,
+    boxW,
+  )
+  const lineCount = Math.max(1, lines.length)
+  const wrappedH = lineCount * fontSize
+  const w = Math.max(MIN_TEXT_MM, boxW)
+  const h = Math.max(MIN_TEXT_MM, el.h, wrappedH, fontSize * 1.2)
+  // Center short runs vertically inside the designed box (INPUT WORDS).
+  const glyphY =
+    el.autoFit || align === 'center'
+      ? Math.max(0, (Math.max(MIN_TEXT_MM, el.h) - wrappedH) / 2)
+      : 0
   return {
     fontSize,
     glyphX: 0,
-    glyphY: 0,
-    glyphW: natural.w,
-    glyphH: natural.h,
-    frameX: -pad,
-    frameY: -pad,
-    frameW: natural.w + pad * 2,
-    frameH: natural.h + pad * 2,
-    // The run is painted as one unbroken line, so Konva needs no width at
-    // all. Handing it our own measurement instead would make every glyph
-    // past the first rounding disagreement disappear.
-    textW: undefined,
-    tight: true,
+    glyphY,
+    glyphW: w,
+    glyphH: h,
+    frameX: 0,
+    frameY: 0,
+    frameW: w,
+    frameH: Math.max(MIN_TEXT_MM, el.h),
+    // Wrapping inside the box — height must stay unset on the Konva node
+    // or overflowing lines are deleted.
+    textW: w,
+    textH: undefined,
+    tight: false,
   }
 }
 

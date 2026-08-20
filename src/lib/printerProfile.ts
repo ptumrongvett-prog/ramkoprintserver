@@ -16,6 +16,9 @@ const OS_PRINTER_KEY = 'ramko-os-printer-name'
 const ACROSS_KEY = 'ramko-labels-across'
 const COLUMN_GAP_KEY = 'ramko-column-gap-mm'
 const PRINT_SCALE_KEY = 'ramko-print-scale-pct'
+const PRINT_ROTATE_KEY = 'ramko-print-rotate-deg'
+
+export type PrintRotateDeg = 0 | 90 | 180 | 270
 
 /** How many labels sit side-by-side across the printhead (1–4). */
 export function getLabelsAcross(): number {
@@ -53,6 +56,21 @@ export function getPrintScalePct(): number {
 export function setPrintScalePct(pct: number) {
   const v = Math.max(80, Math.min(200, Math.round(Number(pct) || 100)))
   localStorage.setItem(PRINT_SCALE_KEY, String(v))
+}
+
+/**
+ * Rotate the whole label when sending to the printer (design stays as drawn).
+ * Use 90° when the canvas is landscape but the physical stock feeds as portrait.
+ */
+export function getPrintRotateDeg(): PrintRotateDeg {
+  const n = Number(localStorage.getItem(PRINT_ROTATE_KEY))
+  if (n === 90 || n === 180 || n === 270) return n
+  return 0
+}
+
+export function setPrintRotateDeg(deg: PrintRotateDeg) {
+  const v = deg === 90 || deg === 180 || deg === 270 ? deg : 0
+  localStorage.setItem(PRINT_ROTATE_KEY, String(v))
 }
 
 export function getPrinterLanguage(): PrinterLanguage {

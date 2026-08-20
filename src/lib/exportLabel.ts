@@ -161,7 +161,9 @@ export async function renderLabelCanvas(
 
   const s = Math.max(0.8, Math.min(2, scale))
   for (const el of filtered.elements) {
-    await drawElement(ctx, el, row, dpi, filtered, s)
+    // Resolve [NAME] tokens against the full doc so hide-on-print fields
+    // (e.g. JT / RUNNO) still feed barcode formulas.
+    await drawElement(ctx, el, row, dpi, doc, s)
   }
   return canvas
 }
@@ -233,7 +235,7 @@ export async function renderPrintPreviewCanvas(
     ctx.save()
     ctx.translate(x0, 0)
     for (const el of filtered.elements) {
-      await drawElement(ctx, el, row, dpi, filtered, scale)
+      await drawElement(ctx, el, row, dpi, doc, scale)
     }
     ctx.restore()
   }

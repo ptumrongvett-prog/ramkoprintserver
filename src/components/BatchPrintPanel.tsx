@@ -64,6 +64,9 @@ import {
   getPrinterConnection,
   getPrinterLanguage,
   getPrintScalePct,
+  getPrintRotateDeg,
+  setPrintRotateDeg,
+  type PrintRotateDeg,
   getSerialBaud,
   LANGUAGE_HINTS,
   resolvePrinterConnection,
@@ -252,6 +255,9 @@ export function BatchPrintPanel({
   const [columnGapMm, setColumnGapMmState] = useState(() => getColumnGapMm())
   const [printScalePct, setPrintScalePctState] = useState(() =>
     getPrintScalePct(),
+  )
+  const [printRotateDeg, setPrintRotateDegState] = useState<PrintRotateDeg>(() =>
+    getPrintRotateDeg(),
   )
   const [printPreview, setPrintPreview] = useState<{
     url: string
@@ -446,6 +452,7 @@ export function BatchPrintPanel({
       columnGapMm,
       fillAcross: true as const,
       printScale: printScalePct / 100,
+      printRotate: printRotateDeg,
     }
   }
 
@@ -509,20 +516,36 @@ export function BatchPrintPanel({
         printScale: printScalePct / 100,
         dpi: previewDoc.dpi,
       })
+      const { rotateCanvasCw } = await import('../lib/zpl')
+      const shown =
+        printRotateDeg === 0
+          ? canvas
+          : rotateCanvasCw(canvas, printRotateDeg)
       const url = await new Promise<string>((resolve, reject) => {
-        canvas.toBlob((blob) => {
+        shown.toBlob((blob) => {
           if (!blob) reject(new Error('Preview failed'))
           else resolve(URL.createObjectURL(blob))
         }, 'image/png')
       })
-      const widthMm =
+      const designWmm =
         labelsAcross * doc.size.w + Math.max(0, labelsAcross - 1) * columnGapMm
+      const designHmm = doc.size.h
+      const widthMm =
+        printRotateDeg === 90 || printRotateDeg === 270
+          ? designHmm
+          : designWmm
+      const heightMm =
+        printRotateDeg === 90 || printRotateDeg === 270
+          ? designWmm
+          : designHmm
       setPrintPreview((prev) => {
         if (prev?.url) URL.revokeObjectURL(prev.url)
-        return { url, widthMm, heightMm: doc.size.h }
+        return { url, widthMm, heightMm }
       })
       onStatus(
-        `Print preview · ${labelsAcross} col · ${printScalePct}% · ${doc.dpi} DPI`,
+        `Print preview · ${labelsAcross} col · ${printScalePct}% · ${
+          printRotateDeg ? `${printRotateDeg}° · ` : ''
+        }${doc.dpi} DPI`,
       )
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'Print preview failed')
@@ -2589,6 +2612,9 @@ export function BatchPrintPanel({
               {' · '}
               {resolvePrinterDpi()} DPI · {printScalePct}% scale ·{' '}
               {labelsAcross} column{labelsAcross === 1 ? '' : 's'}
+              {printRotateDeg
+                ? ` · rotate ${printRotateDeg}° CW`
+                : ''}
             </p>
           ) : null}
 
@@ -2693,6 +2719,31 @@ export function BatchPrintPanel({
             </label>
           ) : null}
           </div>
+
+          <label className="field-stack print-field print-rotate-field">
+            Rotate when printing
+            <select
+              className="input input-lg"
+              value={printRotateDeg}
+              onChange={(e) => {
+                const deg = Number(e.target.value) as PrintRotateDeg
+                const next =
+                  deg === 90 || deg === 180 || deg === 270 ? deg : 0
+                setPrintRotateDegState(next)
+                setPrintRotateDeg(next)
+                onStatus(
+                  next === 0
+                    ? 'Print rotation off — same as canvas'
+                    : `Print rotates ${next}° clockwise (canvas unchanged)`,
+                )
+              }}
+            >
+              <option value={0}>0° — same as preview</option>
+              <option value={90}>90° CW — for portrait stock</option>
+              <option value={180}>180°</option>
+              <option value={270}>270° (90° CCW)</option>
+            </select>
+          </label>
 
           <p
             className={`print-ready${ready.ok ? ' is-ok' : ' is-blocked'}`}
@@ -3373,10 +3424,38 @@ export function BatchPrintPanel({
               <option value={200}>200%</option>
             </select>
           </label>
+          <label className="field-stack print-field">
+            Print rotation
+            <select
+              className="input input-lg"
+              value={printRotateDeg}
+              onChange={(e) => {
+                const deg = Number(e.target.value) as PrintRotateDeg
+                const next =
+                  deg === 90 || deg === 180 || deg === 270 ? deg : 0
+                setPrintRotateDegState(next)
+                setPrintRotateDeg(next)
+                onStatus(
+                  next === 0
+                    ? 'Print rotation off — same as canvas'
+                    : `Print rotates ${next}° clockwise (canvas unchanged)`,
+                )
+              }}
+            >
+              <option value={0}>As designed (0°)</option>
+              <option value={90}>
+                90° CW — landscape design → portrait stock
+              </option>
+              <option value={180}>180°</option>
+              <option value={270}>90° CCW (270°)</option>
+            </select>
+          </label>
         </div>
         <p className="print-help">
           Preview is zoomed on screen. If print still looks small, try{' '}
           <strong>300 DPI</strong> and/or <strong>150%</strong> scale.
+          Designed landscape but stock feeds tall? Use{' '}
+          <strong>Print rotation 90° CW</strong>.
         </p>
 
         <div className="field-stack print-field">

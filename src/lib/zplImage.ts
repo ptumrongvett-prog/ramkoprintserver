@@ -164,16 +164,16 @@ export function textBoxToZplGfa(opts: TextToZplOpts): string {
           text,
           width,
         )
-  // Grow the bitmap if any line is wider than `width` — canvas clips
-  // fillText past the edge, which often eats the last letters (e.g. "FRM L"
-  // showing as a lone "R" on the printer while the screen still looks fine).
-  let paintW = width
+  // Small pad for bold/hinting so the last glyph is not clipped — but do not
+  // grow to the full unwrapped line width (that spilled past cell borders).
+  const hintPad = Math.max(4, Math.ceil(fontPx * 0.15))
+  let paintW = width + hintPad
   for (const line of lines) {
-    const lw = Math.ceil(measureCtx.measureText(line).width)
-    if (lw + 2 > paintW) paintW = lw + 2
+    const lw = Math.ceil(measureCtx.measureText(line).width) + 2
+    if (lw > paintW) {
+      paintW = Math.min(lw, width + hintPad + Math.ceil(fontPx * 0.4))
+    }
   }
-  // Extra pad for bold / hinting differences between measure and paint.
-  paintW = Math.max(paintW, width) + Math.max(4, Math.ceil(fontPx * 0.12))
 
   const lineH = fontPx
   const height = Math.max(

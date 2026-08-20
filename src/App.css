@@ -3026,6 +3026,10 @@
   font-weight: var(--weight-semibold);
 }
 
+.print-rotate-field {
+  margin: var(--space-3) 0 var(--space-2);
+}
+
 .batch-embed .input-lg,
 .print-control .input-lg {
   min-height: var(--control-h-md);

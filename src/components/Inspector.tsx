@@ -453,8 +453,9 @@ export function Inspector({
               Hide when printing
             </label>
             <p className="hint">
-              Stays on the canvas (dimmed) for layout — skipped in ZPL / PDF /
-              print preview.
+              Stays on the canvas (dimmed) — not drawn on the print. Named
+              fields (e.g. JT, RUNNO) still feed barcode / QR formulas like{' '}
+              <code>[JT][RUNNO]</code>.
             </p>
           </div>
         )}
@@ -910,6 +911,16 @@ export function Inspector({
               edge — whichever is narrower. Resize the box to break lines
               earlier.
             </p>
+            <label className="check">
+              <TriCheckbox
+                testId="text-wrap"
+                state={shared<boolean>('wrap', (v) =>
+                  v === undefined ? true : Boolean(v),
+                )}
+                onChange={(next) => patchSelected({ wrap: next })}
+              />
+              Wrap text inside box
+            </label>
             <label className="check">
               <TriCheckbox
                 state={shared<boolean>('autoFit', asBool)}
