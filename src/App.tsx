@@ -1402,11 +1402,12 @@ export default function App() {
   }
 
   function pickLibraryEntry(
-    entry: { id: string; name: string },
+    entry: { id: string; name: string; masterSource?: { enabled?: boolean } },
     localDoc?: LabelDocument,
   ) {
     const gen = ++libraryPickGenRef.current
     const mode = openMode
+    const preferControlledMaster = Boolean(entry.masterSource?.enabled)
     if (!printOnlyUser) setLibraryBrowse(false)
 
     // Instant preview from the card — do not wait for master/FS01.
@@ -1415,7 +1416,7 @@ export default function App() {
         structuredClone(localDoc),
         {
           templateId: entry.id,
-          controlled: false,
+          controlled: preferControlledMaster,
           mode,
           checkedOutBy: mode === 'edit' ? session.name : undefined,
         },
@@ -1430,39 +1431,42 @@ export default function App() {
       setLeftTab('data')
     }
 
-    // Prefer the FS01 file the shop just saved — library/Controlled copies
-    // were reflowed on sync and looked “shifted” after reopen.
+    // Shared labels may prefer the live FS01 share file. Controlled masters
+    // must come from the relay — FS01 often has a different size/orientation
+    // copy (e.g. portrait 4x6-Waymo) that wiped the shipping-label layout.
     void (async () => {
       let loadedFromShare = false
-      try {
-        const hint = localDoc
-          ? { ...localDoc, name: entry.name }
-          : { ...createDefaultDocument(), name: entry.name }
-        const { fetchShareLabelDocument } = await import(
-          './lib/fs01TemplateSync'
-        )
-        const fromShare = await fetchShareLabelDocument(hint)
-        if (gen !== libraryPickGenRef.current) return
-        if (fromShare) {
-          loadedFromShare = true
-          loadLibraryDoc(
-            fromShare,
-            {
-              templateId: entry.id,
-              controlled: false,
-              mode,
-              checkedOutBy: mode === 'edit' ? session.name : undefined,
-            },
-            { leftTab: 'data' },
+      if (!preferControlledMaster) {
+        try {
+          const hint = localDoc
+            ? { ...localDoc, name: entry.name }
+            : { ...createDefaultDocument(), name: entry.name }
+          const { fetchShareLabelDocument } = await import(
+            './lib/fs01TemplateSync'
           )
-          setStatus(
-            printOnlyUser
-              ? `Print “${entry.name}” — fill the form, then Print`
-              : `Opened “${entry.name}” — fill values and Print`,
-          )
+          const fromShare = await fetchShareLabelDocument(hint)
+          if (gen !== libraryPickGenRef.current) return
+          if (fromShare) {
+            loadedFromShare = true
+            loadLibraryDoc(
+              fromShare,
+              {
+                templateId: entry.id,
+                controlled: false,
+                mode,
+                checkedOutBy: mode === 'edit' ? session.name : undefined,
+              },
+              { leftTab: 'data' },
+            )
+            setStatus(
+              printOnlyUser
+                ? `Print “${entry.name}” — fill the form, then Print`
+                : `Opened “${entry.name}” — fill values and Print`,
+            )
+          }
+        } catch {
+          /* optional — library / relay still tried below */
         }
-      } catch {
-        /* optional — library / relay still tried below */
       }
 
       try {
@@ -1481,8 +1485,8 @@ export default function App() {
           return
         }
         if (!result.ok) return
-        if (loadedFromShare) {
-          // Layout already correct from FS01 — attach Controlled metadata only.
+        if (loadedFromShare && !result.source.controlled) {
+          // Layout already correct from FS01 — attach Shared metadata only.
           setActiveSource({
             ...result.source,
             mode: mode === 'readonly' ? 'readonly' : result.source.mode,

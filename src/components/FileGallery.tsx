@@ -14,6 +14,7 @@ import {
   loadTemplateFolders,
   preferLatestLibraryEntries,
   pruneOlderDuplicateLibraryEntries,
+  pullSharedTemplates,
   type LibraryEntry,
   type TemplateFolder,
 } from '../lib/templateLibrary'
@@ -330,6 +331,9 @@ export function FileGallery({
   async function handleRefresh() {
     setSyncing(true)
     try {
+      // Pull Controlled/shared masters first so folder counts match the relay
+      // (e.g. 4x6-Waymo belongs in 6x4, not a stale portrait copy under 4x6).
+      await pullSharedTemplates().catch(() => null)
       if (onSyncFs01) await onSyncFs01()
       else refreshLibrary()
     } finally {
@@ -505,7 +509,7 @@ export function FileGallery({
               className="btn btn-outline btn-sm"
               disabled={syncing}
               onClick={() => void handleRefresh()}
-              title="Refresh from FS01"
+              title="Refresh from server + FS01"
             >
               {I.refresh}
               Refresh
