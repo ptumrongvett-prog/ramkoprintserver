@@ -438,6 +438,11 @@ function applyRemoteToLibrary(t: RelayTemplate): void {
   const lib = loadLibrary()
   const idx = lib.findIndex((e) => e.id === t.id)
   const controlled = isControlledTemplate(t)
+  const folder = t.folderName?.trim()
+    ? ensureTemplateFolder(t.folderName.trim())
+    : undefined
+  const folderId = folder?.id ?? t.folderId
+  const folderName = folder?.name ?? t.folderName
   const versionBlock = {
     version: t.revision,
     at: t.savedAt,
@@ -452,8 +457,8 @@ function applyRemoteToLibrary(t: RelayTemplate): void {
       {
         id: t.id,
         name: t.name,
-        folderId: t.folderId,
-        folderName: t.folderName,
+        folderId,
+        folderName,
         masterSource: controlled ? t.masterSource : undefined,
         checkedOutBy: t.checkedOutBy,
         checkedOutAt: t.checkedOutAt,
@@ -468,8 +473,8 @@ function applyRemoteToLibrary(t: RelayTemplate): void {
   lib[idx] = {
     ...existing,
     name: t.name,
-    folderId: t.folderId ?? existing.folderId,
-    folderName: t.folderName ?? existing.folderName,
+    folderId: folderId ?? existing.folderId,
+    folderName: folderName ?? existing.folderName,
     masterSource: controlled ? t.masterSource : undefined,
     checkedOutBy: t.checkedOutBy,
     checkedOutAt: t.checkedOutAt,
@@ -654,16 +659,22 @@ export async function openLibraryTemplate(
   let openId = id
   let looksControlled = isControlledLibraryEntry(local)
 
-  // FS01 sync can leave a Shared copy while the same name is Controlled on
-  // the relay — prefer the Controlled twin so serials never rewind to local 18.
-  if (!looksControlled && isRelayConfigured()) {
+  // Always re-check the relay when configured. Local cache can lose
+  // masterSource / wrong folder (portrait 4x6) while the Controlled master
+  // still lives on the server under 6x4.
+  if (isRelayConfigured()) {
     try {
       const remote = await listRelayTemplates()
+      const byId = remote.find((t) => t.id === id)
       const nameKey = local.name.trim().toLowerCase()
-      const twin = remote.find(
-        (t) =>
-          isControlledTemplate(t) && t.name.trim().toLowerCase() === nameKey,
-      )
+      const twin =
+        byId && isControlledTemplate(byId)
+          ? byId
+          : remote.find(
+              (t) =>
+                isControlledTemplate(t) &&
+                t.name.trim().toLowerCase() === nameKey,
+            )
       if (twin) {
         openId = twin.id
         looksControlled = true

@@ -8,6 +8,7 @@ import { formatSizeInches } from '../lib/import/btw'
 import { CLOUD_SERIAL_PEEK_EVENT } from '../lib/cloudSerials'
 import { counterIdForDoc } from '../lib/serial'
 import { onFs01Synced } from '../lib/fs01TemplateSync'
+import { sizeFolderFromMm } from '../lib/fileArchive'
 import {
   DEFAULT_IMPORTED_FOLDER_ID,
   loadLibrary,
@@ -144,6 +145,20 @@ function compareFolderNames(a: string, b: string): number {
   return a.localeCompare(b, undefined, { sensitivity: 'base' })
 }
 
+function entryBelongsInFolder(entry: LibraryEntry, folder: TemplateFolder): boolean {
+  const folderKey = folder.name.trim().toLowerCase()
+  if (entry.folderId === folder.id) return true
+  if (entry.folderName?.trim().toLowerCase() === folderKey) return true
+  // Stale cache may keep the wrong folderName after an orientation swap —
+  // still show the card under the size that matches the document.
+  const doc = entry.versions[0]?.doc
+  if (doc?.size) {
+    const sizeKey = sizeFolderFromMm(doc.size.w, doc.size.h).toLowerCase()
+    if (sizeKey === folderKey) return true
+  }
+  return false
+}
+
 function entrySizeLabel(entry: LibraryEntry): string {
   const doc = entry.versions[0]?.doc
   if (!doc) return 'Unknown size'
@@ -276,22 +291,12 @@ export function FileGallery({
       list = library.filter(
         (e) =>
           e.folderId !== DEFAULT_IMPORTED_FOLDER_ID &&
-          sizeFolders.some(
-            (f) =>
-              f.id === e.folderId ||
-              (e.folderName &&
-                f.name.toLowerCase() === e.folderName.toLowerCase()),
-          ),
+          sizeFolders.some((f) => entryBelongsInFolder(e, f)),
       )
     } else if (selectedFolder) {
-      // Match by id OR folder name — relay pulls often use a different folderId
-      // for the same size (e.g. "2x1"), which hid FS01 labels from the gallery.
-      const folderKey = selectedFolder.name.trim().toLowerCase()
-      list = library.filter(
-        (e) =>
-          e.folderId === selectedFolder.id ||
-          (e.folderName && e.folderName.trim().toLowerCase() === folderKey),
-      )
+      // Match by id, folder name, OR document size — relay pulls often use a
+      // different folderId, and orientation swaps used to leave stale names.
+      list = library.filter((e) => entryBelongsInFolder(e, selectedFolder))
     }
 
     if (needle) {
@@ -409,12 +414,8 @@ export function FileGallery({
         {rootOpen && (
           <ul className="file-gallery-tree-children">
             {sizeFolders.map((folder) => {
-              const folderKey = folder.name.trim().toLowerCase()
-              const count = library.filter(
-                (e) =>
-                  e.folderId === folder.id ||
-                  (e.folderName &&
-                    e.folderName.trim().toLowerCase() === folderKey),
+              const count = library.filter((e) =>
+                entryBelongsInFolder(e, folder),
               ).length
               const active =
                 nav.kind === 'folder' && nav.folderId === folder.id
