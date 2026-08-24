@@ -21,7 +21,7 @@ export type TextLikeElement = TextElement | DateTimeElement
  * captions like “DESC :”. Always wrap when the run would overflow the box.
  */
 export function textWrapEnabled(el: TextLikeElement): boolean {
-  return el.wrap !== false
+  return (el as { wrap?: boolean }).wrap !== false
 }
 
 /** Breathing room (mm) between the glyphs and the selection frame. */
